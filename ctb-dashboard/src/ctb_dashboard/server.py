@@ -1858,8 +1858,17 @@ async def _do_upload(name: str, request: Request, filename: str, client):
                         continue
                     written += len(chunk)
                     if written > budget:
-                        failure = ("too_large", 413,
-                                   f"파일이 너무 큽니다 (한도 {budget // (1024 * 1024)}MB)")
+                        # A budget below the per-file ceiling was cut by the
+                        # folder quota; blaming the file sent the user looking
+                        # at its name instead of at a full .ctb-uploads.
+                        if budget < _UPLOAD_MAX:
+                            failure = ("dir_full", 507,
+                                       f"{_UPLOAD_DIRNAME} 가 가득 찼습니다 "
+                                       f"(남은 공간 {budget // (1024 * 1024)}MB). "
+                                       "정리한 뒤 다시 시도하세요.")
+                        else:
+                            failure = ("too_large", 413,
+                                       f"파일이 너무 큽니다 (한도 {budget // (1024 * 1024)}MB)")
                         return
                     _upload_write(fd, chunk)
                 if written == 0:

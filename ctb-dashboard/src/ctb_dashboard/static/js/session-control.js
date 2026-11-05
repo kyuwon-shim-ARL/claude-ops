@@ -6762,6 +6762,14 @@
                              sentBefore, total, now - t0), 'var(--con-muted)');
     };
 
+    /* Reason first, name clipped: recorder filenames run past 100 characters
+     * and used to push the reason off the end of the status line. */
+    function failure(file, reason) {
+      var name = file.name || '파일';
+      if (name.length > 40) name = name.slice(0, 24) + '…' + name.slice(-12);
+      return reason + ' (' + name + ')';
+    }
+
     var chain = Promise.resolve();
     list.forEach(function (file, i) {
       chain = chain.then(function () {
@@ -6771,14 +6779,16 @@
         }).then(function (r) {
           if (r.status === 200 && r.body.path) done.push(r.body);
           /* A refusal mid-body comes back with the connection closed under
-           * it, so the server's reason is often lost; 413 still means size. */
-          else failed.push((file.name || '파일') + ': ' +
-                           (r.body.detail || (r.status === 413
+           * it, so the server's reason is often lost; the status still says
+           * which ceiling it was. */
+          else failed.push(failure(file, r.body.detail || (r.status === 413
                              ? '파일이 너무 큽니다 (서버 업로드 한도 초과)'
+                             : r.status === 507
+                             ? '업로드 폴더가 가득 찼습니다'
                              : 'HTTP ' + r.status)));
         }).catch(function (e) {
-          failed.push((file.name || '파일') + ': ' +
-                      (e && e.name === 'AbortError' ? '시간 초과' : '전송 실패'));
+          failed.push(failure(file,
+                      e && e.name === 'AbortError' ? '시간 초과' : '전송 실패'));
         }).then(function () {
           sentBefore += file.size || 0;
         });
@@ -6794,7 +6804,7 @@
       }
       if (failed.length) {
         say((done.length ? done.length + '개 업로드 · ' : '') +
-            failed.length + '개 실패 · ' + failed[0].slice(0, 70), 'var(--con-err)');
+            failed.length + '개 실패 · ' + failed[0], 'var(--con-err)');
       } else if (done.length) {
         say(done.length + '개 업로드됨 · 경로를 입력창에 넣었습니다', 'var(--con-ok)');
       }

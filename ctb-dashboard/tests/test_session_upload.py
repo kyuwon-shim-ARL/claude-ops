@@ -150,6 +150,19 @@ def test_directory_quota_refuses_when_full(client, project, monkeypatch):
     assert r.status_code == 507
 
 
+def test_a_nearly_full_folder_says_so_rather_than_blaming_the_file(
+    client, project, monkeypatch
+):
+    """Room is left, just not enough: the file is well under the per-file
+    ceiling, so "file too large" sends the user hunting the wrong cause."""
+    monkeypatch.setattr(_up, "MAX_DIR_BYTES", 20)
+    assert _post(client, b"12345678", name="big.bin").status_code == 200
+    r = _post(client, b"x" * 30, name="next.bin")
+    assert r.status_code == 507
+    assert "가득" in r.json()["detail"]
+    assert list((project / ".ctb-uploads").glob("next*")) == []
+
+
 @pytest.mark.parametrize("raw,expected", [
     ("../../etc/passwd", "passwd"),
     ("a/b/c.txt", "c.txt"),
