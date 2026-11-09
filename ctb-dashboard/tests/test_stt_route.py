@@ -123,6 +123,116 @@ def test_upstream_errors_pass_through_with_their_status(client, monkeypatch):
     assert "quota" in r.json()["detail"] and "429" in r.json()["detail"]
 
 
+def test_stt_response_carries_where_the_server_spent_its_time(client, monkeypatch):
+    """The phone cannot tell its own upload from our work without these: the
+    client subtracts the server's total from the round trip to get the wire."""
+    monkeypatch.setattr(stt, "transcribe", lambda *a, **k: {"text": "ok", "seconds": 1})
+    r = client.post("/api/stt?session=claude_ops", content=b"x", headers=_AUDIO)
+    ms = r.json()["server_ms"]
+    assert set(ms) == {"body", "probe", "hints", "transcribe", "total"}
+    assert all(isinstance(v, (int, float)) and v >= 0 for v in ms.values())
+    assert ms["total"] >= ms["transcribe"]
+
+
+# --- /api/stt/timing: the phone's per-phase numbers, appended for later reading ---
+
+_JSON = {"Content-Type": "application/json", "X-CTB-Secret": _SECRET}
+
+
+@pytest.fixture
+def timing_log(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(_srv, "_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(_srv, "_stt_timing_limiter", _srv._RateLimiter(max_events=100, window=60))
+    return tmp_path / "stt-timing.log"
+
+
+def test_timing_without_token_is_rejected(client, timing_log):
+    r = client.post("/api/stt/timing", content=b"{}", headers={"Content-Type": "application/json"})
+    assert r.status_code == 403
+    assert not timing_log.exists()
+
+
+def test_timing_appends_one_json_line_with_a_utc_stamp(client, timing_log):
+    body = {"mic_open_ms": 812.4, "speak_ms": 3000, "finalize_ms": 310, "request_ms": 2100,
+            "bytes": 48000, "mime": "audio/mp4", "standalone": True,
+            "srv_total_ms": 1500, "srv_transcribe_ms": 1100}
+    assert client.post("/api/stt/timing", json=body, headers=_JSON).status_code == 204
+    assert client.post("/api/stt/timing", json=body, headers=_JSON).status_code == 204
+    import json
+    lines = timing_log.read_text().splitlines()
+    assert len(lines) == 2
+    rec = json.loads(lines[0])
+    assert rec["mic_open_ms"] == 812.4 and rec["standalone"] is True and rec["mime"] == "audio/mp4"
+    assert rec["ts"].endswith("Z") or rec["ts"].endswith("+00:00")
+
+
+def test_timing_drops_unknown_fields_and_clamps_numbers(client, timing_log):
+    import json
+    body = {"mic_open_ms": -5, "speak_ms": 1e12, "finalize_ms": "fast", "request_ms": None,
+            "bytes": 10**12, "evil": "x" * 10, "mime": "a" * 500, "standalone": "yes"}
+    assert client.post("/api/stt/timing", json=body, headers=_JSON).status_code == 204
+    rec = json.loads(timing_log.read_text())
+    assert "evil" not in rec
+    assert rec["mic_open_ms"] == 0
+    assert rec["speak_ms"] == _srv._STT_TIMING_MAX_MS
+    assert "finalize_ms" not in rec and "request_ms" not in rec
+    assert rec["bytes"] == _srv._STT_MAX_BYTES * 16
+    assert len(rec["mime"]) <= 64
+    assert "standalone" not in rec  # not a bool
+
+
+def test_timing_rejects_an_oversized_body(client, timing_log):
+    big = b'{"mime":"' + b"x" * 5000 + b'"}'
+    assert client.post("/api/stt/timing", content=big, headers=_JSON).status_code == 413
+    assert not timing_log.exists()
+
+
+def test_timing_rejects_non_object_json(client, timing_log):
+    assert client.post("/api/stt/timing", content=b"[1,2]", headers=_JSON).status_code == 400
+    assert client.post("/api/stt/timing", content=b"not json", headers=_JSON).status_code == 400
+    assert not timing_log.exists()
+
+
+def test_timing_is_rate_limited(client, timing_log, monkeypatch):
+    monkeypatch.setattr(_srv, "_stt_timing_limiter", _srv._RateLimiter(max_events=1, window=60))
+    assert client.post("/api/stt/timing", json={"speak_ms": 1}, headers=_JSON).status_code == 204
+    assert client.post("/api/stt/timing", json={"speak_ms": 1}, headers=_JSON).status_code == 429
+
+
+def test_timing_write_failure_is_not_an_error_the_phone_sees(client, timing_log, monkeypatch):
+    monkeypatch.setattr(_srv, "_STATE_DIR", "/proc/nonexistent/dir")
+    assert client.post("/api/stt/timing", json={"speak_ms": 1}, headers=_JSON).status_code == 204
+
+
+def test_timing_lone_surrogate_in_mime_is_swallowed(client, timing_log):
+    body = b'{"speak_ms": 5, "mime": "audio/\\ud800"}'
+    assert client.post("/api/stt/timing", content=body, headers=_JSON).status_code == 204
+
+
+def test_timing_deeply_nested_json_is_a_400_not_a_500(client, timing_log):
+    deep = b"[" * 100_000
+    assert client.post("/api/stt/timing", content=deep, headers=_JSON).status_code in (400, 413)
+    assert not timing_log.exists()
+
+
+def test_timing_keeps_flags_and_outcome(client, timing_log):
+    import json
+    body = {"upload_ms": 12, "hidden": True, "first_grant": False,
+            "outcome": "http_503", "junk": 1}
+    assert client.post("/api/stt/timing", json=body, headers=_JSON).status_code == 204
+    rec = json.loads(timing_log.read_text())
+    assert (rec["upload_ms"], rec["hidden"], rec["first_grant"], rec["outcome"]) == (12, True, False, "http_503")
+    assert "junk" not in rec
+
+
+def test_timing_stops_appending_past_the_size_cap(client, timing_log, monkeypatch):
+    monkeypatch.setattr(_srv, "_STT_TIMING_LOG_MAX", 50)
+    for _ in range(5):
+        assert client.post("/api/stt/timing", json={"speak_ms": 1}, headers=_JSON).status_code == 204
+    assert timing_log.stat().st_size < 400
+    assert len(timing_log.read_text().splitlines()) < 5
+
+
 # --- the lab -----------------------------------------------------------------
 
 @pytest.fixture

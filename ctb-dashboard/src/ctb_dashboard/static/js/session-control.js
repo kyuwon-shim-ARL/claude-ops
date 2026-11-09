@@ -288,6 +288,7 @@
     textSearch: 'M4 6h10M4 10h6M4 14h4M14.5 12.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM21 22l-3.2-3.2',
     clip: 'M15 7l-6.5 6.5a2.5 2.5 0 0 0 3.5 3.5L19 10a4.5 4.5 0 0 0-6.4-6.4L5.5 10.7a6.5 6.5 0 0 0 9.2 9.2L20 14.6',
     mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6',
+    volume: 'M4 9.5v5h4l5 4v-13l-5 4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
     queue: 'M10 6h10M10 12h10M10 18h10M4 4.5l1.5-.5v4M3.6 14.6a1.4 1.4 0 0 1 2.6.6c0 1-2.6 1.8-2.6 2.8h2.8',
     /* "Skip ahead to the next one": two chevrons with no shaft, then a ring
      * for the session it lands on. Shaftless on purpose -- the tray's arrow
@@ -479,6 +480,10 @@
       '@keyframes con-spin{to{transform:rotate(360deg)}}',
       '#ctb-console .con-mic[data-transcribing]{background:#f59e0b!important;color:#fff!important}',
       '#ctb-console .con-mic[data-transcribing] svg{animation:con-spin 1.4s linear infinite}',
+      '#ctb-console .con-listen[data-busy]{background:#f59e0b!important;color:#fff!important}',
+      '#ctb-console .con-listen[data-busy] svg{animation:con-spin 1.4s linear infinite}',
+      '#ctb-console .con-listen[data-speaking]{background:#3b82f6!important;color:#fff!important}',
+      '@media(prefers-reduced-motion:reduce){#ctb-console .con-listen[data-busy] svg{animation:none}}',
       '#ctb-console .con-pill[data-seeking] svg{animation:con-spin 1.4s linear infinite}',
       '@media(prefers-reduced-motion:reduce){#ctb-console .con-mic[data-transcribing] svg{animation:none}}',
       '#ctb-console .con-tray{background:var(--con-tray);border-radius:16px;padding:8px}',
@@ -494,7 +499,11 @@
       /* Icon only on a phone: with the word it was a third row by itself. */
       '#ctb-console .con-key-label{display:none}',
       /* The input row: 40px keys, the rest is the box. */
-      '#ctb-console .con-mic,#ctb-console .con-clip,#ctb-console .con-send,#ctb-console .con-next{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
+      '#ctb-console .con-mic,#ctb-console .con-listen,#ctb-console .con-clip,#ctb-console .con-send,#ctb-console .con-next{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
+      /* Six keys beside the box would leave it under 130px on a 390px phone;
+       * the three small ones give a little, and the gaps close up. */
+      '#ctb-console .con-inrow{gap:4px!important}',
+      '#ctb-console .con-has-listen .con-mic,#ctb-console .con-has-listen .con-listen,#ctb-console .con-has-listen .con-clip{min-width:34px!important;width:34px}',
       '}',
       /* A key that changed the input box: the box line pulses once so the
        * eye lands on what the key did, not only on the status text. */
@@ -984,6 +993,7 @@
 
     var row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:8px;align-items:flex-end;flex-shrink:0;';
+    row.classList.add('con-inrow');
 
     var input = document.createElement('textarea');
     input.rows = 2;
@@ -1139,6 +1149,25 @@
     mic.style.touchAction = 'manipulation';
     bindMic(mic);
 
+    /* The ear to the mic's mouth: a spoken briefing of the session. Hidden
+     * where the browser cannot speak, and in the VSCode webview, whose proxy
+     * forwards only GET. */
+    var listen = document.createElement('button');
+    listen.type = 'button';
+    listen.appendChild(icon('volume', 18));
+    listen.title = '듣기 · 세션이 한 일과 내 답이 필요한지 음성으로 요약';
+    listen.setAttribute('aria-label', '세션 요약 듣기');
+    styleBtn(listen, '');
+    listen.classList.add('con-listen');   /* after styleBtn -- it rewrites className */
+    listen.style.minWidth = '44px';
+    listen.style.touchAction = 'manipulation';
+    if (IS_VSCODE || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      listen.style.display = 'none';
+    } else {
+      row.classList.add('con-has-listen');   /* the phone CSS makes room for it */
+    }
+    bindListen(listen);
+
     /* Files. On a phone this is the whole feature -- there is no drag there --
      * and on a desktop it is the fallback for people who would rather pick
      * than throw. Hidden in the VSCode webview, whose proxy forwards GET only. */
@@ -1168,6 +1197,7 @@
     row.appendChild(picker);
     row.appendChild(clip);
     row.appendChild(mic);
+    row.appendChild(listen);
     row.appendChild(send);
     row.appendChild(next);
 
@@ -6303,7 +6333,9 @@
               enabled: false, busy: false, tick: null,
               audio: null, raf: 0, level: 0, quiet: false,
               peak: 0, metered: false,
-              cap: null, wake: null, wakePending: false };
+              cap: null, wake: null, wakePending: false,
+              pressAt: 0, micOpenMs: 0, recAt: 0, releaseAt: 0,
+              hidden: false, firstGrant: null };
 
   /* The key shows the phase: red and pulsing while listening, amber with a
    * turning icon while the clip is being transcribed, plain otherwise. */
@@ -6460,8 +6492,22 @@
   function sttStart() {
     if (stt.rec || stt.busy || !state.session) return;
     stt.busy = true;
+    /* Monotonic stamps for the per-phase breakdown: on a phone it is not
+     * obvious whether the wait is the mic opening, the recorder closing, the
+     * upload or the transcriber, so each is measured. */
+    stt.pressAt = performance.now(); stt.releaseAt = 0;
+    stt.hidden = false; stt.firstGrant = null;
+    /* Whether this press is the one that raises the permission prompt: its
+     * wait is the user deciding, not the mic opening. Left out where the
+     * browser cannot say. */
+    try {
+      navigator.permissions.query({ name: 'microphone' }).then(function (p) {
+        stt.firstGrant = p.state !== 'granted';
+      }).catch(function () { /* unsupported name */ });
+    } catch (e) { /* no permissions API */ }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       stt.busy = false;
+      stt.micOpenMs = performance.now() - stt.pressAt;
       var mime = sttMime();
       var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       stt.rec = rec; stt.stream = stream; stt.chunks = []; stt.startedAt = Date.now();
@@ -6470,6 +6516,7 @@
       });
       rec.addEventListener('stop', sttFinish);
       rec.start();
+      stt.recAt = performance.now();
       micPhase('recording');
       micLevelStart(stream);
       wakeAcquire();
@@ -6492,6 +6539,10 @@
   function sttStop() {
     var rec = stt.rec;
     if (!rec) return;
+    /* One stop per clip: a second one before the recorder's 'stop' event
+     * would finish with the last chunk still on its way. */
+    if (stt.releaseAt) return;
+    stt.releaseAt = performance.now();
     if (rec.state !== 'inactive') rec.stop(); else sttFinish();
   }
 
@@ -6521,6 +6572,17 @@
     var blob = new Blob(stt.chunks, { type: mime });
     var held = Date.now() - stt.startedAt;
     var forSession = state.session;
+    var now = performance.now();
+    var timing = {
+      mic_open_ms: stt.micOpenMs,
+      speak_ms: (stt.releaseAt || now) - stt.recAt,
+      finalize_ms: stt.releaseAt ? now - stt.releaseAt : 0,
+      bytes: blob.size, mime: mime,
+      hidden: stt.hidden,
+      standalone: !!(navigator.standalone
+        || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)),
+    };
+    if (typeof stt.firstGrant === 'boolean') timing.first_grant = stt.firstGrant;
     sttRelease();
     /* A brush of the key, or a clip too short to hold a word. */
     if (held < 400 || blob.size < 1200) { micPhase(''); setStatus('', ''); return; }
@@ -6536,34 +6598,81 @@
     }
     micPhase('transcribing');
     micTick('전사 중', 'var(--con-warn)', Date.now());
+    var sentAt = performance.now();
     window.ctbControl.send('/api/stt?session=' + encodeURIComponent(forSession), {
       method: 'POST', body: blob, headers: { 'Content-Type': mime },
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
+        timing.request_ms = performance.now() - sentAt;
         return { status: res.status, body: body };
       });
     }).then(function (r) {
       micPhase('');
       if (state.session !== forSession) return;   /* switched away meanwhile */
       if (r.status !== 200) {
+        sttReportTiming(timing, null, null, 'http_' + r.status);
         setStatus('전사 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
         return;
       }
       var text = (r.body.text || '').trim();
-      if (!text) { setStatus('들리는 말이 없음', 'var(--con-warn)'); return; }
+      if (!text) {
+        sttReportTiming(timing, r.body.server_ms, null, 'empty');
+        setStatus('들리는 말이 없음', 'var(--con-warn)');
+        return;
+      }
       sttDraft(text);
       /* The budget only matters as it runs out, so it is shown from the last
        * quarter on rather than kept as a number nobody reads. */
       var left = (typeof r.body.daily_limit === 'number' && typeof r.body.spent_today === 'number')
         ? r.body.daily_limit - r.body.spent_today : null;
-      setStatus('초안 삽입됨 · 확인 후 Enter'
+      var draftMsg = '초안 삽입됨 · 확인 후 Enter'
         + (left !== null && left < r.body.daily_limit * 0.25
-           ? ' · 오늘 남은 음성 ' + Math.max(0, Math.round(left)) + '초' : ''),
-        'var(--con-ok)');
+           ? ' · 오늘 남은 음성 ' + Math.max(0, Math.round(left)) + '초' : '');
+      setStatus(draftMsg, 'var(--con-ok)');
+      sttReportTiming(timing, r.body.server_ms, draftMsg, 'ok');
     }).catch(function () {
       micPhase('');
+      if (timing.request_ms === undefined) timing.request_ms = performance.now() - sentAt;
+      sttReportTiming(timing, null, null, 'network');
       if (state.session === forSession) setStatus('전사 실패 · 네트워크', 'var(--con-err)');
     });
+  }
+
+  /* The phases of one clip, shown for a few seconds in place of the draft
+   * notice and then appended to the server's log. Diagnostic only: nothing
+   * here may change what the user sees of the transcription, so every failure
+   * is swallowed. */
+  function sttReportTiming(t, srv, draftMsg, outcome) {
+    try {
+      var sec = function (ms) { return (ms / 1000).toFixed(1) + 's'; };
+      srv = srv || {};
+      /* What the user waited on after letting go, apart from the transcriber:
+       * the upload (the server's own 'body' clock includes it, so it cannot be
+       * taken off the total) plus the reply. Whatever the server spent
+       * probing, hinting and transcribing is subtracted; the rest is wire. */
+      var inServer = (srv.probe || 0) + (srv.hints || 0) + (srv.transcribe || 0);
+      var haveSrv = typeof srv.transcribe === 'number';
+      if (haveSrv && typeof t.request_ms === 'number') t.upload_ms = Math.max(0, t.request_ms - inServer);
+      if (draftMsg) {
+        var line = '마이크 ' + sec(t.mic_open_ms) + ' · 마무리 ' + sec(t.finalize_ms)
+          + (typeof t.upload_ms === 'number' ? ' · 전송 ' + sec(t.upload_ms) : '')
+          + (haveSrv ? ' · 받아쓰기 ' + sec(srv.transcribe) : '');
+        setStatus(line, 'var(--con-muted)');
+        setTimeout(function () {
+          /* Only put the notice back if nothing else has taken the line. */
+          if (el.status && el.status.textContent === line) setStatus(draftMsg, 'var(--con-ok)');
+        }, 6000);
+      }
+      var rec = {};
+      Object.keys(t).forEach(function (k) { rec[k] = t[k]; });
+      rec.outcome = outcome;
+      ['body', 'probe', 'hints', 'transcribe', 'total'].forEach(function (k) {
+        if (typeof srv[k] === 'number') rec['srv_' + k + '_ms'] = srv[k];
+      });
+      window.ctbControl.send('/api/stt/timing', {
+        method: 'POST', body: JSON.stringify(rec), headers: { 'Content-Type': 'application/json' },
+      }).catch(function () { /* diagnostic */ });
+    } catch (e) { /* diagnostic */ }
   }
 
   /* Into the box at the caret, with a space where two pieces of text meet,
@@ -6625,6 +6734,133 @@
     btn.addEventListener('pointerup', up);
     btn.addEventListener('pointercancel', up);
     btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+
+  /* --- listen: the session's state, read aloud --------------------------- */
+
+  /* seq marks the request that may still answer: a tap while busy, or a
+   * newer request, bumps it, and whatever the old one brings back is dropped. */
+  var listenState = { busy: false, speaking: false, seq: 0, ctl: null };
+
+  function listenPhase(btn, phase) {
+    btn.removeAttribute('data-busy');
+    btn.removeAttribute('data-speaking');
+    if (phase === 'busy') btn.setAttribute('data-busy', '');
+    if (phase === 'speaking') btn.setAttribute('data-speaking', '');
+  }
+
+  function koVoice() {
+    var voices = window.speechSynthesis.getVoices() || [];
+    for (var i = 0; i < voices.length; i++) {
+      if (/^ko/i.test(voices[i].lang || '')) return voices[i];
+    }
+    return null;
+  }
+
+  function listenToggle(btn) {
+    var synth = window.speechSynthesis;
+    if (listenState.speaking) {
+      synth.cancel();
+      listenState.speaking = false;
+      listenPhase(btn, '');
+      return;
+    }
+    if (listenState.busy) {
+      /* A second tap while waiting is "never mind". */
+      listenState.seq++;
+      if (listenState.ctl) listenState.ctl.abort();
+      listenState.ctl = null;
+      listenState.busy = false;
+      listenPhase(btn, '');
+      setStatus('요약 취소', 'var(--con-warn)');
+      return;
+    }
+    if (!state.session) return;
+    /* iOS Safari only lets speak() through inside the tap itself; after the
+     * fetch below it is silently dropped. A zero-volume utterance spoken
+     * now unlocks the engine for the real one. It says '.', not nothing:
+     * an empty or whitespace-only utterance can be discarded before the
+     * engine has woken, which unlocks nothing. */
+    try {
+      var prime = new SpeechSynthesisUtterance('.');
+      prime.volume = 0;
+      synth.speak(prime);
+    } catch (e) { /* no engine; the real speak will fail the same way */ }
+    var forSession = state.session;
+    var mine = ++listenState.seq;
+    var ctl = window.AbortController ? new AbortController() : null;
+    listenState.ctl = ctl;
+    listenState.busy = true;
+    listenPhase(btn, 'busy');
+    setStatus('요약 중…', 'var(--con-warn)');
+    var opts = { method: 'POST' };
+    if (ctl) opts.signal = ctl.signal;
+    window.ctbControl.send('/api/sessions/' + encodeURIComponent(forSession) + '/brief', opts)
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          return { status: res.status, body: body };
+        });
+      }).then(function (r) {
+        if (mine !== listenState.seq) return;
+        listenState.busy = false;
+        listenState.ctl = null;
+        /* The answer is about a session the user has since left: speaking it
+         * would pass it off as the one now on screen. */
+        if (state.session !== forSession) { listenPhase(btn, ''); return; }
+        if (r.status !== 200 || !r.body.text) {
+          listenPhase(btn, '');
+          setStatus('요약 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
+          return;
+        }
+        var text = String(r.body.text);
+        setStatus(text, 'var(--con-ok)');
+        try {
+          var u = new SpeechSynthesisUtterance(text);
+          u.lang = 'ko-KR';
+          var v = koVoice();
+          if (v) u.voice = v;
+          var done = function () { listenState.speaking = false; listenPhase(btn, ''); };
+          u.onend = done;
+          u.onerror = done;
+          listenState.speaking = true;
+          listenPhase(btn, 'speaking');
+          synth.speak(u);
+        } catch (e) {
+          listenState.speaking = false;
+          listenPhase(btn, '');
+          setStatus('요약 재생 실패 · 음성 엔진', 'var(--con-err)');
+        }
+      }, function () {
+        if (mine !== listenState.seq) return;   /* aborted by a second tap */
+        listenState.busy = false;
+        listenState.ctl = null;
+        listenPhase(btn, '');
+        setStatus('요약 실패 · 네트워크', 'var(--con-err)');
+      });
+  }
+
+  function bindListen(btn) {
+    /* Keep the caret -- and the soft keyboard -- in the box (see bindMic). */
+    btn.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    /* Cancelling touchstart means a touch never becomes a click, so the key
+     * acts on pointerup, like the mic. A press has to begin on the key, or a
+     * drag that merely ends over it would speak. */
+    var armed = false;
+    btn.addEventListener('pointerdown', function (e) {
+      if (e.button) return;
+      armed = true;
+    });
+    btn.addEventListener('pointercancel', function () { armed = false; });
+    btn.addEventListener('pointerup', function (e) {
+      if (!armed || e.button) return;
+      armed = false;
+      listenToggle(btn);
+    });
+    /* Keyboard activation (Enter/Space) arrives as a click with no pointer. */
+    btn.addEventListener('click', function (e) {
+      if (e.detail === 0) listenToggle(btn);
+    });
   }
 
   /* --- files: something for the session to work on ---------------------- */
@@ -7519,6 +7755,7 @@
     if (document.hidden && stt.rec) {
       setStatus('\ud654\uba74\uc774 \uaebc\uc838 \ub179\uc74c\uc744 \ub9c8\uac10\ud569\ub2c8\ub2e4', 'var(--con-warn)');
       stt.holding = false;
+      stt.hidden = true;
       sttStop();
     }
     if (!state.session) return;

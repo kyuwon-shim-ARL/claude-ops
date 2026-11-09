@@ -250,12 +250,18 @@ def test_hold_uses_click_not_touchstart(console_js):
     # (passive, no selection): a touch must never pick a line.
     import re
     regs = re.findall(r"addEventListener\('touchstart',([^\n]*)", console_js)
-    # Two: the tail's scroll flag, and the mic key's claim on the touch (so the
-    # textarea keeps focus). Neither selects anything.
-    assert len(regs) == 2, regs
+    # Three: the tail's scroll flag, and the mic and listen keys' claim on the
+    # touch (so the textarea keeps focus). None selects anything.
+    assert len(regs) == 3, regs
     tail_reg = [r for r in regs if "touchLease()" in r]
     assert len(tail_reg) == 1 and "passive: true" in tail_reg[0]
     assert all("toggleHold" not in r for r in regs)
+    # A key that cancels touchstart never gets a click from a finger: the mic
+    # and the listen key must each act on pointerup, or they are dead on a phone.
+    for fn in ("function bindMic(btn) {", "function bindListen(btn) {"):
+        body = console_js[console_js.index(fn):]
+        body = body[:body.index("\n  }\n")]
+        assert "addEventListener('pointerup'" in body, fn
 
 
 def test_tail_refresh_is_frozen_while_held(console_js):
