@@ -21,7 +21,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import AsyncGenerator, Dict, Any, Optional
+from typing import AsyncGenerator, Dict, Any, Optional, Literal
 from pathlib import Path
 import markdown as _markdown
 import bleach as _bleach
@@ -649,7 +649,7 @@ def _push_unsent_drafts(session_list: list) -> None:
             if waited < _UNSENT_AFTER_S or _unsent_pushed.get(name) == text:
                 continue
             _unsent_pushed[name] = text
-            short = name.replace("claude_", "", 1)
+            short = re.sub(r"^(?:claude|codex)[_-]", "", name)
             preview = " ".join(text.split())[:90]
             delivered = push.notify(
                 name, f"{int(waited // 60)}분째 전송되지 않았습니다 — {preview}",
@@ -2057,6 +2057,8 @@ class CreateSessionRequest(BaseModel):
     # A bash-only session (session_create.launch_shell_session) instead of a
     # Claude one -- for secrets that must never reach Claude.
     shell: bool = False
+    # Which agent the session runs: Claude (default) or Codex.
+    agent: Literal["claude", "codex"] = "claude"
 
 
 @app.get("/api/projects")
@@ -2104,6 +2106,7 @@ async def api_create_session(req: CreateSessionRequest, request: Request):
                 worktree=req.worktree,
                 git_init=req.git_init,
                 shell=req.shell,
+                agent=req.agent,
             ),
         )
     except CreateError as e:

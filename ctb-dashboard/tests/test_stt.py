@@ -90,6 +90,12 @@ def test_upstream_failure_is_reported_not_swallowed():
     assert e.value.status == 401 and "bad key" in str(e.value)
 
 
+def test_session_terms_strip_the_codex_prefix_too():
+    assert stt.session_terms("codex_alpha") == ["alpha"]
+    assert stt.session_terms("codex_alpha_wt_feat") == ["alpha", "feat"]
+    assert stt.session_terms("claude_alpha") == ["alpha"]
+
+
 def test_transcribe_requires_a_key():
     with pytest.raises(stt.TranscribeError) as e:
         stt.transcribe(b"x", "audio/wav", "", api_key="")

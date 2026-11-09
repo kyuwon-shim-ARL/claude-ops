@@ -52,7 +52,7 @@ def enabled() -> bool:
 
 
 def session_terms(session: str) -> list[str]:
-    name = re.sub(r"^claude[_-]", "", session or "")
+    name = re.sub(r"^(?:claude|codex)[_-]", "", session or "")
     if not name:
         return []
     wt = name.find("_wt_")

@@ -29,9 +29,10 @@
   var PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   var WORKTREE_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 
-  function sessionNameFor(project, worktree, shell) {
-    var base = worktree ? 'claude_' + project + '_wt_' + worktree
-                        : 'claude_' + project;
+  function sessionNameFor(project, worktree, shell, agent) {
+    var prefix = agent === 'codex' && !shell ? 'codex_' : 'claude_';
+    var base = worktree ? prefix + project + '_wt_' + worktree
+                        : prefix + project;
     return shell ? base + '_sh' : base;
   }
 
@@ -80,10 +81,14 @@
     }
     if (worktree) payload.worktree = worktree;
     if (s.shell) payload.shell = true;
+    /* Claude is the default and is left off the wire; a bash-only session has
+     * no agent to choose. */
+    var codex = s.agent === 'codex' && !s.shell;
+    if (codex) payload.agent = 'codex';
 
     return {
       payload: payload,
-      session: sessionNameFor(project, worktree, s.shell),
+      session: sessionNameFor(project, worktree, s.shell, codex ? 'codex' : 'claude'),
       worktree: worktree,
     };
   }
@@ -118,6 +123,8 @@
      * passwords and API keys. Independent of the worktree picker: either
      * kind of session can be a plain shell. */
     shell: false,
+    /* 'claude' (default) or 'codex'. Reset on every open, like shell. */
+    agent: 'claude',
     root: '',
     projects: [],
     worktrees: [],
@@ -307,10 +314,33 @@
     el.shell.id = 'new-session-shell';
     el.shell.addEventListener('change', function () {
       state.shell = el.shell.checked;
+      renderAgent();
+      renderProjectList();
       renderPreview();
     });
     shellRow.appendChild(el.shell);
     shellRow.appendChild(document.createTextNode('Claude 없이 bash만 (비밀값 작업용)'));
+
+    /* agent toggle -- same two-button control as the mode switch above. */
+    var agentLabel = document.createElement('div');
+    agentLabel.textContent = '에이전트';
+    agentLabel.style.cssText = labelCss();
+    var agents = document.createElement('div');
+    agents.style.cssText = 'display:flex;gap:6px;';
+    el.agentBtns = {};
+    [['claude', 'Claude'], ['codex', 'Codex']].forEach(function (m) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = m[1];
+      b.setAttribute('data-agent', m[0]);
+      b.style.cssText = btnCss('rgba(255,255,255,0.06)') + 'flex:1;font-size:12px;padding:6px 8px;';
+      b.addEventListener('click', function () { setAgent(m[0]); });
+      el.agentBtns[m[0]] = b;
+      agents.appendChild(b);
+    });
+    el.agentSection = document.createElement('div');
+    el.agentSection.appendChild(agentLabel);
+    el.agentSection.appendChild(agents);
 
     /* preview + error */
     el.preview = document.createElement('div');
@@ -348,6 +378,7 @@
     box.appendChild(el.wtSection);
     box.appendChild(el.wtSelect);
     box.appendChild(el.wtInput);
+    box.appendChild(el.agentSection);
     box.appendChild(shellRow);
     box.appendChild(el.preview);
     box.appendChild(el.error);
@@ -459,6 +490,33 @@
     }
   }
 
+  /* There is no bash-only Codex, so the toggle stands down while bash-only is on. */
+  function setAgent(agent) {
+    state.agent = agent;
+    renderAgent();
+    renderProjectList();
+    renderPreview();
+  }
+
+  function renderAgent() {
+    Object.keys(el.agentBtns).forEach(function (k) {
+      var on = k === state.agent && !state.shell;
+      el.agentBtns[k].disabled = state.shell;
+      el.agentBtns[k].setAttribute('aria-pressed', on ? 'true' : 'false');
+      el.agentBtns[k].style.opacity = state.shell ? '0.4' : '1';
+      el.agentBtns[k].style.background = on ? 'rgba(129,140,248,0.22)' : 'rgba(255,255,255,0.06)';
+      el.agentBtns[k].style.borderColor = on ? 'rgba(129,140,248,0.5)' : 'rgba(255,255,255,0.12)';
+    });
+  }
+
+  /* Whether the session of the chosen agent already exists for a listed
+   * project or worktree: the server reports both names, and the other agent's
+   * session says nothing about this one. */
+  function liveFor(item) {
+    return state.agent === 'codex' && !state.shell
+      ? !!item.codex_session_exists : !!item.session_exists;
+  }
+
   function renderProjectList() {
     var items = filterProjects(state.projects, el.search.value);
     state.filtered = items;
@@ -498,7 +556,7 @@
       row.appendChild(nm);
 
       if (!p.is_git) row.appendChild(tag('no-git', '#8b85a0'));
-      if (p.session_exists) row.appendChild(tag('세션 있음', '#34d399'));
+      if (liveFor(p)) row.appendChild(tag('세션 있음', '#34d399'));
 
       row.addEventListener('click', function () {
         state.cursor = i;
@@ -594,9 +652,11 @@
     el.preview.appendChild(line2);
     if (state.mode === 'existing') {
       var exists = state.projects.some(function (p) {
-        return p.session === r.session && p.session_exists;
+        return (p.session === r.session && p.session_exists)
+          || (p.codex_session === r.session && p.codex_session_exists);
       }) || state.worktrees.some(function (w) {
-        return w.session === r.session && w.session_exists;
+        return (w.session === r.session && w.session_exists)
+          || (w.codex_session === r.session && w.codex_session_exists);
       });
       if (exists) {
         var note = document.createElement('div');
@@ -661,7 +721,7 @@
         state.worktrees.forEach(function (w) {
           var o = document.createElement('option');
           o.value = w.name;
-          o.textContent = w.name + (w.session_exists ? '  (세션 있음)' : '');
+          o.textContent = w.name + (liveFor(w) ? '  (세션 있음)' : '');
           el.wtSelect.appendChild(o);
         });
         if (state.worktrees.length && !state.wtExisting) {
@@ -733,6 +793,9 @@
     // "about to type a password" should never still be on from last time.
     state.shell = false;
     el.shell.checked = false;
+    /* Same for the agent: "n, Enter" always means Claude. */
+    state.agent = 'claude';
+    renderAgent();
     setBusy(false);
     /* Arrows start from whatever is selected, not from the top of the list. */
     state.cursor = 0;
@@ -838,6 +901,7 @@
     /* exposed for tests */
     buildRequest: buildRequest,
     sessionNameFor: sessionNameFor,
+    setAgent: setAgent,
     previewPath: previewPath,
     filterProjects: filterProjects,
     _shortcutBlocked: shortcutBlocked,

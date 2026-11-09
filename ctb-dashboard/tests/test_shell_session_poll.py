@@ -79,6 +79,24 @@ def test_shell_sessions_are_excluded_from_pushes(monkeypatch):
     assert pushed == []
 
 
+def test_unsent_draft_title_drops_the_agent_prefix_for_codex_too(monkeypatch):
+    titles = []
+    names = ["codex_alpha_wt_feat", "claude_beta"]
+    monkeypatch.setattr(_srv, "pinned_session_names", lambda: set(names))
+    monkeypatch.setattr(_srv.push, "notify",
+                        lambda name, body, title=None: titles.append(title) or 1)
+    monkeypatch.setattr(_srv, "_box_draft", lambda name: ("typed words", False))
+    try:
+        for n in names:
+            _srv._unsent_seen[n] = ("typed words", 0.0)  # waiting since long ago
+        _srv._push_unsent_drafts([{"name": n} for n in names])
+    finally:
+        for n in names:
+            _srv._unsent_seen.pop(n, None)
+            _srv._unsent_pushed.pop(n, None)
+    assert titles == ["✏️ alpha_wt_feat · 미전송 입력", "✏️ beta · 미전송 입력"]
+
+
 def test_shell_sessions_are_excluded_from_unsent_draft_nags(monkeypatch):
     """A naive check here passes even with the guard missing: on a single
     call, _push_unsent_drafts only ever *starts* the wait clock (it needs
