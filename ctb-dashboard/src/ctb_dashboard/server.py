@@ -680,6 +680,12 @@ def _push_completions(session_list: list) -> None:
             # because completed_at is always unset here.
             if not completed_at or name not in pinned or entry.get("shell"):
                 continue
+            # While Codex streams its final answer it draws no status line, so
+            # the card reads IDLE and "done" would go out mid-turn, possibly
+            # several times in one. Hooks are the proper signal (phase 2); until
+            # then the card's completed_at is shown but never pushed.
+            if entry.get("agent") == "codex":
+                continue
             if _pushed_completions.get(name) == completed_at:
                 continue
             _pushed_completions[name] = completed_at
@@ -2381,9 +2387,14 @@ def _pane_is_agent(name: str) -> bool:
     cmd = pane_command(name)
     if cmd is None:
         return False
-    if cmd.strip().lstrip("-").lower() in ("claude", "codex"):
+    cmd = cmd.strip().lstrip("-").lower()
+    if cmd in ("claude", "codex"):
         return True
-    return _pane_runs_agent(name)
+    # Only a shell or the npm shim can be hiding an agent below it; mysql, vim
+    # and the like are in front, and the tree must not vouch for them.
+    if is_shell(cmd) or cmd == "node":
+        return _pane_runs_agent(name)
+    return False
 
 
 @app.post("/api/sessions/{name}/brief", dependencies=[Depends(require_control_token)])

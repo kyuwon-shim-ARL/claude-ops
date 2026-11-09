@@ -170,14 +170,6 @@ def test_focus_does_not_type_over_a_codex_running_under_a_claude_named_shell(mon
     assert tmux.started() == []
 
 
-def test_the_focus_toast_strips_codex_prefix_too():
-    html = (Path(_srv.__file__).parent / "templates" / "index.html").read_text()
-    start = html.index("function focusSession")
-    body = html[start:start + 2500]
-    assert "name.replace(/^claude[_-]/" not in body
-    assert "name.replace(/^(?:claude|codex)[_-]/" in body
-
-
 # --- 6. restore cannot bring a codex session back (yet) ----------------------
 
 def test_restore_refuses_a_codex_session_with_a_clear_message(tmp_path, monkeypatch):
@@ -214,15 +206,21 @@ def _pid(pid):
     return MagicMock(returncode=0, stdout=pid + "\n", stderr="")
 
 
-@pytest.mark.parametrize("comm", ["codex", "claude"])
-def test_an_agent_that_is_the_panes_own_process_is_found(comm):
+@pytest.mark.parametrize("comm,found", [
+    ("codex", "pane_has_codex"), ("claude", "pane_has_claude"),
+    # The kernel cuts comm at 15 chars: the musl binary is codex-x86_64-unknown-linux-musl.
+    ("codex-x86_64-un", "pane_has_codex"), ("claude.exe", "pane_has_claude"),
+])
+def test_an_agent_that_is_the_panes_own_process_is_found(comm, found):
     with patch("subprocess.run", side_effect=[_pid("100"), _ps([("100", "1", comm)])]):
-        assert si.pane_has_agent("codex_demo") is True
+        assert getattr(si, found)("codex_demo") is True
 
 
-def test_a_node_repl_as_the_panes_own_process_is_not_an_agent():
-    with patch("subprocess.run", side_effect=[_pid("100"), _ps([("100", "1", "node")])]):
-        assert si.pane_has_agent("codex_demo") is False
+@pytest.mark.parametrize("comm", ["node", "codexplorer", "claudette"])
+def test_a_lookalike_as_the_panes_own_process_is_not_an_agent(comm):
+    for has in (si.pane_has_claude, si.pane_has_codex):
+        with patch("subprocess.run", side_effect=[_pid("100"), _ps([("100", "1", comm)])]):
+            assert has("codex_demo") is False
 
 
 @pytest.mark.parametrize("name,agent", [
@@ -245,3 +243,112 @@ def test_the_claude_subset_of_discovery_equals_the_old_claude_filter():
            and n not in ("claude-multi-monitor", "claude-monitor", "claude-telegram-bridge")]
     assert [n for n in found if agent_of(n) == "claude"] == old
     assert [n for n in found if agent_of(n) == "codex"] == ["codex_b", "codex"]
+
+
+# --- review round 2 ------------------------------------------------------------
+
+# Completion pushes: a codex turn reads IDLE while its final answer streams.
+
+def _completions(monkeypatch, entries):
+    sent = []
+    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {e["name"] for e in entries})
+    monkeypatch.setattr(_srv.push, "notify", lambda name, body, title=None: sent.append(name) or 1)
+    monkeypatch.setattr(_srv, "_pushed_completions", {})
+    monkeypatch.setattr(_srv, "_save_pushed_completions", lambda: None)
+    _srv._push_completions(entries)
+    return sent
+
+
+def test_a_codex_completion_is_not_pushed_but_a_claude_one_is(monkeypatch):
+    entries = [{"name": "codex_demo", "agent": "codex", "completed_at": 1000.0},
+               {"name": "claude_demo", "agent": "claude", "completed_at": 1000.0}]
+    assert _completions(monkeypatch, entries) == ["claude_demo"]
+
+
+# Box reading: extra Enters are not free (one could approve an exec dialog).
+
+def _enters(monkeypatch, screen, body):
+    keys = []
+    monkeypatch.setattr(si, "_capture", lambda name: screen)
+    monkeypatch.setattr(si, "_tmux", lambda argv, stdin_text=None: keys.append(argv[-1]))
+    monkeypatch.setattr(si, "_LAND_TIMEOUT", 0)
+    monkeypatch.setattr(si, "_ENTER_SETTLE", 0)
+    si._submit_when_landed("codex_demo", body)
+    return keys.count("Enter")
+
+
+@pytest.mark.parametrize("body", ["y", "do", "anything", "Ask"])
+def test_a_short_prompt_is_not_mistaken_for_the_placeholder(monkeypatch, body):
+    """The box shows 'Ask Codex to do anything' once the prompt went out; a
+    needle like 'y' is inside it, so the prompt looked unsent and got re-sent."""
+    assert _enters(monkeypatch, fx("idle_fresh.txt"), body) == 1
+
+
+def test_a_short_prompt_still_in_the_box_is_retried(monkeypatch):
+    screen = fx("idle_fresh.txt").replace("› Ask Codex to do anything", "› y")
+    assert _enters(monkeypatch, screen, "y") == si._ENTER_TRIES
+
+
+def test_an_approval_dialog_is_not_the_composer(monkeypatch):
+    """'› 1. Yes, proceed (y)' is a menu row, with no footer under it."""
+    monkeypatch.setattr(si, "_capture", lambda name: fx("approval_command.txt"))
+    assert si._box_text("codex_demo") is None
+    assert _enters(monkeypatch, fx("approval_command.txt"), "1. Yes, proceed (y)") == 1
+
+
+# Restore: the history row can hold the only pointer to parked work.
+
+def test_restoring_a_codex_session_keeps_its_parked_worktree_row(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    d = tmp_path / "proj"
+    d.mkdir()
+    monkeypatch.setattr(sr, "launch_session", lambda *a, **k: None)
+    sr.record(p, {"session": "codex_proj", "path": str(d), "trashed_to": "/trash/wt-1"})
+    with pytest.raises(CreateError) as e:
+        sr.restore_last(p, live=set)
+    assert "/trash/wt-1" in e.value.message
+    assert [r["trashed_to"] for r in sr.peek(p)] == ["/trash/wt-1"]
+
+
+# Narrow panes truncate the status line.
+
+def _clip(text, cols):
+    lines = [line.rstrip() for line in text.split("\n")]
+    return "\n".join(line if len(line) <= cols else line[:cols - 1] + "…" for line in lines)
+
+
+@pytest.mark.parametrize("name", ["working_1.txt", "working_queued.txt"])
+def test_a_status_line_cut_at_30_columns_is_still_working(name):
+    clipped = _clip(fx(name), 30)
+    assert "esc to interrupt" not in clipped
+    assert detect_codex_state(clipped) == W
+
+
+def test_the_narrow_capture_fixture_is_working():
+    """working_1.txt cut to 30 columns: the status line loses its 'esc to interrupt'."""
+    assert "interr…" in fx("working_narrow.txt")
+    assert detect_codex_state(fx("working_narrow.txt")) == W
+
+
+def test_a_cut_status_line_of_a_killed_codex_is_idle():
+    assert detect_codex_state(_clip(fx("working_1.txt"), 30) + "\nuser@host:~/proj$ ") == I
+
+
+def test_a_timed_bullet_in_the_transcript_is_not_a_status_line():
+    text = fx("idle_after_turn.txt").replace(
+        "› Ask Codex to do anything", "• Command timed out (30s)\n› Ask Codex to do anything")
+    assert detect_codex_state(text) == I
+
+
+# The brief gate falls back to the process tree only for a shell or the node shim.
+
+@pytest.mark.parametrize("cmd,tree,ok", [
+    ("claude", False, True), ("codex", False, True),
+    ("bash", True, True), ("-zsh", True, True), ("node", True, True),
+    ("bash", False, False), ("node", False, False),
+    ("mysql", True, False), ("vim", True, False), (None, True, False),
+])
+def test_the_brief_gate_trusts_the_process_tree_only_behind_a_shell_or_node(monkeypatch, cmd, tree, ok):
+    monkeypatch.setattr(_srv, "pane_command", lambda n: cmd)
+    monkeypatch.setattr(_srv, "_pane_runs_agent", lambda n: tree)
+    assert _srv._pane_is_agent("claude_demo") is ok

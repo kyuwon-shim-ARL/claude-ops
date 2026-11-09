@@ -18,6 +18,7 @@ import logging
 import re
 import subprocess
 import time
+from typing import Callable
 
 from .session_readiness import free_text_row
 from .codex_state import footer_index, input_index
@@ -77,8 +78,8 @@ def pane_command(name: str) -> str | None:
     return (result.stdout or "").strip() or None
 
 
-def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
-    """Is a process named in `comms` running under this session's pane?
+def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
+    """Is a process whose command name `is_comm` accepts running under this session's pane?
 
     pane_command() alone is not enough. tmux reports the foreground process
     *group leader*, and when claude shares a process group with the bash that
@@ -125,7 +126,7 @@ def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
         pid, ppid, comm = parts
         # The pane's own process counts too: `tmux new-session codex` has no
         # shell above it, and the agent IS the pane's root.
-        if pid == pane_pid and comm.strip() in comms:
+        if pid == pane_pid and is_comm(comm.strip()):
             return True
         children.setdefault(ppid, []).append((pid, comm.strip()))
 
@@ -137,7 +138,7 @@ def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
             continue
         seen.add(current)
         for pid, comm in children.get(current, ()):
-            if comm in comms:
+            if is_comm(comm):
                 return True
             stack.append(pid)
     return False
@@ -145,7 +146,7 @@ def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
 
 def pane_has_claude(name: str) -> bool:
     """Is a claude process running under this session's pane? (see _pane_has_process)"""
-    return _pane_has_process(name, frozenset({"claude"}))
+    return _pane_has_process(name, lambda comm: comm in ("claude", "claude.exe"))
 
 
 def pane_has_codex(name: str) -> bool:
@@ -154,13 +155,9 @@ def pane_has_codex(name: str) -> bool:
     The pane command reads 'node' (the npm shim) and the real agent is the
     'codex' binary it spawns, so only the process tree can say.
     """
-    return _pane_has_process(name, frozenset({"codex"}))
-
-
-def pane_has_agent(name: str) -> bool:
-    """Is Claude Code or Codex running under this pane? False on uncertainty,
-    so a gate built on it stays closed for a plain shell."""
-    return _pane_has_process(name, frozenset({"claude", "codex"}))
+    # The musl build's binary is codex-x86_64-unknown-linux-musl, which the
+    # kernel cuts to 15 characters; 'codexplorer' is still not Codex.
+    return _pane_has_process(name, lambda comm: comm == "codex" or comm.startswith("codex-"))
 
 
 def _tmux(argv: list[str], stdin_text: str | None = None) -> None:
@@ -309,6 +306,10 @@ def _box_text(name: str) -> str | None:
         # Stop at the footer: its first row shows the cwd, so a prompt that
         # ends in the cwd's tail would match it and look unsent.
         end = footer_index(lines, box)
+        if end is None:
+            # A menu row ("› 1. Yes, proceed (y)") in an approval dialog also
+            # starts with '›', but a dialog has no footer under it.
+            return None
         inside = "".join(lines[box:end]).replace("\u203a", "", 1)
         return "".join(ch for ch in inside if not ch.isspace())
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500\u2500\u2500\u2500\u2500")]
@@ -318,8 +319,12 @@ def _box_text(name: str) -> str | None:
     return "".join(ch for ch in inside.replace("\u276f", "") if not ch.isspace())
 
 
-def _still_ours(box: str | None, needle: str) -> bool:
+def _still_ours(box: str | None, needle: str, strict: bool = False) -> bool:
     """Is the text we pasted still waiting in the box?
+
+    `strict` is for Codex, whose empty box shows "Ask Codex to do anything": a
+    short needle ("y", "do") is inside that, so a prompt of up to 12 characters
+    must be the whole box and a longer one must end it.
 
     A long paste is shown collapsed, as "[Pasted text #1 +N lines]", so the
     words themselves are not on screen; that marker counts as ours too.
@@ -327,14 +332,19 @@ def _still_ours(box: str | None, needle: str) -> bool:
     if not box:
         return False
     # Codex's marker is "[Pasted Content 1921 chars]".
-    return (needle and needle in box) or "[Pastedtext" in box or "[PastedContent" in box
+    if strict:
+        found = box == needle or (len(needle) >= 12 and box.endswith(needle))
+    else:
+        found = needle and needle in box
+    return found or "[Pastedtext" in box or "[PastedContent" in box
 
 
 def _submit_when_landed(name: str, body: str) -> bool:
     needle = "".join(ch for ch in body if not ch.isspace())[-12:]
+    strict = agent_of(name) == "codex"
     deadline = time.monotonic() + _LAND_TIMEOUT
     while time.monotonic() < deadline:
-        if _still_ours(_box_text(name), needle):
+        if _still_ours(_box_text(name), needle, strict):
             break
         time.sleep(_LAND_POLL)
     # Sent even if the text was never seen: a pane that cannot be read is not
@@ -343,7 +353,7 @@ def _submit_when_landed(name: str, body: str) -> bool:
     for _ in range(_ENTER_TRIES):
         _tmux(["tmux", "send-keys", "-t", name, "Enter"])
         time.sleep(_ENTER_SETTLE)
-        if not _still_ours(_box_text(name), needle):
+        if not _still_ours(_box_text(name), needle, strict):
             return True
     logger.warning("prompt to %s is still in the input box after %d Enters",
                    name, _ENTER_TRIES)

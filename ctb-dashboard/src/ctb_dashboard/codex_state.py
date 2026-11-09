@@ -29,7 +29,8 @@ The live layout, top to bottom:
   confirm or esc to cancel", "enter continue · esc back") and nothing after it.
 
 Known gap: while the final answer is streaming Codex draws no status line, so
-that stretch reads IDLE. The caller's WORKING hold covers short streams only.
+that stretch reads IDLE. The caller's WORKING hold covers short streams only,
+and completion pushes are not sent for Codex sessions at all because of it.
 """
 
 import re
@@ -40,7 +41,11 @@ from .state_detector import SessionState
 # messages 3, a Tip 1.
 _ABOVE_BOX = 25
 
-_STATUS_RE = re.compile(r"^\s*[•◦·]\s+.*\(\s*\d+\s*[hms][^()]*•\s*esc to interrupt\)")
+# A narrow pane cuts the line short ("Working (9s • esc to interr…"), so the
+# timer followed by the bullet that precedes the hint -- or by the line's end --
+# is what counts, not the whole hint. A closing ")" right after the timer, as in
+# prose like "(30s)", does not qualify.
+_STATUS_RE = re.compile(r"^\s*[•◦·]\s+.*\(\s*\d+\s*[hms][^()]*(?:•|$)")
 
 # What ends a turn in the transcript. A status line above one of these is a
 # previous turn's, not the current one.

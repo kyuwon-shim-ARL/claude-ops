@@ -148,17 +148,6 @@ def test_a_bare_node_pane_is_not_codex():
         assert si.pane_has_codex("codex_demo") is False
 
 
-def test_agent_gate_accepts_either_agent_and_fails_closed_for_a_shell():
-    codex = [("100", "1", "bash"), ("101", "100", "codex")]
-    claude = [("100", "1", "bash"), ("101", "100", "claude")]
-    with patch("subprocess.run", side_effect=[_pid("100"), _ps(codex)]):
-        assert si.pane_has_agent("codex_demo") is True
-    with patch("subprocess.run", side_effect=[_pid("100"), _ps(claude)]):
-        assert si.pane_has_agent("claude_demo") is True
-    with patch("subprocess.run", side_effect=[_pid("100"), _ps([("100", "1", "bash")])]):
-        assert si.pane_has_agent("codex_demo") is False
-
-
 def test_claude_gate_does_not_accept_codex():
     rows = [("100", "1", "bash"), ("101", "100", "codex")]
     with patch("subprocess.run", side_effect=[_pid("100"), _ps(rows)]):

@@ -101,14 +101,19 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
             continue
         if agent_of(session) == "codex":
             # launch_session starts Claude. Restoring this as one would be a
-            # different agent under the old name. Dropped, not put back: it
-            # cannot be restored, and left on top it would wedge every older
-            # entry behind it.
+            # different agent under the old name. A row with nothing parked is
+            # dropped: it cannot be restored, and left on top it would wedge
+            # every older entry behind it. One with a trashed worktree stays,
+            # since it is the only pointer to work that may be uncommitted.
+            trash = entry.get("trashed_to")
+            if trash:
+                rows.append(entry)
             _save(path, rows)
+            where = f" 휴지통의 워크트리({trash})에 작업이 남아 있을 수 있습니다." if trash else ""
             raise CreateError(
                 "restore_unsupported",
                 f"{session} 은(는) Codex 세션이라 복원할 수 없습니다 (아직 지원하지 않음). "
-                "Codex는 직접 다시 실행하세요.",
+                f"Codex는 직접 다시 실행하세요.{where}",
             )
         shell = bool(entry.get("shell"))
         launch = launch_shell_session if shell else launch_session
