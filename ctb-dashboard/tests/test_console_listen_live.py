@@ -152,3 +152,61 @@ def test_phone_shrink_applies_only_when_listen_is_shown():
     with open_board(init="window.acquireVsCodeApi = () => ({});") as page:
         hidden = _mic_width(page)
     assert shown < hidden
+
+
+VOICES = """voices => {
+  window.__said = [];
+  const synth = window.speechSynthesis;
+  synth.getVoices = () => voices;
+  synth.speak = u => { window.__said.push({text: u.text, voice: u.voice && u.voice.name}); };
+  synth.cancel = () => {};
+  // A plain object is not a SpeechSynthesisVoice, so u.voice = it would throw.
+  window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+}"""
+
+COMPACT = {"name": "Yuna", "lang": "ko-KR",
+           "voiceURI": "com.apple.voice.compact.ko-KR.Yuna"}
+ENHANCED = {"name": "Yuna (Enhanced)", "lang": "ko-KR",
+            "voiceURI": "com.apple.voice.enhanced.ko-KR.Yuna"}
+PREMIUM = {"name": "Yuna (Premium)", "lang": "ko-KR",
+           "voiceURI": "com.apple.voice.premium.ko-KR.Yuna"}
+ENGLISH = {"name": "Samantha", "lang": "en-US",
+           "voiceURI": "com.apple.voice.premium.en-US.Samantha"}
+
+
+def _spoken_voice(page, voices):
+    open_console(page)
+    page.evaluate(VOICES, voices)
+    page.click(LISTEN)
+    page.wait_for_function("window.__said.length >= 2")
+    return page.evaluate("window.__said[1].voice")
+
+
+@pytest.mark.parametrize("order", [
+    [COMPACT, ENGLISH, ENHANCED, PREMIUM],
+    [PREMIUM, ENHANCED, COMPACT],
+    [ENHANCED, COMPACT, ENGLISH, PREMIUM],
+])
+def test_premium_korean_voice_wins(board, order):
+    assert _spoken_voice(board, order) == "Yuna (Premium)"
+
+
+def test_enhanced_beats_compact(board):
+    assert _spoken_voice(board, [COMPACT, ENGLISH, ENHANCED]) == "Yuna (Enhanced)"
+
+
+def test_compact_is_used_when_it_is_all_there_is(board):
+    assert _spoken_voice(board, [ENGLISH, COMPACT]) == "Yuna"
+
+
+def test_quality_named_only_in_korean_still_counts(board):
+    plain = {"name": "유나", "lang": "ko-KR", "voiceURI": "ko.a"}
+    enhanced = {"name": "유나(향상된 품질)", "lang": "ko-KR", "voiceURI": "ko.b"}
+    assert _spoken_voice(board, [plain, enhanced]) == "유나(향상된 품질)"
+
+
+def test_premium_named_only_in_korean_still_counts(board):
+    plain = {"name": "유나", "lang": "ko-KR", "voiceURI": "ko.a"}
+    enhanced = {"name": "유나(향상된 품질)", "lang": "ko-KR", "voiceURI": "ko.b"}
+    premium = {"name": "유나 (프리미엄)", "lang": "ko-KR", "voiceURI": "ko.c"}
+    assert _spoken_voice(board, [plain, enhanced, premium]) == "유나 (프리미엄)"

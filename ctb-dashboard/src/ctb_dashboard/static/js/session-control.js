@@ -6749,12 +6749,20 @@
     if (phase === 'speaking') btn.setAttribute('data-speaking', '');
   }
 
+  /* Best Korean voice: premium, then enhanced, then whatever comes first.
+   * iOS lists the compact Yuna ahead of the downloaded ones. */
   function koVoice() {
     var voices = window.speechSynthesis.getVoices() || [];
+    var best = null, bestRank = -1;
     for (var i = 0; i < voices.length; i++) {
-      if (/^ko/i.test(voices[i].lang || '')) return voices[i];
+      var v = voices[i];
+      if (!/^ko/i.test(v.lang || '')) continue;
+      var id = String(v.voiceURI || ''), name = String(v.name || '');
+      var rank = (/\.premium\./.test(id) || /premium|프리미엄/i.test(name)) ? 2
+        : (/\.enhanced\./.test(id) || /enhanced|향상/i.test(name)) ? 1 : 0;
+      if (rank > bestRank) { best = v; bestRank = rank; }
     }
-    return null;
+    return best;
   }
 
   function listenToggle(btn) {
