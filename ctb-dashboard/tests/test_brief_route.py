@@ -80,6 +80,28 @@ def test_claude_launched_from_bash_is_allowed(client, monkeypatch):
     assert client.post(_URL, headers=_H).status_code == 200
 
 
+@pytest.mark.parametrize("cmd", ["node", "vim", "mysql", "python3", "less"])
+def test_a_non_agent_program_in_the_pane_is_refused(client, monkeypatch, cmd):
+    # The gate is positive: a node REPL or a mysql prompt is not a shell, but its
+    # screen is no more fit to leave the machine than a shell's.
+    monkeypatch.setattr(_srv, "pane_command", lambda name: cmd)
+    monkeypatch.setattr(brief, "summarize", lambda s: pytest.fail(f"{cmd} screen was sent"))
+    assert client.post(_URL, headers=_H).status_code == 422
+
+
+def test_codex_pane_is_allowed_by_its_process_tree(client, monkeypatch):
+    # The npm shim makes the pane command 'node'; only the tree says codex.
+    monkeypatch.setattr(_srv, "pane_command", lambda name: "node")
+    monkeypatch.setattr(_srv, "pane_has_codex", lambda name: True)
+    assert client.post("/api/sessions/codex_ops/brief", headers=_H).status_code == 200
+
+
+def test_a_pane_command_of_codex_or_claude_is_allowed(client, monkeypatch):
+    for cmd in ("codex", "claude"):
+        monkeypatch.setattr(_srv, "pane_command", lambda name, c=cmd: c)
+        assert client.post(_URL, headers=_H).status_code == 200
+
+
 def test_tmux_failure_is_refused(client, monkeypatch):
     # Fail closed: not knowing what the pane is must not mean "send it".
     monkeypatch.setattr(_srv, "pane_command", lambda name: None)

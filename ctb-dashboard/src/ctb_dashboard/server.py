@@ -2371,16 +2371,19 @@ def _screen_for_brief(name: str) -> str:
 _brief_gate = asyncio.Semaphore(1)
 
 
-def _pane_is_claude(name: str) -> bool:
-    """Is the pane positively running Claude? Fails closed: a tmux error, or a
-    bare shell with no claude under it, is "no" -- this gate guards what leaves
-    the machine, so not knowing must not read as permission."""
+def _pane_is_agent(name: str) -> bool:
+    """Is the pane positively running Claude Code or Codex? Fails closed: a tmux
+    error, a bare shell, or any other program (a node REPL, vim, a mysql prompt)
+    is "no" -- this gate guards what leaves the machine, so not knowing must not
+    read as permission. The pane command names the agent when it is the
+    foreground process; otherwise (shim, shell wrapper) the process tree must.
+    """
     cmd = pane_command(name)
     if cmd is None:
         return False
-    if is_shell(cmd):
-        return pane_has_claude(name)
-    return True
+    if cmd.strip().lstrip("-").lower() in ("claude", "codex"):
+        return True
+    return _pane_runs_agent(name)
 
 
 @app.post("/api/sessions/{name}/brief", dependencies=[Depends(require_control_token)])
@@ -2403,11 +2406,11 @@ async def session_brief(name: str, request: Request):
         raise HTTPException(status_code=422,
                             detail="Briefing is not available for shell sessions")
     # The mark only catches sessions this dashboard created; a bash started by
-    # hand is unmarked, so the pane itself must be positively Claude.
-    if not await loop.run_in_executor(None, _pane_is_claude, name):
+    # hand is unmarked, so the pane itself must be positively an agent.
+    if not await loop.run_in_executor(None, _pane_is_agent, name):
         _audit("brief", name, client, False, "not_claude_pane")
         raise HTTPException(status_code=422,
-                            detail="Briefing is only available for Claude sessions")
+                            detail="Briefing is only available for Claude and Codex sessions")
     if _brief_gate.locked():
         _audit("brief", name, client, False, "busy")
         raise HTTPException(status_code=429, detail="brief already running")
