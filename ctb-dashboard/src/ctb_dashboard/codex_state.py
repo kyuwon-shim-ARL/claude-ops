@@ -41,15 +41,19 @@ from .state_detector import SessionState
 # messages 3, a Tip 1.
 _ABOVE_BOX = 25
 
-# A narrow pane cuts the line short ("Working (9s • esc to interr…"), so the
-# timer followed by the bullet that precedes the hint -- or by the line's end --
-# is what counts, not the whole hint. A closing ")" right after the timer, as in
-# prose like "(30s)", does not qualify.
-_STATUS_RE = re.compile(r"^\s*[•◦·]\s+.*\(\s*\d+\s*[hms][^()]*(?:•|$)")
+# The status line starts at column 0 with a bullet and carries a real timer
+# token -- "(9s", "(4m 05s", "(1h 02m 05s" -- followed by the bullet before the
+# hint, an ellipsis, or the line's end (a narrow pane cuts it short:
+# "Working (9s • esc to interr…"). Prose that merely has a parenthesis after a
+# bullet ("• Search foo (2 matches…") has no such token, and reading it as WORKING
+# would stick.
+_STATUS_RE = re.compile(
+    r"^[•◦·]\s+.*\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*(?:•|…|$)")
 
-# What ends a turn in the transcript. A status line above one of these is a
+# What ends a turn in the transcript: a summary line, or a '■' error or
+# interruption notice ("■ stream error: disconnected"). A status line above one of these is a
 # previous turn's, not the current one.
-_TURN_END_RE = re.compile(r"^\s*(?:Worked for\b|■ Conversation interrupted)")
+_TURN_END_RE = re.compile(r"^\s*(?:Worked for\b|■ )")
 
 # "<Enter> <verb> ... <Esc> <verb>" as the whole footer line. Anchored at the
 # line start so prose that merely mentions the keys does not qualify.

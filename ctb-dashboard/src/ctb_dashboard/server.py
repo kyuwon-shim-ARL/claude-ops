@@ -70,6 +70,8 @@ from .session_input import (
     MAX_SHELL_LINE_BYTES as _MAX_SHELL_LINE_BYTES,
     is_shell_session,
     pane_command,
+    is_claude_comm,
+    is_codex_comm,
     pane_has_claude,
     pane_has_codex,
     send_interrupt,
@@ -2388,7 +2390,7 @@ def _pane_is_agent(name: str) -> bool:
     if cmd is None:
         return False
     cmd = cmd.strip().lstrip("-").lower()
-    if cmd in ("claude", "codex"):
+    if is_claude_comm(cmd) or is_codex_comm(cmd):
         return True
     # Only a shell or the npm shim can be hiding an agent below it; mysql, vim
     # and the like are in front, and the tree must not vouch for them.

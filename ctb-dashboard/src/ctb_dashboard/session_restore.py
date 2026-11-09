@@ -94,6 +94,16 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
     """
     rows = _load(path)
     alive = live()
+    # Codex rows whose parked worktree is still on disk: they cannot be
+    # restored, but they are the only pointer to work that may be uncommitted,
+    # so they stay in the history (newest last, as recorded) and never block
+    # the older rows behind them.
+    parked: list[dict] = []
+    codex_error = None
+
+    def rest() -> list[dict]:
+        return rows + parked[::-1]
+
     while rows:
         entry = rows.pop()
         session = entry.get("session") or ""
@@ -101,20 +111,18 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
             continue
         if agent_of(session) == "codex":
             # launch_session starts Claude. Restoring this as one would be a
-            # different agent under the old name. A row with nothing parked is
-            # dropped: it cannot be restored, and left on top it would wedge
-            # every older entry behind it. One with a trashed worktree stays,
-            # since it is the only pointer to work that may be uncommitted.
+            # different agent under the old name.
             trash = entry.get("trashed_to")
-            if trash:
-                rows.append(entry)
-            _save(path, rows)
-            where = f" 휴지통의 워크트리({trash})에 작업이 남아 있을 수 있습니다." if trash else ""
-            raise CreateError(
+            keep = bool(trash) and Path(trash).is_dir()
+            if keep:
+                parked.append(entry)
+            codex_error = codex_error or CreateError(
                 "restore_unsupported",
                 f"{session} 은(는) Codex 세션이라 복원할 수 없습니다 (아직 지원하지 않음). "
-                f"Codex는 직접 다시 실행하세요.{where}",
+                "Codex는 직접 다시 실행하세요."
+                + (f" 휴지통의 워크트리({trash})에 작업이 남아 있을 수 있습니다." if keep else ""),
             )
+            continue
         shell = bool(entry.get("shell"))
         launch = launch_shell_session if shell else launch_session
         trash = entry.get("trashed_to")
@@ -144,12 +152,16 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
             # Put it back: a failed restore must leave the session restorable
             # once whatever stood in the way is dealt with.
             rows.append(entry)
-            _save(path, rows)
+            _save(path, rest())
             raise
-        _save(path, rows)
+        _save(path, rest())
         return out
-    _save(path, rows)
+    _save(path, rest())
+    if codex_error:
+        raise codex_error
     return None
+
+
 
 
 def _untrash(trash: str, original: str) -> None:

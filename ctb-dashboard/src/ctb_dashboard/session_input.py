@@ -144,9 +144,19 @@ def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
     return False
 
 
+def is_claude_comm(comm: str) -> bool:
+    return comm in ("claude", "claude.exe")
+
+
+def is_codex_comm(comm: str) -> bool:
+    """'codex', or the musl build's binary name as the kernel cuts it to 15
+    characters. Not every 'codex-*': codex-auth-chec is a different program."""
+    return comm in ("codex", "codex-x86_64-un")
+
+
 def pane_has_claude(name: str) -> bool:
     """Is a claude process running under this session's pane? (see _pane_has_process)"""
-    return _pane_has_process(name, lambda comm: comm in ("claude", "claude.exe"))
+    return _pane_has_process(name, is_claude_comm)
 
 
 def pane_has_codex(name: str) -> bool:
@@ -155,9 +165,7 @@ def pane_has_codex(name: str) -> bool:
     The pane command reads 'node' (the npm shim) and the real agent is the
     'codex' binary it spawns, so only the process tree can say.
     """
-    # The musl build's binary is codex-x86_64-unknown-linux-musl, which the
-    # kernel cuts to 15 characters; 'codexplorer' is still not Codex.
-    return _pane_has_process(name, lambda comm: comm == "codex" or comm.startswith("codex-"))
+    return _pane_has_process(name, is_codex_comm)
 
 
 def _tmux(argv: list[str], stdin_text: str | None = None) -> None:
@@ -225,7 +233,9 @@ def send_prompt(name: str, text: str) -> bool:
     body = body.replace("\r\n", "\n").replace("\r", "\n")
 
     opened_a_box = False
-    if body[0] in _MODE_CHARS:
+    # Codex has no '!' or '#' mode: the character is text there, and stays in
+    # the body so the retry's needle matches what the box shows.
+    if body[0] in _MODE_CHARS and agent_of(name) != "codex":
         if len(body) == 1:
             raise ValueError("prompt is only a mode character")
         _send_lead_char(name, body[0])
@@ -323,8 +333,8 @@ def _still_ours(box: str | None, needle: str, strict: bool = False) -> bool:
     """Is the text we pasted still waiting in the box?
 
     `strict` is for Codex, whose empty box shows "Ask Codex to do anything": a
-    short needle ("y", "do") is inside that, so a prompt of up to 12 characters
-    must be the whole box and a longer one must end it.
+    short needle ("y", "do") is inside that, so a prompt of fewer than 12
+    characters must be the whole box and a longer one must end it.
 
     A long paste is shown collapsed, as "[Pasted text #1 +N lines]", so the
     words themselves are not on screen; that marker counts as ours too.

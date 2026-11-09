@@ -216,7 +216,7 @@ def test_an_agent_that_is_the_panes_own_process_is_found(comm, found):
         assert getattr(si, found)("codex_demo") is True
 
 
-@pytest.mark.parametrize("comm", ["node", "codexplorer", "claudette"])
+@pytest.mark.parametrize("comm", ["node", "codexplorer", "claudette", "codex-auth-chec", "codex-"])
 def test_a_lookalike_as_the_panes_own_process_is_not_an_agent(comm):
     for has in (si.pane_has_claude, si.pane_has_codex):
         with patch("subprocess.run", side_effect=[_pid("100"), _ps([("100", "1", comm)])]):
@@ -303,11 +303,13 @@ def test_restoring_a_codex_session_keeps_its_parked_worktree_row(tmp_path, monke
     d = tmp_path / "proj"
     d.mkdir()
     monkeypatch.setattr(sr, "launch_session", lambda *a, **k: None)
-    sr.record(p, {"session": "codex_proj", "path": str(d), "trashed_to": "/trash/wt-1"})
+    (tmp_path / "wt-1").mkdir()
+    trash = str(tmp_path / "wt-1")
+    sr.record(p, {"session": "codex_proj", "path": str(d), "trashed_to": trash})
     with pytest.raises(CreateError) as e:
         sr.restore_last(p, live=set)
-    assert "/trash/wt-1" in e.value.message
-    assert [r["trashed_to"] for r in sr.peek(p)] == ["/trash/wt-1"]
+    assert trash in e.value.message
+    assert [r["trashed_to"] for r in sr.peek(p)] == [trash]
 
 
 # Narrow panes truncate the status line.
@@ -351,4 +353,90 @@ def test_a_timed_bullet_in_the_transcript_is_not_a_status_line():
 def test_the_brief_gate_trusts_the_process_tree_only_behind_a_shell_or_node(monkeypatch, cmd, tree, ok):
     monkeypatch.setattr(_srv, "pane_command", lambda n: cmd)
     monkeypatch.setattr(_srv, "_pane_runs_agent", lambda n: tree)
+    assert _srv._pane_is_agent("claude_demo") is ok
+
+
+# --- review round 3 -------------------------------------------------------------
+
+@pytest.mark.parametrize("prose", [
+    "• I split it into (2 small modules and",
+    "• The suite takes a while (3 minutes on CI, which is why the",
+    "  • step one (5s",
+    "• Search foo (2 matches…",
+])
+def test_a_wrapped_prose_bullet_above_the_box_is_not_work(prose):
+    text = fx("idle_after_turn.txt").replace(
+        "› Ask Codex to do anything", prose + "\n› Ask Codex to do anything")
+    assert detect_codex_state(text) == I
+
+
+def test_an_error_ended_turn_is_idle_not_work():
+    lines, i = _input_index(fx("working_1.txt"))
+    lines.insert(i, "■ stream error: disconnected")
+    assert detect_codex_state("\n".join(lines)) == I
+
+
+@pytest.mark.parametrize("header", [
+    "• Working (1h 02m 05s • esc to interrupt)", "• Working (4m 05s • esc to interrupt)",
+    "• Working (9s…", "• Working (9s"])
+def test_the_timer_forms_of_a_real_status_line_are_work(header):
+    text = fx("working_1.txt").replace(
+        "• Working (9s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close", header)
+    assert header in text
+    assert detect_codex_state(text) == W
+
+
+# A lead '!' stays in the text for codex: its box shows '!ls', so the needle must too.
+
+def test_a_codex_prompt_starting_with_a_bang_is_retried_while_stuck(monkeypatch):
+    keys = []
+    box = fx("idle_fresh.txt").replace("› Ask Codex to do anything", "› !ls")
+    monkeypatch.setattr(si, "_capture", lambda name: box)
+    monkeypatch.setattr(si, "_tmux", lambda argv, stdin_text=None: keys.append(argv))
+    monkeypatch.setattr(si, "_LAND_TIMEOUT", 0)
+    monkeypatch.setattr(si, "_ENTER_SETTLE", 0)
+    assert si.send_prompt("codex_demo", "!ls") is False
+    assert [k for k in keys if k[-1] == "Enter"].__len__() == si._ENTER_TRIES
+
+
+# A parked codex row waits; it does not block the older rows behind it.
+
+def test_a_parked_codex_row_does_not_block_an_older_claude_row(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    old, new, parked = tmp_path / "old", tmp_path / "new", tmp_path / "parked"
+    for d in (old, new, parked):
+        d.mkdir()
+    launched = []
+    monkeypatch.setattr(sr, "launch_session", lambda name, cwd: launched.append(name))
+    sr.record(p, {"session": "claude_old", "path": str(old)})
+    sr.record(p, {"session": "codex_new", "path": str(new), "trashed_to": str(parked)})
+    out = sr.restore_last(p, live=set)
+    assert out["session"] == "claude_old" and launched == ["claude_old"]
+    assert [r["session"] for r in sr.peek(p)] == ["codex_new"]
+
+
+def test_a_parked_codex_row_alone_raises_with_the_trash_path_and_stays(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    parked = tmp_path / "parked"
+    parked.mkdir()
+    sr.record(p, {"session": "codex_new", "path": str(tmp_path), "trashed_to": str(parked)})
+    with pytest.raises(CreateError) as e:
+        sr.restore_last(p, live=set)
+    assert str(parked) in e.value.message
+    assert len(sr.peek(p)) == 1
+
+
+def test_a_codex_row_whose_trash_is_gone_is_dropped(tmp_path):
+    p = str(tmp_path / "h.json")
+    sr.record(p, {"session": "codex_new", "path": str(tmp_path), "trashed_to": str(tmp_path / "gone")})
+    with pytest.raises(CreateError):
+        sr.restore_last(p, live=set)
+    assert sr.peek(p) == []
+
+
+@pytest.mark.parametrize("cmd,ok", [("claude.exe", True), ("codex-x86_64-un", True),
+                                    ("codex-auth-chec", False), ("mysql", False)])
+def test_the_brief_gate_fast_path_uses_the_same_comm_names(monkeypatch, cmd, ok):
+    monkeypatch.setattr(_srv, "pane_command", lambda n: cmd)
+    monkeypatch.setattr(_srv, "_pane_runs_agent", lambda n: False)
     assert _srv._pane_is_agent("claude_demo") is ok
