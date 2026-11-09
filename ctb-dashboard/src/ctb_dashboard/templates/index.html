@@ -3038,7 +3038,7 @@
         // VSCode already has window focus → terminal switch + keyboard focus works instantly
         _vscodeApi.postMessage({ type: 'focusSession', session: name });
         flashCard(card, 'green');
-        showCardToast(card, `Focused ${name.replace(/^claude[_-]/, '')}`, 'green');
+        showCardToast(card, `Focused ${name.replace(/^(?:claude|codex)[_-]/, '')}`, 'green');
         return;
       }
 
@@ -3052,8 +3052,8 @@
           if (ok && data.status === 'focused') {
             flashCard(card, 'green');
             const label = data.claude_started
-              ? `Starting Claude in ${name.replace(/^claude[_-]/, '')}`
-              : `Focused ${name.replace(/^claude[_-]/, '')}`;
+              ? `Starting Claude in ${name.replace(/^(?:claude|codex)[_-]/, '')}`
+              : `Focused ${name.replace(/^(?:claude|codex)[_-]/, '')}`;
             showCardToast(card, label, 'green');
           } else if (data.error === 'no_attached_client') {
             // Nothing to focus and nowhere to paste a `/sessions` command, so

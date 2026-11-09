@@ -404,18 +404,28 @@ _PROMPT_TTL = 60  # seconds to keep stale prompt visible
 
 
 def _pane_runs_agent(name: str) -> bool:
-    """Is the agent this session is named for running under its pane?
+    """Is Claude Code or Codex running under this session's pane?
 
-    Claude sessions ask exactly what they always did; only a codex* session
-    also looks for the codex binary.
+    Asked for every session whatever its name: the shell-send guards only ever
+    block, so a wider question is strictly safer (a claude_* shell that is
+    really running codex must not get text typed into it either). Spelled as
+    two calls so that tests can pin pane_has_claude alone.
     """
-    return pane_has_claude(name) or (agent_of(name) == "codex" and pane_has_codex(name))
+    return pane_has_claude(name) or pane_has_codex(name)
 
 
 def _probe_session(name: str) -> tuple:
     """Probe a single session's state and path (called in thread pool)."""
     path = get_session_path(name)
     raw_state = _state_analyzer.get_state(name, session_path=path)
+    if (agent_of(name) == "codex"
+            and raw_state in (SessionState.WORKING, SessionState.WAITING_INPUT)
+            and is_shell(pane_command(name)) and not pane_has_codex(name)):
+        # Codex died and left its last frame in the scrollback above a shell
+        # prompt. The screen rules already refuse a frame with something under
+        # its footer; this is the same check from the process side, for a pane
+        # whose shell prompt has not been drawn yet.
+        raw_state = SessionState.IDLE
     state = raw_state
     now = time.time()
 
@@ -2586,6 +2596,51 @@ def _pick_client(list_clients_output: str, session: str):
     return best
 
 
+def _start_claude_if_absent(session: str) -> bool:
+    """Bring Claude up in a session whose pane has nothing running. -> started?
+
+    Never for a codex* session: what would be typed or respawned here is the
+    Claude launch command (with skip-permissions), and a codex card focused
+    while Codex is down, or while its pane reads 'bash', must not become one.
+    Nor over an agent that is running under a shell the pane command hides.
+    """
+    if agent_of(session) == "codex":
+        return False
+    _SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh"}
+    try:
+        pane_info_result = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", session,
+             "#{pane_dead} #{pane_current_command} #{pane_pid} #{pane_current_path}"],
+            capture_output=True, text=True, timeout=3,
+        )
+        parts = pane_info_result.stdout.strip().split(None, 3)
+        pane_dead = parts[0] if parts else "0"
+        pane_cmd = parts[1] if len(parts) > 1 else ""
+        pane_path = parts[3] if len(parts) > 3 else ""
+
+        if pane_dead == "1":
+            # remain-on-exit으로 pane이 죽어있는 경우 → respawn with claude wrapper
+            cmd = claude_command(Path(pane_path))
+            subprocess.run(
+                ["tmux", "respawn-pane", "-k", "-t", session,
+                 f"bash --login -c '{cmd}; exec bash --login'"],
+                capture_output=True, timeout=5,
+            )
+            return True
+        if pane_cmd in _SHELL_CMDS:
+            # bash-wrapper 세션은 pane_cmd가 "bash"여도 에이전트가 자식으로 실행 중일 수 있음.
+            if not _pane_runs_agent(session):
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", session,
+                     claude_command(Path(pane_path)), "Enter"],
+                    capture_output=True, timeout=3,
+                )
+                return True
+    except Exception:
+        pass
+    return False
+
+
 @app.post("/api/focus-session", dependencies=[Depends(require_control_token)])
 async def focus_session(req: FocusRequest, request: Request):
     """Switch the host's tmux client to the requested session.
@@ -2665,51 +2720,7 @@ async def focus_session(req: FocusRequest, request: Request):
     # 3. If Claude Code is not running in the session pane, start it. Which
     #    command brings it up depends on the directory: attach when the
     #    daemon holds its conversation in the background, else --continue.
-    _SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh"}
-    claude_started = False
-    try:
-        pane_info_result = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", req.session,
-             "#{pane_dead} #{pane_current_command} #{pane_pid} #{pane_current_path}"],
-            capture_output=True, text=True, timeout=3,
-        )
-        parts = pane_info_result.stdout.strip().split(None, 3)
-        pane_dead = parts[0] if parts else "0"
-        pane_cmd = parts[1] if len(parts) > 1 else ""
-        pane_pid = parts[2] if len(parts) > 2 else ""
-        pane_path = parts[3] if len(parts) > 3 else ""
-
-        if pane_dead == "1":
-            # remain-on-exit으로 pane이 죽어있는 경우 → respawn with claude wrapper
-            cmd = claude_command(Path(pane_path))
-            subprocess.run(
-                ["tmux", "respawn-pane", "-k", "-t", req.session,
-                 f"bash --login -c '{cmd}; exec bash --login'"],
-                capture_output=True, timeout=5,
-            )
-            claude_started = True
-        elif pane_cmd in _SHELL_CMDS:
-            # bash-wrapper 세션은 pane_cmd가 "bash"여도 claude가 자식으로 실행 중일 수 있음.
-            # ps --ppid로 실제 claude 자식 프로세스 존재 여부 확인.
-            claude_running = False
-            if pane_pid:
-                ps_result = subprocess.run(
-                    ["ps", "--ppid", pane_pid, "-o", "comm", "--no-headers"],
-                    capture_output=True, text=True, timeout=3,
-                )
-                claude_running = any(
-                    "claude" in line for line in ps_result.stdout.splitlines()
-                )
-
-            if not claude_running:
-                subprocess.run(
-                    ["tmux", "send-keys", "-t", req.session,
-                     claude_command(Path(pane_path)), "Enter"],
-                    capture_output=True, timeout=3,
-                )
-                claude_started = True
-    except Exception:
-        pass
+    claude_started = _start_claude_if_absent(req.session)
 
     # 4. Write focus signal for VSCode extension (file-based IPC)
     # The extension watches this file and calls terminal.show() + focus to switch tabs

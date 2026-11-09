@@ -108,6 +108,9 @@ def _no_live_system(monkeypatch, tmp_path):
     # their own afterwards and win, since this fixture runs first.
     monkeypatch.setattr(server, "pane_command", lambda name: "claude")
     monkeypatch.setattr(server, "pane_has_claude", lambda name: True)
+    # Asked whenever pane_has_claude says no; without a default it would reach
+    # real tmux, which this fixture's guard (rightly) refuses.
+    monkeypatch.setattr(server, "pane_has_codex", lambda name: False)
     # _poll_sessions calls this once per poll to find bash-only sessions; the
     # harmless default is "none", same reasoning as pane_command above.
     monkeypatch.setattr(server, "shell_sessions", lambda *a, **k: set())

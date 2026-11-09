@@ -31,7 +31,7 @@ from .session_create import (
 )
 from .session_delete import untrash
 from .session_input import is_shell_session
-from .sessions import get_session_path
+from .sessions import agent_of, get_session_path
 
 HISTORY_MAX = 20
 _WT_RE = re.compile(r"^claude_(?P<project>.+?)_wt_(?P<worktree>.+)$")
@@ -99,6 +99,17 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
         session = entry.get("session") or ""
         if session in alive:
             continue
+        if agent_of(session) == "codex":
+            # launch_session starts Claude. Restoring this as one would be a
+            # different agent under the old name. Dropped, not put back: it
+            # cannot be restored, and left on top it would wedge every older
+            # entry behind it.
+            _save(path, rows)
+            raise CreateError(
+                "restore_unsupported",
+                f"{session} 은(는) Codex 세션이라 복원할 수 없습니다 (아직 지원하지 않음). "
+                "Codex는 직접 다시 실행하세요.",
+            )
         shell = bool(entry.get("shell"))
         launch = launch_shell_session if shell else launch_session
         trash = entry.get("trashed_to")

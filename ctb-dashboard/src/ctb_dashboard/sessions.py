@@ -5,6 +5,7 @@ Provides standalone functions to list and inspect Claude Code tmux sessions.
 Extracted from claude_ctb.session_manager (stateless subset).
 """
 
+import re
 import subprocess
 from typing import Dict, List
 
@@ -41,7 +42,10 @@ def get_sessions_activity() -> Dict[str, int]:
 # Sessions are told apart by tmux name: `claude*` run Claude Code, `codex*` run
 # OpenAI Codex CLI. The name is what discovery already filters on, so it is the
 # one fact available before any pane is read.
-_AGENT_PREFIXES = ("claude", "codex")
+# `codex` must be a whole word (codex, codex_x, codex-x): `codexplorer` is
+# somebody's tmux session, not an agent.
+_AGENT_RE = re.compile(r"^(?:claude|codex(?:[_-]|$))")
+_CODEX_RE = re.compile(r"^codex(?:[_-]|$)")
 _NON_AGENT_SESSIONS = frozenset({
     'claude-multi-monitor', 'claude-monitor', 'claude-telegram-bridge',
 })
@@ -49,7 +53,7 @@ _NON_AGENT_SESSIONS = frozenset({
 
 def agent_of(session_name: str) -> str:
     """'codex' for a codex* session, otherwise 'claude'."""
-    return "codex" if (session_name or "").startswith("codex") else "claude"
+    return "codex" if _CODEX_RE.match(session_name or "") else "claude"
 
 
 def get_all_claude_sessions(sort_by_mtime: bool = True) -> List[str]:
@@ -67,7 +71,7 @@ def get_all_claude_sessions(sort_by_mtime: bool = True) -> List[str]:
 
         if result.returncode == 0:
             sessions = [s.strip() for s in result.stdout.split('\n')
-                        if s.strip().startswith(_AGENT_PREFIXES)]
+                        if _AGENT_RE.match(s.strip())]
             # Exclude monitoring sessions and telegram bridge
             sessions = [s for s in sessions if s not in _NON_AGENT_SESSIONS]
 

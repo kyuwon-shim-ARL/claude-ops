@@ -20,6 +20,7 @@ import subprocess
 import time
 
 from .session_readiness import free_text_row
+from .codex_state import footer_index, input_index
 from .sessions import agent_of
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,10 @@ def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
         if len(parts) != 3:
             continue
         pid, ppid, comm = parts
+        # The pane's own process counts too: `tmux new-session codex` has no
+        # shell above it, and the agent IS the pane's root.
+        if pid == pane_pid and comm.strip() in comms:
+            return True
         children.setdefault(ppid, []).append((pid, comm.strip()))
 
     # Exact command names: a 'claude-something' log tailer is not Claude.
@@ -296,14 +301,15 @@ def _box_text(name: str) -> str | None:
         return None
     lines = screen.split("\n")
     if agent_of(name) == "codex":
-        # No rules to find: Codex's box is the last '\u203a' line and whatever is
-        # drawn under it (continuation lines, then the footer, which cannot
-        # hold a needle taken from the prompt). A submitted prompt higher up
-        # also starts with '\u203a', hence the LAST one.
-        starts = [i for i, line in enumerate(lines) if line.startswith("\u203a")]
-        if not starts:
+        # No rules to find: Codex's box is the last '\u203a' line (a submitted
+        # prompt higher up also starts with one) and its continuation rows.
+        box = input_index(lines)
+        if box is None:
             return None
-        inside = "".join(lines[starts[-1]:]).replace("\u203a", "", 1)
+        # Stop at the footer: its first row shows the cwd, so a prompt that
+        # ends in the cwd's tail would match it and look unsent.
+        end = footer_index(lines, box)
+        inside = "".join(lines[box:end]).replace("\u203a", "", 1)
         return "".join(ch for ch in inside if not ch.isspace())
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500\u2500\u2500\u2500\u2500")]
     if len(rules) < 2:
