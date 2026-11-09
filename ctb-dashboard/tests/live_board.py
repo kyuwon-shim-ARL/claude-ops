@@ -9,7 +9,11 @@ off the machine.
 
 import contextlib
 import json
+import math
+import struct
+import tempfile
 import time
+import wave
 from pathlib import Path
 
 import pytest
@@ -76,8 +80,23 @@ STREAM = "abort"
 PIN_READS_TO_FAIL = 0
 
 
+def _tone_wav(path):
+    """A steady 440 Hz tone, one second, loud enough to clear the console's
+    silence gate. Chromium loops it, so the fake microphone never goes quiet
+    (its built-in fake source only beeps about once a second)."""
+    rate = 16000
+    frames = b"".join(
+        struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / rate)))
+        for i in range(rate))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
+
+
 @contextlib.contextmanager
-def open_board(theme=None, init=None, touch=False):
+def open_board(theme=None, init=None, touch=False, mic=False):
     """The real dashboard page, fed canned sessions, in a real browser.
 
     `theme` picks one of the console's three palettes ('dark', 'light',
@@ -85,13 +104,31 @@ def open_board(theme=None, init=None, touch=False):
     `init` is script run before the page's own, for what has to exist from
     the first line -- acquireVsCodeApi, to be the VSCode webview.
     `touch` gives the page a touchscreen, so page.tap() sends real touch events.
+    `mic` launches Chromium with its fake media device (a steady tone from a generated WAV), so
+    getUserMedia and MediaRecorder really run, and answers the /api/stt routes
+    from page.ctb_stt / page.ctb_stt_timings.
     """
-    with sync_api.sync_playwright() as p:
+    with sync_api.sync_playwright() as p, tempfile.TemporaryDirectory() as tmp:
+        tone = Path(tmp) / "tone.wav"
+        _tone_wav(tone)
         try:
-            browser = p.chromium.launch()
+            # The default headless shell ignores the secure-origin flag below;
+            # channel="chromium" is the full browser in new headless mode.
+            browser = p.chromium.launch(
+                **({"channel": "chromium"} if mic else {}),
+                args=["--use-fake-ui-for-media-stream",
+                      "--use-fake-device-for-media-stream",
+                      "--use-file-for-fake-audio-capture=%s" % tone,
+                      # getUserMedia only exists in a secure context, and the
+                      # fixture serves plain http.
+                      "--unsafely-treat-insecure-origin-as-secure="
+                      "http://ctb.test"] if mic else [])
         except Exception as exc:  # no browser installed on this host
             pytest.skip(f"chromium unavailable: {exc}")
         page = browser.new_page(has_touch=touch)
+        if mic:
+            page.context.grant_permissions(["microphone"],
+                                           origin="http://ctb.test")
         # Every write the page makes, in order -- the pin endpoint is the only
         # one under test here, and asserting on what it was sent is the only
         # way to know a control actually did something.
@@ -118,6 +155,13 @@ def open_board(theme=None, init=None, touch=False):
         page.ctb_hung = []
         page.ctb_pin_reads_to_fail = PIN_READS_TO_FAIL
         page.ctb_delete_queue = {}
+        # Push-to-talk (mic=True only): what /api/stt received, what
+        # /api/stt/timing received, and the status the timing POST answers.
+        page.ctb_stt = []
+        page.ctb_stt_timings = []
+        page.ctb_stt_timing_status = 204
+        page.ctb_stt_delay_ms = 0       # held before /api/stt answers
+        page.ctb_stt_status = 200       # 200 answers with text; else an error
 
         def set_state(name, state):
             """Change a session's state and make the board fetch it now.
@@ -196,6 +240,31 @@ def open_board(theme=None, init=None, touch=False):
             url = r.request.url
             requests.append(url.split("http://ctb.test", 1)[-1].split("?")[0])
             path = url.split("http://ctb.test", 1)[-1].split("?")[0]
+            if mic and path == "/api/stt/config":
+                return r.fulfill(status=200, content_type="application/json",
+                                 body=json.dumps({"enabled": True,
+                                                  "model": "gpt-transcribe"}))
+            if mic and path == "/api/stt/timing":
+                page.ctb_stt_timings.append(json.loads(r.request.post_data or "{}"))
+                return r.fulfill(status=page.ctb_stt_timing_status, body="")
+            if mic and path == "/api/stt":
+                page.ctb_stt.append({
+                    "content_type": r.request.headers.get("content-type", ""),
+                    "size": len(r.request.post_data_buffer or b""),
+                    "token": r.request.headers.get("x-ctb-secret", ""),
+                })
+                if page.ctb_stt_delay_ms:
+                    time.sleep(page.ctb_stt_delay_ms / 1000)
+                if page.ctb_stt_status != 200:
+                    return r.fulfill(status=page.ctb_stt_status,
+                                     content_type="application/json",
+                                     body='{"detail":"busy"}')
+                return r.fulfill(status=200, content_type="application/json",
+                                 body=json.dumps({
+                                     "text": "테스트 받아쓰기", "seconds": 1,
+                                     "server_ms": {"body": 5, "probe": 3, "hints": 1,
+                                                   "transcribe": 400, "total": 409},
+                                     "spent_today": 1, "daily_limit": 1800}))
             if path.startswith("/api/pinned"):
                 if r.request.method == "POST":
                     body = json.loads(r.request.post_data or "{}")

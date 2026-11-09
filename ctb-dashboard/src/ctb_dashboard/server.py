@@ -2426,6 +2426,7 @@ async def stt_transcribe(request: Request, session: str = "", hints: int = 1):
     is what sends it. The clip goes to OpenAI with a prompt naming the
     session, its branch, the identifiers on its screen and the user's
     glossary, which is what makes mixed Korean/English come out right."""
+    t_entry = time.perf_counter()
     client = request.client.host if request.client else None
     if session and not _SESSION_NAME_RE.match(session):
         _audit("stt", session, client, False, "invalid_name")
@@ -2445,6 +2446,7 @@ async def stt_transcribe(request: Request, session: str = "", hints: int = 1):
                     f"{int(_STT_DAILY_SECONDS)}s). Resets at 00:00 UTC."),
         )
     audio = await request.body()
+    t_body = time.perf_counter()
     if not audio:
         raise HTTPException(status_code=400, detail="Empty clip")
     if len(audio) > _STT_MAX_BYTES:
@@ -2458,6 +2460,7 @@ async def stt_transcribe(request: Request, session: str = "", hints: int = 1):
     # low-bitrate Opus, so the length is measured rather than inferred from it.
     allowed = min(_STT_MAX_SECONDS, left)
     duration = await loop.run_in_executor(None, _clip_seconds, audio, mime)
+    t_probe = time.perf_counter()
     if duration is not None and duration > allowed:
         _audit("stt", session, client, False, f"too_long_{int(duration)}s")
         raise HTTPException(
@@ -2479,6 +2482,7 @@ async def stt_transcribe(request: Request, session: str = "", hints: int = 1):
     else:
         # The lab's A/B: the same clip with no terms, to see what the hints buy.
         prompt = ""
+    t_hints = time.perf_counter()
     try:
         result = await loop.run_in_executor(None, _stt.transcribe, audio, mime, prompt)
     except _stt.TranscribeError as e:
@@ -2491,7 +2495,93 @@ async def stt_transcribe(request: Request, session: str = "", hints: int = 1):
     result = dict(result)
     result["spent_today"] = round(spent, 1)
     result["daily_limit"] = _STT_DAILY_SECONDS
+    # Where our share of the wait went, so the phone can subtract it from its
+    # round trip and see what the upload cost. "body" starts at handler entry,
+    # which is after the headers: a slow upload shows up here, not as wire time.
+    t_end = time.perf_counter()
+    result["server_ms"] = {
+        "body": round((t_body - t_entry) * 1000),
+        "probe": round((t_probe - t_body) * 1000),
+        "hints": round((t_hints - t_probe) * 1000),
+        "transcribe": round((t_end - t_hints) * 1000),
+        "total": round((t_end - t_entry) * 1000),
+    }
     return result
+
+
+# What the phone measured around one press of the mic, appended for later
+# reading. Its own limiter: one of these follows every clip, so sharing the
+# control budget would halve the clips a person can send.
+_stt_timing_limiter = _RateLimiter(max_events=60, window=60.0)
+_STT_TIMING_MAX_BODY = 2048
+_STT_TIMING_MAX_MS = 600_000
+_STT_TIMING_LOG_MAX = 5 * 1024 * 1024
+_stt_timing_full_warned = False
+_STT_TIMING_FIELDS = (
+    "mic_open_ms", "speak_ms", "finalize_ms", "request_ms", "upload_ms",
+    "srv_body_ms", "srv_probe_ms", "srv_hints_ms", "srv_transcribe_ms", "srv_total_ms",
+)
+
+
+def _append_stt_timing(rec: dict) -> None:
+    """Blocking append; never raises. Stops once the log is past its cap."""
+    global _stt_timing_full_warned
+    try:
+        os.makedirs(_STATE_DIR, exist_ok=True)
+        path = os.path.join(_STATE_DIR, "stt-timing.log")
+        if os.path.exists(path) and os.path.getsize(path) > _STT_TIMING_LOG_MAX:
+            if not _stt_timing_full_warned:
+                _stt_timing_full_warned = True
+                logger.warning("stt timing log is past %d bytes; no longer appending",
+                               _STT_TIMING_LOG_MAX)
+            return
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except (OSError, ValueError) as e:
+        logger.warning("stt timing log write failed: %s", e)
+
+
+@app.post("/api/stt/timing", dependencies=[Depends(require_control_token)], status_code=204)
+async def stt_timing(request: Request):
+    """Append the client's per-phase timings to stt-timing.log. Only known
+    fields survive, numbers are clamped; a write failure is swallowed -- this
+    is a diagnostic and must never turn a good transcription into an error."""
+    if not _stt_timing_limiter.allow():
+        raise HTTPException(status_code=429, detail="Too many timing reports")
+    if int(request.headers.get("content-length") or 0) > _STT_TIMING_MAX_BODY:
+        raise HTTPException(status_code=413, detail="Timing report too large")
+    raw = await request.body()
+    if len(raw) > _STT_TIMING_MAX_BODY:
+        raise HTTPException(status_code=413, detail="Timing report too large")
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+
+    def num(v, hi):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            return None
+        return min(max(v, 0), hi)
+
+    rec = {"ts": datetime.now(timezone.utc).isoformat()}
+    for k in _STT_TIMING_FIELDS:
+        v = num(data.get(k), _STT_TIMING_MAX_MS)
+        if v is not None:
+            rec[k] = v
+    v = num(data.get("bytes"), _STT_MAX_BYTES * 16)
+    if v is not None:
+        rec["bytes"] = v
+    if isinstance(data.get("mime"), str):
+        rec["mime"] = data["mime"][:64]
+    for k in ("standalone", "hidden", "first_grant"):
+        if isinstance(data.get(k), bool):
+            rec[k] = data[k]
+    if isinstance(data.get("outcome"), str):
+        rec["outcome"] = data["outcome"][:24]
+    await asyncio.get_running_loop().run_in_executor(None, _append_stt_timing, rec)
+    return Response(status_code=204)
 
 
 # --- the STT lab: read a sentence, record it, score it, learn from it -----------

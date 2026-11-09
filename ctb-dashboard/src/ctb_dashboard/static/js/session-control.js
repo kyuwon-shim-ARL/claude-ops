@@ -6333,7 +6333,9 @@
               enabled: false, busy: false, tick: null,
               audio: null, raf: 0, level: 0, quiet: false,
               peak: 0, metered: false,
-              cap: null, wake: null, wakePending: false };
+              cap: null, wake: null, wakePending: false,
+              pressAt: 0, micOpenMs: 0, recAt: 0, releaseAt: 0,
+              hidden: false, firstGrant: null };
 
   /* The key shows the phase: red and pulsing while listening, amber with a
    * turning icon while the clip is being transcribed, plain otherwise. */
@@ -6490,8 +6492,22 @@
   function sttStart() {
     if (stt.rec || stt.busy || !state.session) return;
     stt.busy = true;
+    /* Monotonic stamps for the per-phase breakdown: on a phone it is not
+     * obvious whether the wait is the mic opening, the recorder closing, the
+     * upload or the transcriber, so each is measured. */
+    stt.pressAt = performance.now(); stt.releaseAt = 0;
+    stt.hidden = false; stt.firstGrant = null;
+    /* Whether this press is the one that raises the permission prompt: its
+     * wait is the user deciding, not the mic opening. Left out where the
+     * browser cannot say. */
+    try {
+      navigator.permissions.query({ name: 'microphone' }).then(function (p) {
+        stt.firstGrant = p.state !== 'granted';
+      }).catch(function () { /* unsupported name */ });
+    } catch (e) { /* no permissions API */ }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       stt.busy = false;
+      stt.micOpenMs = performance.now() - stt.pressAt;
       var mime = sttMime();
       var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       stt.rec = rec; stt.stream = stream; stt.chunks = []; stt.startedAt = Date.now();
@@ -6500,6 +6516,7 @@
       });
       rec.addEventListener('stop', sttFinish);
       rec.start();
+      stt.recAt = performance.now();
       micPhase('recording');
       micLevelStart(stream);
       wakeAcquire();
@@ -6522,6 +6539,10 @@
   function sttStop() {
     var rec = stt.rec;
     if (!rec) return;
+    /* One stop per clip: a second one before the recorder's 'stop' event
+     * would finish with the last chunk still on its way. */
+    if (stt.releaseAt) return;
+    stt.releaseAt = performance.now();
     if (rec.state !== 'inactive') rec.stop(); else sttFinish();
   }
 
@@ -6551,6 +6572,17 @@
     var blob = new Blob(stt.chunks, { type: mime });
     var held = Date.now() - stt.startedAt;
     var forSession = state.session;
+    var now = performance.now();
+    var timing = {
+      mic_open_ms: stt.micOpenMs,
+      speak_ms: (stt.releaseAt || now) - stt.recAt,
+      finalize_ms: stt.releaseAt ? now - stt.releaseAt : 0,
+      bytes: blob.size, mime: mime,
+      hidden: stt.hidden,
+      standalone: !!(navigator.standalone
+        || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)),
+    };
+    if (typeof stt.firstGrant === 'boolean') timing.first_grant = stt.firstGrant;
     sttRelease();
     /* A brush of the key, or a clip too short to hold a word. */
     if (held < 400 || blob.size < 1200) { micPhase(''); setStatus('', ''); return; }
@@ -6566,34 +6598,81 @@
     }
     micPhase('transcribing');
     micTick('전사 중', 'var(--con-warn)', Date.now());
+    var sentAt = performance.now();
     window.ctbControl.send('/api/stt?session=' + encodeURIComponent(forSession), {
       method: 'POST', body: blob, headers: { 'Content-Type': mime },
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
+        timing.request_ms = performance.now() - sentAt;
         return { status: res.status, body: body };
       });
     }).then(function (r) {
       micPhase('');
       if (state.session !== forSession) return;   /* switched away meanwhile */
       if (r.status !== 200) {
+        sttReportTiming(timing, null, null, 'http_' + r.status);
         setStatus('전사 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
         return;
       }
       var text = (r.body.text || '').trim();
-      if (!text) { setStatus('들리는 말이 없음', 'var(--con-warn)'); return; }
+      if (!text) {
+        sttReportTiming(timing, r.body.server_ms, null, 'empty');
+        setStatus('들리는 말이 없음', 'var(--con-warn)');
+        return;
+      }
       sttDraft(text);
       /* The budget only matters as it runs out, so it is shown from the last
        * quarter on rather than kept as a number nobody reads. */
       var left = (typeof r.body.daily_limit === 'number' && typeof r.body.spent_today === 'number')
         ? r.body.daily_limit - r.body.spent_today : null;
-      setStatus('초안 삽입됨 · 확인 후 Enter'
+      var draftMsg = '초안 삽입됨 · 확인 후 Enter'
         + (left !== null && left < r.body.daily_limit * 0.25
-           ? ' · 오늘 남은 음성 ' + Math.max(0, Math.round(left)) + '초' : ''),
-        'var(--con-ok)');
+           ? ' · 오늘 남은 음성 ' + Math.max(0, Math.round(left)) + '초' : '');
+      setStatus(draftMsg, 'var(--con-ok)');
+      sttReportTiming(timing, r.body.server_ms, draftMsg, 'ok');
     }).catch(function () {
       micPhase('');
+      if (timing.request_ms === undefined) timing.request_ms = performance.now() - sentAt;
+      sttReportTiming(timing, null, null, 'network');
       if (state.session === forSession) setStatus('전사 실패 · 네트워크', 'var(--con-err)');
     });
+  }
+
+  /* The phases of one clip, shown for a few seconds in place of the draft
+   * notice and then appended to the server's log. Diagnostic only: nothing
+   * here may change what the user sees of the transcription, so every failure
+   * is swallowed. */
+  function sttReportTiming(t, srv, draftMsg, outcome) {
+    try {
+      var sec = function (ms) { return (ms / 1000).toFixed(1) + 's'; };
+      srv = srv || {};
+      /* What the user waited on after letting go, apart from the transcriber:
+       * the upload (the server's own 'body' clock includes it, so it cannot be
+       * taken off the total) plus the reply. Whatever the server spent
+       * probing, hinting and transcribing is subtracted; the rest is wire. */
+      var inServer = (srv.probe || 0) + (srv.hints || 0) + (srv.transcribe || 0);
+      var haveSrv = typeof srv.transcribe === 'number';
+      if (haveSrv && typeof t.request_ms === 'number') t.upload_ms = Math.max(0, t.request_ms - inServer);
+      if (draftMsg) {
+        var line = '마이크 ' + sec(t.mic_open_ms) + ' · 마무리 ' + sec(t.finalize_ms)
+          + (typeof t.upload_ms === 'number' ? ' · 전송 ' + sec(t.upload_ms) : '')
+          + (haveSrv ? ' · 받아쓰기 ' + sec(srv.transcribe) : '');
+        setStatus(line, 'var(--con-muted)');
+        setTimeout(function () {
+          /* Only put the notice back if nothing else has taken the line. */
+          if (el.status && el.status.textContent === line) setStatus(draftMsg, 'var(--con-ok)');
+        }, 6000);
+      }
+      var rec = {};
+      Object.keys(t).forEach(function (k) { rec[k] = t[k]; });
+      rec.outcome = outcome;
+      ['body', 'probe', 'hints', 'transcribe', 'total'].forEach(function (k) {
+        if (typeof srv[k] === 'number') rec['srv_' + k + '_ms'] = srv[k];
+      });
+      window.ctbControl.send('/api/stt/timing', {
+        method: 'POST', body: JSON.stringify(rec), headers: { 'Content-Type': 'application/json' },
+      }).catch(function () { /* diagnostic */ });
+    } catch (e) { /* diagnostic */ }
   }
 
   /* Into the box at the caret, with a space where two pieces of text meet,
@@ -7676,6 +7755,7 @@
     if (document.hidden && stt.rec) {
       setStatus('\ud654\uba74\uc774 \uaebc\uc838 \ub179\uc74c\uc744 \ub9c8\uac10\ud569\ub2c8\ub2e4', 'var(--con-warn)');
       stt.holding = false;
+      stt.hidden = true;
       sttStop();
     }
     if (!state.session) return;
