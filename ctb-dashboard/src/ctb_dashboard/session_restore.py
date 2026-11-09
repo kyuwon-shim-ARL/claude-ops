@@ -110,8 +110,9 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
         if session in alive:
             continue
         if agent_of(session) == "codex":
-            # launch_session starts Claude. Restoring this as one would be a
-            # different agent under the old name.
+            # Policy, not a missing launcher: launch_session can start Codex
+            # now, but restoring one would also need _WT_RE (claude_ only) and
+            # agent= passed through for worktree sessions.
             trash = entry.get("trashed_to")
             keep = bool(trash) and Path(trash).is_dir()
             if keep:

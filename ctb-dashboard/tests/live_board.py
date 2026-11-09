@@ -138,6 +138,10 @@ def open_board(theme=None, init=None, touch=False, mic=False):
         page.ctb_accepted = accepted
         page.ctb_keys = []
         page.ctb_created = []
+        page.ctb_projects = [
+            {"name": "atlas", "is_git": True, "session_exists": False},
+            {"name": "borealis", "is_git": False, "session_exists": False},
+        ]
         page.ctb_log = LOG
         page.ctb_log_hash = "h1"
         # See the /log route below: off by default, so no existing expectation
@@ -402,12 +406,7 @@ def open_board(theme=None, init=None, touch=False, mic=False):
                 return r.fulfill(status=200, content_type="application/json",
                                  body=json.dumps({
                                      "root": "/home/someone/projects",
-                                     "projects": [
-                                         {"name": "atlas", "is_git": True,
-                                          "session_exists": False},
-                                         {"name": "borealis", "is_git": False,
-                                          "session_exists": False},
-                                     ]}))
+                                     "projects": page.ctb_projects}))
             if path.startswith("/api/sessions"):
                 # Mutable, so a test can change what the board sees next and
                 # then force a refetch -- the only way to assert on what the

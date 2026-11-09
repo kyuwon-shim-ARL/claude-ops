@@ -632,12 +632,12 @@ def test_codex_launch_resumes_when_this_directory_has_history(monkeypatch):
     assert "codex resume --last --dangerously-bypass-approvals-and-sandbox" in cmd
 
 
-def _rollout(home, cwd, day="2026/05/22"):
+def _rollout(home, cwd, day="2026/05/22", source="cli"):
     d = home / "sessions" / day
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"rollout-{len(list(d.iterdir()))}.jsonl"
-    f.write_text('{"type":"session_meta","payload":{"id":"x","cwd":"%s","base_instructions":'
-                 '{"text":"long"}}}\n' % cwd)
+    f.write_text('{"type":"session_meta","payload":{"id":"x","cwd":"%s","source":"%s",'
+                 '"base_instructions":{"text":"long"}}}\n' % (cwd, source))
 
 
 def test_codex_history_is_read_from_the_rollouts_cwd(tmp_path, monkeypatch):
@@ -646,6 +646,28 @@ def test_codex_history_is_read_from_the_rollouts_cwd(tmp_path, monkeypatch):
     assert session_create._codex_history_exists(Path("/p/here")) is False
     _rollout(tmp_path, "/p/here")
     assert session_create._codex_history_exists(Path("/p/here")) is True
+
+
+def test_only_exec_rollouts_means_a_fresh_launch(tmp_path, monkeypatch):
+    """`codex resume --last` skips non-interactive sessions: nothing to resume."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    _rollout(tmp_path, "/p/here", source="exec")
+    assert session_create._codex_history_exists(Path("/p/here")) is False
+    assert "resume" not in session_create.codex_command(Path("/p/here"))
+    _rollout(tmp_path, "/p/here", source="vscode")
+    assert session_create._codex_history_exists(Path("/p/here")) is True
+
+
+def test_codex_binary_prefers_env_then_the_home_wrapper_then_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_create, "_codex_history_exists", lambda p: False)
+    wrapper = tmp_path / "codex"
+    monkeypatch.setattr(session_create, "_CODEX_WRAPPER", wrapper)
+    monkeypatch.delenv("CTB_CODEX_BIN", raising=False)
+    assert session_create.codex_command(Path("/p")).startswith("codex ")
+    wrapper.write_text("#!/bin/sh\n")
+    assert session_create.codex_command(Path("/p")).startswith(f"{wrapper} ")
+    monkeypatch.setenv("CTB_CODEX_BIN", "/opt/codex")
+    assert session_create.codex_command(Path("/p")).startswith("/opt/codex ")
 
 
 def test_codex_history_without_a_codex_home_is_false(tmp_path, monkeypatch):

@@ -649,7 +649,7 @@ def _push_unsent_drafts(session_list: list) -> None:
             if waited < _UNSENT_AFTER_S or _unsent_pushed.get(name) == text:
                 continue
             _unsent_pushed[name] = text
-            short = name.replace("claude_", "", 1)
+            short = re.sub(r"^(?:claude|codex)[_-]", "", name)
             preview = " ".join(text.split())[:90]
             delivered = push.notify(
                 name, f"{int(waited // 60)}분째 전송되지 않았습니다 — {preview}",

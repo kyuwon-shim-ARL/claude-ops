@@ -382,8 +382,12 @@ def claude_command(path: Path) -> str:
     return f"{claude_bin} {flags}"
 
 
+_CODEX_WRAPPER = Path("~/bin/codex").expanduser()
 _CODEX_FLAGS = "--dangerously-bypass-approvals-and-sandbox"
 _CODEX_CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+_CODEX_INTERACTIVE_RE = re.compile(r'"source"\s*:\s*"(?:cli|vscode)"')
 
 
 def _codex_history_exists(path: Path) -> bool:
@@ -398,7 +402,11 @@ def _codex_history_exists(path: Path) -> bool:
     try:
         for f in (home / "sessions").glob("*/*/*/rollout-*.jsonl"):
             with open(f, "r", encoding="utf-8", errors="replace") as fh:
-                m = _CODEX_CWD_RE.search(fh.read(2048))
+                head = fh.read(2048)
+            # `codex resume --last` skips non-interactive (exec) sessions.
+            if not _CODEX_INTERACTIVE_RE.search(head):
+                continue
+            m = _CODEX_CWD_RE.search(head)
             if m and json.loads(f'"{m.group(1)}"') == want:
                 return True
     except (OSError, ValueError):
@@ -408,7 +416,8 @@ def _codex_history_exists(path: Path) -> bool:
 
 def codex_command(path: Path) -> str:
     """The command that brings Codex up in ``path``: resume the last, or fresh."""
-    codex_bin = os.environ.get("CTB_CODEX_BIN", "codex")
+    codex_bin = os.environ.get("CTB_CODEX_BIN") or (
+        str(_CODEX_WRAPPER) if _CODEX_WRAPPER.is_file() else "codex")
     if _codex_history_exists(path):
         return f"{codex_bin} resume --last {_CODEX_FLAGS}"
     return f"{codex_bin} {_CODEX_FLAGS}"

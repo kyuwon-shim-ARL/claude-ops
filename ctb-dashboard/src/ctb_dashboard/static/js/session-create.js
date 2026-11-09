@@ -123,7 +123,7 @@
      * passwords and API keys. Independent of the worktree picker: either
      * kind of session can be a plain shell. */
     shell: false,
-    /* 'claude' (default) or 'codex'. Kept across opens like mode/wtMode. */
+    /* 'claude' (default) or 'codex'. Reset on every open, like shell. */
     agent: 'claude',
     root: '',
     projects: [],
@@ -793,6 +793,8 @@
     // "about to type a password" should never still be on from last time.
     state.shell = false;
     el.shell.checked = false;
+    /* Same for the agent: "n, Enter" always means Claude. */
+    state.agent = 'claude';
     renderAgent();
     setBusy(false);
     /* Arrows start from whatever is selected, not from the top of the list. */
