@@ -162,8 +162,6 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
     return None
 
 
-
-
 def _untrash(trash: str, original: str) -> None:
     """Move a trashed worktree back to its own path -- the path Claude's
     transcript is keyed by, so ``--continue`` finds the conversation there.
