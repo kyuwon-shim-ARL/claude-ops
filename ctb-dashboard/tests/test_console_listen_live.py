@@ -158,7 +158,7 @@ VOICES = """voices => {
   window.__said = [];
   const synth = window.speechSynthesis;
   synth.getVoices = () => voices;
-  synth.speak = u => { window.__said.push({text: u.text, voice: u.voice && u.voice.name}); };
+  synth.speak = u => { window.__said.push({text: u.text, voice: u.voice && u.voice.name, uri: u.voice && u.voice.voiceURI}); };
   synth.cancel = () => {};
   // A plain object is not a SpeechSynthesisVoice, so u.voice = it would throw.
   window.SpeechSynthesisUtterance = function (text) { this.text = text; };
@@ -210,3 +210,13 @@ def test_premium_named_only_in_korean_still_counts(board):
     enhanced = {"name": "유나(향상된 품질)", "lang": "ko-KR", "voiceURI": "ko.b"}
     premium = {"name": "유나 (프리미엄)", "lang": "ko-KR", "voiceURI": "ko.c"}
     assert _spoken_voice(board, [plain, enhanced, premium]) == "유나 (프리미엄)"
+
+
+def test_quality_read_from_the_voice_id_when_names_match(board):
+    # iOS Safari can report plain "Yuna" for every quality; only the id differs.
+    voices = [dict(v, name="Yuna") for v in (COMPACT, ENHANCED, PREMIUM)]
+    open_console(board)
+    board.evaluate(VOICES, voices)
+    board.click(LISTEN)
+    board.wait_for_function("window.__said.length >= 2")
+    assert board.evaluate("window.__said[1].uri") == PREMIUM["voiceURI"]
