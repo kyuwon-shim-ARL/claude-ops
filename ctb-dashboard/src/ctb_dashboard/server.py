@@ -80,6 +80,7 @@ from .session_input import (
     shell_sessions,
 )
 from .session_readiness import classify_readiness, free_text_row, is_shell
+from . import brief as _brief
 from . import stt as _stt
 from . import stt_corpus as _stt_corpus
 from .control_audit import RateLimiter as _RateLimiter
@@ -2321,6 +2322,82 @@ def _screen_lines_for_stt(name: str) -> list[str]:
     except (subprocess.TimeoutExpired, OSError):
         return []
     return result.stdout.splitlines() if result.returncode == 0 else []
+
+
+_BRIEF_SCREEN_LINES = 80
+
+
+def _screen_for_brief(name: str) -> str:
+    """The last screen of the session, as the text the briefing is made from."""
+    try:
+        result = subprocess.run(
+            ["tmux", "capture-pane", "-t", name, "-p", "-J", f"-S-{_BRIEF_SCREEN_LINES}"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+# One headless claude at a time: each holds a default-executor thread for up
+# to brief.TIMEOUT_S, and nobody needs two briefings at once.
+_brief_gate = asyncio.Semaphore(1)
+
+
+def _pane_is_claude(name: str) -> bool:
+    """Is the pane positively running Claude? Fails closed: a tmux error, or a
+    bare shell with no claude under it, is "no" -- this gate guards what leaves
+    the machine, so not knowing must not read as permission."""
+    cmd = pane_command(name)
+    if cmd is None:
+        return False
+    if is_shell(cmd):
+        return pane_has_claude(name)
+    return True
+
+
+@app.post("/api/sessions/{name}/brief", dependencies=[Depends(require_control_token)])
+async def session_brief(name: str, request: Request):
+    """A few spoken sentences about what the session did and whether it is
+    waiting on the user. Token-gated like /api/stt: it spends subscription
+    quota and ships screen content to Anthropic. Nothing is typed anywhere."""
+    client = request.client.host if request.client else None
+    if not _SESSION_NAME_RE.match(name):
+        _audit("brief", name, client, False, "invalid_name")
+        raise HTTPException(status_code=422, detail="Invalid session name")
+    if not _rate_limiter.allow():
+        _audit("brief", name, client, False, "rate_limited")
+        raise HTTPException(status_code=429, detail="Too many control requests")
+    loop = asyncio.get_running_loop()
+    # Same reasoning as the STT hint path: a bash-only session's screen can
+    # hold a password or an API key mid-typing, and this one leaves the machine.
+    if await loop.run_in_executor(None, is_shell_session, name):
+        _audit("brief", name, client, False, "shell_session")
+        raise HTTPException(status_code=422,
+                            detail="Briefing is not available for shell sessions")
+    # The mark only catches sessions this dashboard created; a bash started by
+    # hand is unmarked, so the pane itself must be positively Claude.
+    if not await loop.run_in_executor(None, _pane_is_claude, name):
+        _audit("brief", name, client, False, "not_claude_pane")
+        raise HTTPException(status_code=422,
+                            detail="Briefing is only available for Claude sessions")
+    if _brief_gate.locked():
+        _audit("brief", name, client, False, "busy")
+        raise HTTPException(status_code=429, detail="brief already running")
+    async with _brief_gate:
+        screen = await loop.run_in_executor(None, _screen_for_brief, name)
+        if not screen.strip():
+            _audit("brief", name, client, False, "no_screen")
+            raise HTTPException(status_code=404, detail="Session screen is unavailable")
+        try:
+            text = await loop.run_in_executor(None, _brief.summarize, screen)
+        except _brief.BriefError as e:
+            # The CLI's stderr can echo prompt/screen fragments; keep it here.
+            logger.warning("brief for %s failed: %s", name, e)
+            _audit("brief", name, client, False, "upstream")
+            raise HTTPException(status_code=502, detail="briefing failed")
+    _audit("brief", name, client, True, f"{len(text)}chars")
+    return {"text": text}
 
 
 @app.get("/api/stt/config")

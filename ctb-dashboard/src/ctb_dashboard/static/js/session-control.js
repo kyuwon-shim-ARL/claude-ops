@@ -288,6 +288,7 @@
     textSearch: 'M4 6h10M4 10h6M4 14h4M14.5 12.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM21 22l-3.2-3.2',
     clip: 'M15 7l-6.5 6.5a2.5 2.5 0 0 0 3.5 3.5L19 10a4.5 4.5 0 0 0-6.4-6.4L5.5 10.7a6.5 6.5 0 0 0 9.2 9.2L20 14.6',
     mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6',
+    volume: 'M4 9.5v5h4l5 4v-13l-5 4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
     queue: 'M10 6h10M10 12h10M10 18h10M4 4.5l1.5-.5v4M3.6 14.6a1.4 1.4 0 0 1 2.6.6c0 1-2.6 1.8-2.6 2.8h2.8',
     /* "Skip ahead to the next one": two chevrons with no shaft, then a ring
      * for the session it lands on. Shaftless on purpose -- the tray's arrow
@@ -479,6 +480,10 @@
       '@keyframes con-spin{to{transform:rotate(360deg)}}',
       '#ctb-console .con-mic[data-transcribing]{background:#f59e0b!important;color:#fff!important}',
       '#ctb-console .con-mic[data-transcribing] svg{animation:con-spin 1.4s linear infinite}',
+      '#ctb-console .con-listen[data-busy]{background:#f59e0b!important;color:#fff!important}',
+      '#ctb-console .con-listen[data-busy] svg{animation:con-spin 1.4s linear infinite}',
+      '#ctb-console .con-listen[data-speaking]{background:#3b82f6!important;color:#fff!important}',
+      '@media(prefers-reduced-motion:reduce){#ctb-console .con-listen[data-busy] svg{animation:none}}',
       '#ctb-console .con-pill[data-seeking] svg{animation:con-spin 1.4s linear infinite}',
       '@media(prefers-reduced-motion:reduce){#ctb-console .con-mic[data-transcribing] svg{animation:none}}',
       '#ctb-console .con-tray{background:var(--con-tray);border-radius:16px;padding:8px}',
@@ -494,7 +499,11 @@
       /* Icon only on a phone: with the word it was a third row by itself. */
       '#ctb-console .con-key-label{display:none}',
       /* The input row: 40px keys, the rest is the box. */
-      '#ctb-console .con-mic,#ctb-console .con-clip,#ctb-console .con-send,#ctb-console .con-next{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
+      '#ctb-console .con-mic,#ctb-console .con-listen,#ctb-console .con-clip,#ctb-console .con-send,#ctb-console .con-next{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
+      /* Six keys beside the box would leave it under 130px on a 390px phone;
+       * the three small ones give a little, and the gaps close up. */
+      '#ctb-console .con-inrow{gap:4px!important}',
+      '#ctb-console .con-has-listen .con-mic,#ctb-console .con-has-listen .con-listen,#ctb-console .con-has-listen .con-clip{min-width:34px!important;width:34px}',
       '}',
       /* A key that changed the input box: the box line pulses once so the
        * eye lands on what the key did, not only on the status text. */
@@ -984,6 +993,7 @@
 
     var row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:8px;align-items:flex-end;flex-shrink:0;';
+    row.classList.add('con-inrow');
 
     var input = document.createElement('textarea');
     input.rows = 2;
@@ -1139,6 +1149,25 @@
     mic.style.touchAction = 'manipulation';
     bindMic(mic);
 
+    /* The ear to the mic's mouth: a spoken briefing of the session. Hidden
+     * where the browser cannot speak, and in the VSCode webview, whose proxy
+     * forwards only GET. */
+    var listen = document.createElement('button');
+    listen.type = 'button';
+    listen.appendChild(icon('volume', 18));
+    listen.title = '듣기 · 세션이 한 일과 내 답이 필요한지 음성으로 요약';
+    listen.setAttribute('aria-label', '세션 요약 듣기');
+    styleBtn(listen, '');
+    listen.classList.add('con-listen');   /* after styleBtn -- it rewrites className */
+    listen.style.minWidth = '44px';
+    listen.style.touchAction = 'manipulation';
+    if (IS_VSCODE || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      listen.style.display = 'none';
+    } else {
+      row.classList.add('con-has-listen');   /* the phone CSS makes room for it */
+    }
+    bindListen(listen);
+
     /* Files. On a phone this is the whole feature -- there is no drag there --
      * and on a desktop it is the fallback for people who would rather pick
      * than throw. Hidden in the VSCode webview, whose proxy forwards GET only. */
@@ -1168,6 +1197,7 @@
     row.appendChild(picker);
     row.appendChild(clip);
     row.appendChild(mic);
+    row.appendChild(listen);
     row.appendChild(send);
     row.appendChild(next);
 
@@ -6625,6 +6655,133 @@
     btn.addEventListener('pointerup', up);
     btn.addEventListener('pointercancel', up);
     btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+
+  /* --- listen: the session's state, read aloud --------------------------- */
+
+  /* seq marks the request that may still answer: a tap while busy, or a
+   * newer request, bumps it, and whatever the old one brings back is dropped. */
+  var listenState = { busy: false, speaking: false, seq: 0, ctl: null };
+
+  function listenPhase(btn, phase) {
+    btn.removeAttribute('data-busy');
+    btn.removeAttribute('data-speaking');
+    if (phase === 'busy') btn.setAttribute('data-busy', '');
+    if (phase === 'speaking') btn.setAttribute('data-speaking', '');
+  }
+
+  function koVoice() {
+    var voices = window.speechSynthesis.getVoices() || [];
+    for (var i = 0; i < voices.length; i++) {
+      if (/^ko/i.test(voices[i].lang || '')) return voices[i];
+    }
+    return null;
+  }
+
+  function listenToggle(btn) {
+    var synth = window.speechSynthesis;
+    if (listenState.speaking) {
+      synth.cancel();
+      listenState.speaking = false;
+      listenPhase(btn, '');
+      return;
+    }
+    if (listenState.busy) {
+      /* A second tap while waiting is "never mind". */
+      listenState.seq++;
+      if (listenState.ctl) listenState.ctl.abort();
+      listenState.ctl = null;
+      listenState.busy = false;
+      listenPhase(btn, '');
+      setStatus('요약 취소', 'var(--con-warn)');
+      return;
+    }
+    if (!state.session) return;
+    /* iOS Safari only lets speak() through inside the tap itself; after the
+     * fetch below it is silently dropped. A zero-volume utterance spoken
+     * now unlocks the engine for the real one. It says '.', not nothing:
+     * an empty or whitespace-only utterance can be discarded before the
+     * engine has woken, which unlocks nothing. */
+    try {
+      var prime = new SpeechSynthesisUtterance('.');
+      prime.volume = 0;
+      synth.speak(prime);
+    } catch (e) { /* no engine; the real speak will fail the same way */ }
+    var forSession = state.session;
+    var mine = ++listenState.seq;
+    var ctl = window.AbortController ? new AbortController() : null;
+    listenState.ctl = ctl;
+    listenState.busy = true;
+    listenPhase(btn, 'busy');
+    setStatus('요약 중…', 'var(--con-warn)');
+    var opts = { method: 'POST' };
+    if (ctl) opts.signal = ctl.signal;
+    window.ctbControl.send('/api/sessions/' + encodeURIComponent(forSession) + '/brief', opts)
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          return { status: res.status, body: body };
+        });
+      }).then(function (r) {
+        if (mine !== listenState.seq) return;
+        listenState.busy = false;
+        listenState.ctl = null;
+        /* The answer is about a session the user has since left: speaking it
+         * would pass it off as the one now on screen. */
+        if (state.session !== forSession) { listenPhase(btn, ''); return; }
+        if (r.status !== 200 || !r.body.text) {
+          listenPhase(btn, '');
+          setStatus('요약 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
+          return;
+        }
+        var text = String(r.body.text);
+        setStatus(text, 'var(--con-ok)');
+        try {
+          var u = new SpeechSynthesisUtterance(text);
+          u.lang = 'ko-KR';
+          var v = koVoice();
+          if (v) u.voice = v;
+          var done = function () { listenState.speaking = false; listenPhase(btn, ''); };
+          u.onend = done;
+          u.onerror = done;
+          listenState.speaking = true;
+          listenPhase(btn, 'speaking');
+          synth.speak(u);
+        } catch (e) {
+          listenState.speaking = false;
+          listenPhase(btn, '');
+          setStatus('요약 재생 실패 · 음성 엔진', 'var(--con-err)');
+        }
+      }, function () {
+        if (mine !== listenState.seq) return;   /* aborted by a second tap */
+        listenState.busy = false;
+        listenState.ctl = null;
+        listenPhase(btn, '');
+        setStatus('요약 실패 · 네트워크', 'var(--con-err)');
+      });
+  }
+
+  function bindListen(btn) {
+    /* Keep the caret -- and the soft keyboard -- in the box (see bindMic). */
+    btn.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    /* Cancelling touchstart means a touch never becomes a click, so the key
+     * acts on pointerup, like the mic. A press has to begin on the key, or a
+     * drag that merely ends over it would speak. */
+    var armed = false;
+    btn.addEventListener('pointerdown', function (e) {
+      if (e.button) return;
+      armed = true;
+    });
+    btn.addEventListener('pointercancel', function () { armed = false; });
+    btn.addEventListener('pointerup', function (e) {
+      if (!armed || e.button) return;
+      armed = false;
+      listenToggle(btn);
+    });
+    /* Keyboard activation (Enter/Space) arrives as a click with no pointer. */
+    btn.addEventListener('click', function (e) {
+      if (e.detail === 0) listenToggle(btn);
+    });
   }
 
   /* --- files: something for the session to work on ---------------------- */

@@ -77,20 +77,21 @@ PIN_READS_TO_FAIL = 0
 
 
 @contextlib.contextmanager
-def open_board(theme=None, init=None):
+def open_board(theme=None, init=None, touch=False):
     """The real dashboard page, fed canned sessions, in a real browser.
 
     `theme` picks one of the console's three palettes ('dark', 'light',
     'parchment'); the default follows the headless browser, which is light.
     `init` is script run before the page's own, for what has to exist from
     the first line -- acquireVsCodeApi, to be the VSCode webview.
+    `touch` gives the page a touchscreen, so page.tap() sends real touch events.
     """
     with sync_api.sync_playwright() as p:
         try:
             browser = p.chromium.launch()
         except Exception as exc:  # no browser installed on this host
             pytest.skip(f"chromium unavailable: {exc}")
-        page = browser.new_page()
+        page = browser.new_page(has_touch=touch)
         # Every write the page makes, in order -- the pin endpoint is the only
         # one under test here, and asserting on what it was sent is the only
         # way to know a control actually did something.
@@ -109,6 +110,10 @@ def open_board(theme=None, init=None):
         page.ctb_sessions = [dict(x) for x in SESSIONS]
         page.ctb_gone = set()
         page.ctb_uploads = []
+        page.ctb_briefs = []
+        # Set to a list to hold /brief answers: each request lands there as a
+        # route, to be fulfilled by the test when it wants the answer to arrive.
+        page.ctb_hold_briefs = None
         page.ctb_stream = STREAM
         page.ctb_hung = []
         page.ctb_pin_reads_to_fail = PIN_READS_TO_FAIL
@@ -226,6 +231,15 @@ def open_board(theme=None, init=None):
                 page.ctb_keys.append(json.loads(r.request.post_data or "{}"))
                 return r.fulfill(status=200, content_type="application/json",
                                  body='{"ok":true}')
+            if path.startswith("/api/sessions/") and path.endswith("/brief"):
+                page.ctb_briefs.append({
+                    "session": path.split("/")[3],
+                    "token": r.request.headers.get("x-ctb-secret", ""),
+                })
+                if page.ctb_hold_briefs is not None:
+                    return page.ctb_hold_briefs.append(r)
+                return r.fulfill(status=200, content_type="application/json",
+                                 body=json.dumps({"text": "테스트 요약입니다."}))
             if path.startswith("/api/sessions/") and path.endswith("/upload"):
                 # What the page actually sent: the session in the path, the
                 # name in the query, the bytes in the body. A test that only
