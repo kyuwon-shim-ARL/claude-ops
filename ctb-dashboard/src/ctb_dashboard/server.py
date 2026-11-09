@@ -38,7 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
-from .sessions import get_all_claude_sessions, get_session_path, get_sessions_activity
+from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
 from .session_delete import check_delete_safety, delete_session
 from . import session_restore as _restore
@@ -71,6 +71,7 @@ from .session_input import (
     is_shell_session,
     pane_command,
     pane_has_claude,
+    pane_has_codex,
     send_interrupt,
     send_key,
     send_free_text,
@@ -402,6 +403,15 @@ _PROMPT_TTL = 60  # seconds to keep stale prompt visible
 # T3: Persist last known working phase — show on idle cards after work completes
 
 
+def _pane_runs_agent(name: str) -> bool:
+    """Is the agent this session is named for running under its pane?
+
+    Claude sessions ask exactly what they always did; only a codex* session
+    also looks for the codex binary.
+    """
+    return pane_has_claude(name) or (agent_of(name) == "codex" and pane_has_codex(name))
+
+
 def _probe_session(name: str) -> tuple:
     """Probe a single session's state and path (called in thread pool)."""
     path = get_session_path(name)
@@ -446,6 +456,21 @@ def _probe_session(name: str) -> tuple:
     if completed_at and (now - completed_at) >= _FRESH_TTL:
         del _completion_times[name]
 
+    # Stall detection: track when WORKING state started
+    if state == SessionState.WORKING:
+        if name not in _working_since:
+            _working_since[name] = now
+        working_since = _working_since[name]
+    else:
+        _working_since.pop(name, None)
+        working_since = None
+
+    if agent_of(name) == "codex":
+        # Everything below reads Claude Code's screen furniture or its
+        # per-project transcript; none of it exists for Codex (phase 1).
+        return (name, state.value, path, None, None, "", None, working_since,
+                None, "", "")
+
     # Extract context percentage and last prompt from cached screen content
     screen_content = _state_analyzer.get_screen_content(name, use_cache=True)
     context_percent = _state_analyzer.extract_context_percent(screen_content)
@@ -468,15 +493,6 @@ def _probe_session(name: str) -> tuple:
     progress = _state_analyzer.extract_screen_progress(screen_content)
     last_reply = _state_analyzer.extract_last_reply(screen_content)
     recap = _state_analyzer.extract_recap(screen_content)
-
-    # Stall detection: track when WORKING state started
-    if state == SessionState.WORKING:
-        if name not in _working_since:
-            _working_since[name] = now
-        working_since = _working_since[name]
-    else:
-        _working_since.pop(name, None)
-        working_since = None
 
     return (name, state.value, path, context_percent, last_prompt, work_context,
             pending_count, working_since, progress, last_reply, recap)
@@ -798,6 +814,7 @@ def _poll_sessions() -> Dict[str, Any]:
             "working_since": working_since,       # epoch float when WORKING started, null otherwise
             "last_activity": activity_map.get(name, 0),  # tmux session_activity epoch (staleness filter)
             "shell": name in shell_names,  # bash-only session -- never screen-scraped
+            "agent": agent_of(name),       # "claude" | "codex" -- picks rules and the card badge
         }
         session_list.append(entry)
 
@@ -1472,7 +1489,7 @@ async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> 
     # process group with the bash that launched it -- tmux then reports the
     # group leader ('bash'), not 'claude'. Same quirk session_readiness
     # guards against on the ordinary path.
-    if await loop.run_in_executor(None, pane_has_claude, name):
+    if await loop.run_in_executor(None, _pane_runs_agent, name):
         return _refuse(
             "claude_running",
             "이 텍스트는 Claude로 전달될 수 있어 막았습니다. "
@@ -1584,7 +1601,7 @@ async def session_prompt(name: str, req: PromptRequest, request: Request):
     # which is the only case where it changes the answer.
     claude_running = False
     if is_shell(cmd):
-        claude_running = await loop.run_in_executor(None, pane_has_claude, name)
+        claude_running = await loop.run_in_executor(None, _pane_runs_agent, name)
     can_send, reason, message = classify_readiness(
         state, before, cmd, claude_running, req.text
     )

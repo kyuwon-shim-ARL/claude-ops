@@ -20,6 +20,7 @@ import subprocess
 import time
 
 from .session_readiness import free_text_row
+from .sessions import agent_of
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +76,8 @@ def pane_command(name: str) -> str | None:
     return (result.stdout or "").strip() or None
 
 
-def pane_has_claude(name: str) -> bool:
-    """Is a claude process running under this session's pane?
+def _pane_has_process(name: str, comms: frozenset[str]) -> bool:
+    """Is a process named in `comms` running under this session's pane?
 
     pane_command() alone is not enough. tmux reports the foreground process
     *group leader*, and when claude shares a process group with the bash that
@@ -131,10 +132,30 @@ def pane_has_claude(name: str) -> bool:
             continue
         seen.add(current)
         for pid, comm in children.get(current, ()):
-            if comm == "claude":
+            if comm in comms:
                 return True
             stack.append(pid)
     return False
+
+
+def pane_has_claude(name: str) -> bool:
+    """Is a claude process running under this session's pane? (see _pane_has_process)"""
+    return _pane_has_process(name, frozenset({"claude"}))
+
+
+def pane_has_codex(name: str) -> bool:
+    """Is Codex running under this pane?
+
+    The pane command reads 'node' (the npm shim) and the real agent is the
+    'codex' binary it spawns, so only the process tree can say.
+    """
+    return _pane_has_process(name, frozenset({"codex"}))
+
+
+def pane_has_agent(name: str) -> bool:
+    """Is Claude Code or Codex running under this pane? False on uncertainty,
+    so a gate built on it stays closed for a plain shell."""
+    return _pane_has_process(name, frozenset({"claude", "codex"}))
 
 
 def _tmux(argv: list[str], stdin_text: str | None = None) -> None:
@@ -274,6 +295,16 @@ def _box_text(name: str) -> str | None:
     if screen is None:
         return None
     lines = screen.split("\n")
+    if agent_of(name) == "codex":
+        # No rules to find: Codex's box is the last '\u203a' line and whatever is
+        # drawn under it (continuation lines, then the footer, which cannot
+        # hold a needle taken from the prompt). A submitted prompt higher up
+        # also starts with '\u203a', hence the LAST one.
+        starts = [i for i, line in enumerate(lines) if line.startswith("\u203a")]
+        if not starts:
+            return None
+        inside = "".join(lines[starts[-1]:]).replace("\u203a", "", 1)
+        return "".join(ch for ch in inside if not ch.isspace())
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500\u2500\u2500\u2500\u2500")]
     if len(rules) < 2:
         return None
@@ -289,7 +320,8 @@ def _still_ours(box: str | None, needle: str) -> bool:
     """
     if not box:
         return False
-    return (needle and needle in box) or "[Pastedtext" in box
+    # Codex's marker is "[Pasted Content 1921 chars]".
+    return (needle and needle in box) or "[Pastedtext" in box or "[PastedContent" in box
 
 
 def _submit_when_landed(name: str, body: str) -> bool:

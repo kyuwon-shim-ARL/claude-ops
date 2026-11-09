@@ -1835,7 +1835,7 @@
     }
 
     function parseSessionName(name) {
-      const stripped = name.replace(/^claude[_-]/, '');
+      const stripped = name.replace(/^(?:claude|codex)[_-]/, '');
       const wtIdx = stripped.indexOf('_wt_');
       if (wtIdx === -1) return { display: stripped, isWorktree: false, parent: null, branch: null };
       return {
@@ -2077,6 +2077,11 @@
         : '';
       const stallBadge = renderStallBadge(session);
 
+      // Claude is the default and stays unmarked; only another agent is labelled.
+      const agentBadge = session.agent === 'codex'
+        ? `<span class="agent-badge" title="OpenAI Codex CLI" style="font-size:10px;font-weight:600;letter-spacing:0.02em;color:#10b981;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.10);padding:0 6px;border-radius:99px;margin-right:6px;vertical-align:1px;">codex</span>`
+        : '';
+
       const pc = session.pending_count;
       const pendingBadge = pc == null ? ''
         : pc === 0
@@ -2094,7 +2099,7 @@
           <button data-delete-session="${name}" class="del-btn" style="position:absolute;bottom:6px;right:6px;width:24px;height:24px;border-radius:8px;background:${t.pinBtnBg};display:flex;align-items:center;justify-content:center;font-size:12px;border:1px solid ${t.pinBtnBorder};cursor:pointer;touch-action:manipulation;z-index:6;" title="세션 삭제" aria-label="세션 삭제">🗑</button>
           <div class="flex items-center justify-between" style="flex-wrap:wrap;row-gap:2px;">
             <div style="flex:1;min-width:min(100%, 8rem);">
-              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}${display}</span>
+              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}${agentBadge}${display}</span>
               ${wtBranchLabel}
             </div>
             <span class="flex items-center gap-1.5 text-xs" style="color:${t.textSecondary};flex-shrink:0;margin-left:auto;justify-content:flex-end;">

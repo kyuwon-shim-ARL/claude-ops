@@ -38,26 +38,38 @@ def get_sessions_activity() -> Dict[str, int]:
         return {}
 
 
+# Sessions are told apart by tmux name: `claude*` run Claude Code, `codex*` run
+# OpenAI Codex CLI. The name is what discovery already filters on, so it is the
+# one fact available before any pane is read.
+_AGENT_PREFIXES = ("claude", "codex")
+_NON_AGENT_SESSIONS = frozenset({
+    'claude-multi-monitor', 'claude-monitor', 'claude-telegram-bridge',
+})
+
+
+def agent_of(session_name: str) -> str:
+    """'codex' for a codex* session, otherwise 'claude'."""
+    return "codex" if (session_name or "").startswith("codex") else "claude"
+
+
 def get_all_claude_sessions(sort_by_mtime: bool = True) -> List[str]:
-    """Get list of all Claude sessions (excluding monitoring sessions).
+    """Get list of all agent sessions (Claude Code and Codex), excluding monitoring sessions.
 
     Args:
         sort_by_mtime: If True, sort sessions by most recently modified (newest first)
     """
     try:
         result = subprocess.run(
-            "tmux list-sessions 2>/dev/null | grep '^claude' | cut -d: -f1",
-            shell=True,
+            ["tmux", "list-sessions", "-F", "#{session_name}"],
             capture_output=True,
             text=True,
         )
 
         if result.returncode == 0:
-            sessions = [s.strip() for s in result.stdout.split('\n') if s.strip()]
+            sessions = [s.strip() for s in result.stdout.split('\n')
+                        if s.strip().startswith(_AGENT_PREFIXES)]
             # Exclude monitoring sessions and telegram bridge
-            sessions = [s for s in sessions if s not in [
-                'claude-multi-monitor', 'claude-monitor', 'claude-telegram-bridge',
-            ]]
+            sessions = [s for s in sessions if s not in _NON_AGENT_SESSIONS]
 
             if sort_by_mtime and sessions:
                 sessions = sort_sessions_by_activity(sessions)
