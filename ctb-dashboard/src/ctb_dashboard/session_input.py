@@ -18,8 +18,11 @@ import logging
 import re
 import subprocess
 import time
+from typing import Callable
 
 from .session_readiness import free_text_row
+from .codex_state import footer_index, input_index
+from .sessions import agent_of
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +78,8 @@ def pane_command(name: str) -> str | None:
     return (result.stdout or "").strip() or None
 
 
-def pane_has_claude(name: str) -> bool:
-    """Is a claude process running under this session's pane?
+def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
+    """Is a process whose command name `is_comm` accepts running under this session's pane?
 
     pane_command() alone is not enough. tmux reports the foreground process
     *group leader*, and when claude shares a process group with the bash that
@@ -121,6 +124,10 @@ def pane_has_claude(name: str) -> bool:
         if len(parts) != 3:
             continue
         pid, ppid, comm = parts
+        # The pane's own process counts too: `tmux new-session codex` has no
+        # shell above it, and the agent IS the pane's root.
+        if pid == pane_pid and is_comm(comm.strip()):
+            return True
         children.setdefault(ppid, []).append((pid, comm.strip()))
 
     # Exact command names: a 'claude-something' log tailer is not Claude.
@@ -131,10 +138,34 @@ def pane_has_claude(name: str) -> bool:
             continue
         seen.add(current)
         for pid, comm in children.get(current, ()):
-            if comm == "claude":
+            if is_comm(comm):
                 return True
             stack.append(pid)
     return False
+
+
+def is_claude_comm(comm: str) -> bool:
+    return comm in ("claude", "claude.exe")
+
+
+def is_codex_comm(comm: str) -> bool:
+    """'codex', or the musl build's binary name as the kernel cuts it to 15
+    characters. Not every 'codex-*': codex-auth-chec is a different program."""
+    return comm in ("codex", "codex-x86_64-un")
+
+
+def pane_has_claude(name: str) -> bool:
+    """Is a claude process running under this session's pane? (see _pane_has_process)"""
+    return _pane_has_process(name, is_claude_comm)
+
+
+def pane_has_codex(name: str) -> bool:
+    """Is Codex running under this pane?
+
+    The pane command reads 'node' (the npm shim) and the real agent is the
+    'codex' binary it spawns, so only the process tree can say.
+    """
+    return _pane_has_process(name, is_codex_comm)
 
 
 def _tmux(argv: list[str], stdin_text: str | None = None) -> None:
@@ -202,7 +233,9 @@ def send_prompt(name: str, text: str) -> bool:
     body = body.replace("\r\n", "\n").replace("\r", "\n")
 
     opened_a_box = False
-    if body[0] in _MODE_CHARS:
+    # Codex has no '!' or '#' mode: the character is text there, and stays in
+    # the body so the retry's needle matches what the box shows.
+    if body[0] in _MODE_CHARS and agent_of(name) != "codex":
         if len(body) == 1:
             raise ValueError("prompt is only a mode character")
         _send_lead_char(name, body[0])
@@ -274,6 +307,21 @@ def _box_text(name: str) -> str | None:
     if screen is None:
         return None
     lines = screen.split("\n")
+    if agent_of(name) == "codex":
+        # No rules to find: Codex's box is the last '\u203a' line (a submitted
+        # prompt higher up also starts with one) and its continuation rows.
+        box = input_index(lines)
+        if box is None:
+            return None
+        # Stop at the footer: its first row shows the cwd, so a prompt that
+        # ends in the cwd's tail would match it and look unsent.
+        end = footer_index(lines, box)
+        if end is None:
+            # A menu row ("› 1. Yes, proceed (y)") in an approval dialog also
+            # starts with '›', but a dialog has no footer under it.
+            return None
+        inside = "".join(lines[box:end]).replace("\u203a", "", 1)
+        return "".join(ch for ch in inside if not ch.isspace())
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500\u2500\u2500\u2500\u2500")]
     if len(rules) < 2:
         return None
@@ -281,22 +329,32 @@ def _box_text(name: str) -> str | None:
     return "".join(ch for ch in inside.replace("\u276f", "") if not ch.isspace())
 
 
-def _still_ours(box: str | None, needle: str) -> bool:
+def _still_ours(box: str | None, needle: str, strict: bool = False) -> bool:
     """Is the text we pasted still waiting in the box?
+
+    `strict` is for Codex, whose empty box shows "Ask Codex to do anything": a
+    short needle ("y", "do") is inside that, so a prompt of fewer than 12
+    characters must be the whole box and a longer one must end it.
 
     A long paste is shown collapsed, as "[Pasted text #1 +N lines]", so the
     words themselves are not on screen; that marker counts as ours too.
     """
     if not box:
         return False
-    return (needle and needle in box) or "[Pastedtext" in box
+    # Codex's marker is "[Pasted Content 1921 chars]".
+    if strict:
+        found = box == needle or (len(needle) >= 12 and box.endswith(needle))
+    else:
+        found = needle and needle in box
+    return found or "[Pastedtext" in box or "[PastedContent" in box
 
 
 def _submit_when_landed(name: str, body: str) -> bool:
     needle = "".join(ch for ch in body if not ch.isspace())[-12:]
+    strict = agent_of(name) == "codex"
     deadline = time.monotonic() + _LAND_TIMEOUT
     while time.monotonic() < deadline:
-        if _still_ours(_box_text(name), needle):
+        if _still_ours(_box_text(name), needle, strict):
             break
         time.sleep(_LAND_POLL)
     # Sent even if the text was never seen: a pane that cannot be read is not
@@ -305,7 +363,7 @@ def _submit_when_landed(name: str, body: str) -> bool:
     for _ in range(_ENTER_TRIES):
         _tmux(["tmux", "send-keys", "-t", name, "Enter"])
         time.sleep(_ENTER_SETTLE)
-        if not _still_ours(_box_text(name), needle):
+        if not _still_ours(_box_text(name), needle, strict):
             return True
     logger.warning("prompt to %s is still in the input box after %d Enters",
                    name, _ENTER_TRIES)

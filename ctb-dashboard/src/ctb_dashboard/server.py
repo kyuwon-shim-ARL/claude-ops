@@ -38,7 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
-from .sessions import get_all_claude_sessions, get_session_path, get_sessions_activity
+from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
 from .session_delete import check_delete_safety, delete_session
 from . import session_restore as _restore
@@ -70,7 +70,10 @@ from .session_input import (
     MAX_SHELL_LINE_BYTES as _MAX_SHELL_LINE_BYTES,
     is_shell_session,
     pane_command,
+    is_claude_comm,
+    is_codex_comm,
     pane_has_claude,
+    pane_has_codex,
     send_interrupt,
     send_key,
     send_free_text,
@@ -403,10 +406,29 @@ _PROMPT_TTL = 60  # seconds to keep stale prompt visible
 # T3: Persist last known working phase — show on idle cards after work completes
 
 
+def _pane_runs_agent(name: str) -> bool:
+    """Is Claude Code or Codex running under this session's pane?
+
+    Asked for every session whatever its name: the shell-send guards only ever
+    block, so a wider question is strictly safer (a claude_* shell that is
+    really running codex must not get text typed into it either). Spelled as
+    two calls so that tests can pin pane_has_claude alone.
+    """
+    return pane_has_claude(name) or pane_has_codex(name)
+
+
 def _probe_session(name: str) -> tuple:
     """Probe a single session's state and path (called in thread pool)."""
     path = get_session_path(name)
     raw_state = _state_analyzer.get_state(name, session_path=path)
+    if (agent_of(name) == "codex"
+            and raw_state in (SessionState.WORKING, SessionState.WAITING_INPUT)
+            and is_shell(pane_command(name)) and not pane_has_codex(name)):
+        # Codex died and left its last frame in the scrollback above a shell
+        # prompt. The screen rules already refuse a frame with something under
+        # its footer; this is the same check from the process side, for a pane
+        # whose shell prompt has not been drawn yet.
+        raw_state = SessionState.IDLE
     state = raw_state
     now = time.time()
 
@@ -447,6 +469,21 @@ def _probe_session(name: str) -> tuple:
     if completed_at and (now - completed_at) >= _FRESH_TTL:
         del _completion_times[name]
 
+    # Stall detection: track when WORKING state started
+    if state == SessionState.WORKING:
+        if name not in _working_since:
+            _working_since[name] = now
+        working_since = _working_since[name]
+    else:
+        _working_since.pop(name, None)
+        working_since = None
+
+    if agent_of(name) == "codex":
+        # Everything below reads Claude Code's screen furniture or its
+        # per-project transcript; none of it exists for Codex (phase 1).
+        return (name, state.value, path, None, None, "", None, working_since,
+                None, "", "")
+
     # Extract context percentage and last prompt from cached screen content
     screen_content = _state_analyzer.get_screen_content(name, use_cache=True)
     context_percent = _state_analyzer.extract_context_percent(screen_content)
@@ -469,15 +506,6 @@ def _probe_session(name: str) -> tuple:
     progress = _state_analyzer.extract_screen_progress(screen_content)
     last_reply = _state_analyzer.extract_last_reply(screen_content)
     recap = _state_analyzer.extract_recap(screen_content)
-
-    # Stall detection: track when WORKING state started
-    if state == SessionState.WORKING:
-        if name not in _working_since:
-            _working_since[name] = now
-        working_since = _working_since[name]
-    else:
-        _working_since.pop(name, None)
-        working_since = None
 
     return (name, state.value, path, context_percent, last_prompt, work_context,
             pending_count, working_since, progress, last_reply, recap)
@@ -654,6 +682,12 @@ def _push_completions(session_list: list) -> None:
             # because completed_at is always unset here.
             if not completed_at or name not in pinned or entry.get("shell"):
                 continue
+            # While Codex streams its final answer it draws no status line, so
+            # the card reads IDLE and "done" would go out mid-turn, possibly
+            # several times in one. Hooks are the proper signal (phase 2); until
+            # then the card's completed_at is shown but never pushed.
+            if entry.get("agent") == "codex":
+                continue
             if _pushed_completions.get(name) == completed_at:
                 continue
             _pushed_completions[name] = completed_at
@@ -799,6 +833,7 @@ def _poll_sessions() -> Dict[str, Any]:
             "working_since": working_since,       # epoch float when WORKING started, null otherwise
             "last_activity": activity_map.get(name, 0),  # tmux session_activity epoch (staleness filter)
             "shell": name in shell_names,  # bash-only session -- never screen-scraped
+            "agent": agent_of(name),       # "claude" | "codex" -- picks rules and the card badge
         }
         session_list.append(entry)
 
@@ -1473,7 +1508,7 @@ async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> 
     # process group with the bash that launched it -- tmux then reports the
     # group leader ('bash'), not 'claude'. Same quirk session_readiness
     # guards against on the ordinary path.
-    if await loop.run_in_executor(None, pane_has_claude, name):
+    if await loop.run_in_executor(None, _pane_runs_agent, name):
         return _refuse(
             "claude_running",
             "이 텍스트는 Claude로 전달될 수 있어 막았습니다. "
@@ -1585,7 +1620,7 @@ async def session_prompt(name: str, req: PromptRequest, request: Request):
     # which is the only case where it changes the answer.
     claude_running = False
     if is_shell(cmd):
-        claude_running = await loop.run_in_executor(None, pane_has_claude, name)
+        claude_running = await loop.run_in_executor(None, _pane_runs_agent, name)
     can_send, reason, message = classify_readiness(
         state, before, cmd, claude_running, req.text
     )
@@ -2344,16 +2379,24 @@ def _screen_for_brief(name: str) -> str:
 _brief_gate = asyncio.Semaphore(1)
 
 
-def _pane_is_claude(name: str) -> bool:
-    """Is the pane positively running Claude? Fails closed: a tmux error, or a
-    bare shell with no claude under it, is "no" -- this gate guards what leaves
-    the machine, so not knowing must not read as permission."""
+def _pane_is_agent(name: str) -> bool:
+    """Is the pane positively running Claude Code or Codex? Fails closed: a tmux
+    error, a bare shell, or any other program (a node REPL, vim, a mysql prompt)
+    is "no" -- this gate guards what leaves the machine, so not knowing must not
+    read as permission. The pane command names the agent when it is the
+    foreground process; otherwise (shim, shell wrapper) the process tree must.
+    """
     cmd = pane_command(name)
     if cmd is None:
         return False
-    if is_shell(cmd):
-        return pane_has_claude(name)
-    return True
+    cmd = cmd.strip().lstrip("-").lower()
+    if is_claude_comm(cmd) or is_codex_comm(cmd):
+        return True
+    # Only a shell or the npm shim can be hiding an agent below it; mysql, vim
+    # and the like are in front, and the tree must not vouch for them.
+    if is_shell(cmd) or cmd == "node":
+        return _pane_runs_agent(name)
+    return False
 
 
 @app.post("/api/sessions/{name}/brief", dependencies=[Depends(require_control_token)])
@@ -2376,11 +2419,11 @@ async def session_brief(name: str, request: Request):
         raise HTTPException(status_code=422,
                             detail="Briefing is not available for shell sessions")
     # The mark only catches sessions this dashboard created; a bash started by
-    # hand is unmarked, so the pane itself must be positively Claude.
-    if not await loop.run_in_executor(None, _pane_is_claude, name):
+    # hand is unmarked, so the pane itself must be positively an agent.
+    if not await loop.run_in_executor(None, _pane_is_agent, name):
         _audit("brief", name, client, False, "not_claude_pane")
         raise HTTPException(status_code=422,
-                            detail="Briefing is only available for Claude sessions")
+                            detail="Briefing is only available for Claude and Codex sessions")
     if _brief_gate.locked():
         _audit("brief", name, client, False, "busy")
         raise HTTPException(status_code=429, detail="brief already running")
@@ -2736,6 +2779,51 @@ def _pick_client(list_clients_output: str, session: str):
     return best
 
 
+def _start_claude_if_absent(session: str) -> bool:
+    """Bring Claude up in a session whose pane has nothing running. -> started?
+
+    Never for a codex* session: what would be typed or respawned here is the
+    Claude launch command (with skip-permissions), and a codex card focused
+    while Codex is down, or while its pane reads 'bash', must not become one.
+    Nor over an agent that is running under a shell the pane command hides.
+    """
+    if agent_of(session) == "codex":
+        return False
+    _SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh"}
+    try:
+        pane_info_result = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", session,
+             "#{pane_dead} #{pane_current_command} #{pane_pid} #{pane_current_path}"],
+            capture_output=True, text=True, timeout=3,
+        )
+        parts = pane_info_result.stdout.strip().split(None, 3)
+        pane_dead = parts[0] if parts else "0"
+        pane_cmd = parts[1] if len(parts) > 1 else ""
+        pane_path = parts[3] if len(parts) > 3 else ""
+
+        if pane_dead == "1":
+            # remain-on-exit으로 pane이 죽어있는 경우 → respawn with claude wrapper
+            cmd = claude_command(Path(pane_path))
+            subprocess.run(
+                ["tmux", "respawn-pane", "-k", "-t", session,
+                 f"bash --login -c '{cmd}; exec bash --login'"],
+                capture_output=True, timeout=5,
+            )
+            return True
+        if pane_cmd in _SHELL_CMDS:
+            # bash-wrapper 세션은 pane_cmd가 "bash"여도 에이전트가 자식으로 실행 중일 수 있음.
+            if not _pane_runs_agent(session):
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", session,
+                     claude_command(Path(pane_path)), "Enter"],
+                    capture_output=True, timeout=3,
+                )
+                return True
+    except Exception:
+        pass
+    return False
+
+
 @app.post("/api/focus-session", dependencies=[Depends(require_control_token)])
 async def focus_session(req: FocusRequest, request: Request):
     """Switch the host's tmux client to the requested session.
@@ -2815,51 +2903,7 @@ async def focus_session(req: FocusRequest, request: Request):
     # 3. If Claude Code is not running in the session pane, start it. Which
     #    command brings it up depends on the directory: attach when the
     #    daemon holds its conversation in the background, else --continue.
-    _SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh"}
-    claude_started = False
-    try:
-        pane_info_result = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", req.session,
-             "#{pane_dead} #{pane_current_command} #{pane_pid} #{pane_current_path}"],
-            capture_output=True, text=True, timeout=3,
-        )
-        parts = pane_info_result.stdout.strip().split(None, 3)
-        pane_dead = parts[0] if parts else "0"
-        pane_cmd = parts[1] if len(parts) > 1 else ""
-        pane_pid = parts[2] if len(parts) > 2 else ""
-        pane_path = parts[3] if len(parts) > 3 else ""
-
-        if pane_dead == "1":
-            # remain-on-exit으로 pane이 죽어있는 경우 → respawn with claude wrapper
-            cmd = claude_command(Path(pane_path))
-            subprocess.run(
-                ["tmux", "respawn-pane", "-k", "-t", req.session,
-                 f"bash --login -c '{cmd}; exec bash --login'"],
-                capture_output=True, timeout=5,
-            )
-            claude_started = True
-        elif pane_cmd in _SHELL_CMDS:
-            # bash-wrapper 세션은 pane_cmd가 "bash"여도 claude가 자식으로 실행 중일 수 있음.
-            # ps --ppid로 실제 claude 자식 프로세스 존재 여부 확인.
-            claude_running = False
-            if pane_pid:
-                ps_result = subprocess.run(
-                    ["ps", "--ppid", pane_pid, "-o", "comm", "--no-headers"],
-                    capture_output=True, text=True, timeout=3,
-                )
-                claude_running = any(
-                    "claude" in line for line in ps_result.stdout.splitlines()
-                )
-
-            if not claude_running:
-                subprocess.run(
-                    ["tmux", "send-keys", "-t", req.session,
-                     claude_command(Path(pane_path)), "Enter"],
-                    capture_output=True, timeout=3,
-                )
-                claude_started = True
-    except Exception:
-        pass
+    claude_started = _start_claude_if_absent(req.session)
 
     # 4. Write focus signal for VSCode extension (file-based IPC)
     # The extension watches this file and calls terminal.show() + focus to switch tabs

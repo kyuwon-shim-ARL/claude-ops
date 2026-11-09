@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Optional, Dict
 from datetime import datetime
 
+from .sessions import agent_of
+
 logger = logging.getLogger(__name__)
 
 
@@ -1022,6 +1024,11 @@ class SessionStateAnalyzer:
             state = stale[0] if stale is not None else SessionState.UNKNOWN
         elif not screen_content.strip():
             state = SessionState.IDLE
+        elif agent_of(session_name) == "codex":
+            # Its own rules, not a blend: see codex_state. Imported here
+            # because codex_state needs SessionState from this module.
+            from .codex_state import detect_codex_state
+            state = detect_codex_state(screen_content)
         else:
             detected_states = []
 

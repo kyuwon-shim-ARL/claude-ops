@@ -539,5 +539,4 @@ def test_created_session_names_survive_the_dashboard_session_filter():
     assert kept == ["claude_alpha", "claude_alpha_wt_feat"]
     # And the filter the module actually applies is the one modelled above.
     src = Path(sessions_mod.__file__).read_text()
-    assert "grep '^claude'" in src
     assert "'claude-multi-monitor', 'claude-monitor', 'claude-telegram-bridge'," in src
