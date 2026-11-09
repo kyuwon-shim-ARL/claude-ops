@@ -540,3 +540,133 @@ def test_created_session_names_survive_the_dashboard_session_filter():
     # And the filter the module actually applies is the one modelled above.
     src = Path(sessions_mod.__file__).read_text()
     assert "'claude-multi-monitor', 'claude-monitor', 'claude-telegram-bridge'," in src
+
+
+# --- choosing the agent ----------------------------------------------------
+
+
+def test_codex_gets_a_codex_name_and_leaves_claude_alone(root, launched):
+    r = session_create.create_session(project="alpha", agent="codex")
+    assert r["session"] == "codex_alpha"
+    assert launched == [("codex_alpha", str(root / "alpha"))]
+
+
+def test_codex_worktree_name_keeps_the_wt_shape(root, launched):
+    r = session_create.create_session(project="alpha", worktree="feat", agent="codex")
+    assert r["session"] == "codex_alpha_wt_feat"
+    assert launched == [("codex_alpha_wt_feat",
+                         str(root / "alpha" / ".claude" / "worktrees" / "feat"))]
+
+
+def test_default_agent_is_claude_and_unchanged(root, launched):
+    r = session_create.create_session(project="alpha")
+    assert r["session"] == "claude_alpha"
+    assert session_create.session_name_for("alpha", "feat") == "claude_alpha_wt_feat"
+
+
+def test_a_codex_session_does_not_make_the_claude_one_exist(root, launched, monkeypatch):
+    """Same project dir, two agents: each is judged by its own name."""
+    monkeypatch.setattr(session_create, "_live_sessions", lambda: {"codex_alpha"})
+    assert session_create.create_session(project="alpha")["status"] == "created"
+    assert launched == [("claude_alpha", str(root / "alpha"))]
+    launched.clear()
+    assert session_create.create_session(project="alpha", agent="codex")["status"] == "exists"
+    assert launched == []
+
+
+def test_listing_reports_each_agents_session_separately(root, monkeypatch):
+    monkeypatch.setattr(session_create, "_live_sessions", lambda: {"codex_alpha"})
+    alpha = {p["name"]: p for p in session_create.list_projects()["projects"]}["alpha"]
+    assert alpha["session_exists"] is False
+    assert alpha["codex_session"] == "codex_alpha"
+    assert alpha["codex_session_exists"] is True
+
+
+def test_worktree_listing_reports_codex_sessions(root, monkeypatch):
+    session_create.create_session(project="alpha", worktree="feat")
+    monkeypatch.setattr(session_create, "_live_sessions", lambda: {"codex_alpha_wt_feat"})
+    wt = session_create.list_worktrees("alpha")["worktrees"][0]
+    assert wt["session_exists"] is False
+    assert wt["codex_session"] == "codex_alpha_wt_feat"
+    assert wt["codex_session_exists"] is True
+
+
+def test_codex_has_no_bash_only_variant(root, launched):
+    with pytest.raises(CreateError) as e:
+        session_create.create_session(project="alpha", agent="codex", shell=True)
+    assert e.value.code == "bad_request"
+
+
+def test_unknown_agent_is_refused(root, launched):
+    with pytest.raises(CreateError) as e:
+        session_create.create_session(project="alpha", agent="gemini")
+    assert e.value.code == "bad_request"
+    assert launched == []
+
+
+def _real_launch(monkeypatch, session, history):
+    calls = []
+    monkeypatch.setattr(session_create, "_run",
+                        lambda argv, timeout=None: (calls.append(argv),
+                                                    subprocess.CompletedProcess(argv, 0, "", ""))[1])
+    monkeypatch.setattr(session_create, "_codex_history_exists", lambda p: history)
+    REAL_LAUNCH(session, Path("/tmp/x"))
+    return calls
+
+
+def test_codex_launch_runs_codex_not_claude(monkeypatch):
+    calls = _real_launch(monkeypatch, "codex_alpha_wt_feat", history=False)
+    new_session = calls[0]
+    assert new_session[4] == "codex_alpha_wt_feat"
+    assert new_session[new_session.index("-n") + 1] == "alpha_wt_feat"
+    cmd = new_session[-1]
+    assert cmd.startswith("bash --login -c ")
+    assert "codex --dangerously-bypass-approvals-and-sandbox" in cmd
+    assert "claude" not in cmd and "resume" not in cmd
+    assert "exec bash --login" in cmd
+    assert calls[1][-2:] == ["remain-on-exit", "on"]
+
+
+def test_codex_launch_resumes_when_this_directory_has_history(monkeypatch):
+    cmd = _real_launch(monkeypatch, "codex_alpha", history=True)[0][-1]
+    assert "codex resume --last --dangerously-bypass-approvals-and-sandbox" in cmd
+
+
+def _rollout(home, cwd, day="2026/05/22"):
+    d = home / "sessions" / day
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"rollout-{len(list(d.iterdir()))}.jsonl"
+    f.write_text('{"type":"session_meta","payload":{"id":"x","cwd":"%s","base_instructions":'
+                 '{"text":"long"}}}\n' % cwd)
+
+
+def test_codex_history_is_read_from_the_rollouts_cwd(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    _rollout(tmp_path, "/p/other")
+    assert session_create._codex_history_exists(Path("/p/here")) is False
+    _rollout(tmp_path, "/p/here")
+    assert session_create._codex_history_exists(Path("/p/here")) is True
+
+
+def test_codex_history_without_a_codex_home_is_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "nope"))
+    assert session_create._codex_history_exists(Path("/p/here")) is False
+
+
+def test_endpoint_agent_codex_creates_a_codex_session(client, root, launched):
+    r = client.post("/api/sessions/create", json={"project": "alpha", "agent": "codex"},
+                    headers=AUTH)
+    assert r.status_code == 200
+    assert r.json()["session"] == "codex_alpha"
+
+
+def test_endpoint_without_agent_is_claude(client, root, launched):
+    r = client.post("/api/sessions/create", json={"project": "alpha"}, headers=AUTH)
+    assert r.json()["session"] == "claude_alpha"
+
+
+def test_endpoint_invalid_agent_is_422(client, root, launched):
+    r = client.post("/api/sessions/create", json={"project": "alpha", "agent": "gemini"},
+                    headers=AUTH)
+    assert r.status_code == 422
+    assert launched == []

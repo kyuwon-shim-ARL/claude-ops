@@ -79,8 +79,12 @@ def _live_sessions() -> set:
     return set(get_sessions_activity().keys())
 
 
-def session_name_for(project: str, worktree: Optional[str] = None, shell: bool = False) -> str:
-    base = f"claude_{project}_wt_{worktree}" if worktree else f"claude_{project}"
+AGENTS = ("claude", "codex")
+
+
+def session_name_for(project: str, worktree: Optional[str] = None, shell: bool = False,
+                     agent: str = "claude") -> str:
+    base = f"{agent}_{project}_wt_{worktree}" if worktree else f"{agent}_{project}"
     return f"{base}_sh" if shell else base
 
 
@@ -144,12 +148,15 @@ def list_projects() -> dict:
         if not PROJECT_NAME_RE.match(entry.name):
             continue
         name = session_name_for(entry.name)
+        codex_name = session_name_for(entry.name, agent="codex")
         projects.append({
             "name": entry.name,
             "path": str(entry),
             "is_git": (entry / ".git").exists(),
             "session": name,
             "session_exists": name in live,
+            "codex_session": codex_name,
+            "codex_session_exists": codex_name in live,
         })
     return {"root": str(root), "projects": projects}
 
@@ -176,12 +183,15 @@ def list_worktrees(project: str) -> dict:
         if not entry.is_dir() or entry.name.startswith("."):
             continue
         name = session_name_for(project, entry.name)
+        codex_name = session_name_for(project, entry.name, agent="codex")
         out["worktrees"].append({
             "name": entry.name,
             "path": str(entry),
             "branch": branches.get(str(entry.resolve())),
             "session": name,
             "session_exists": name in live,
+            "codex_session": codex_name,
+            "codex_session_exists": codex_name in live,
         })
     return out
 
@@ -372,10 +382,44 @@ def claude_command(path: Path) -> str:
     return f"{claude_bin} {flags}"
 
 
+_CODEX_FLAGS = "--dangerously-bypass-approvals-and-sandbox"
+_CODEX_CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _codex_history_exists(path: Path) -> bool:
+    """Has Codex ever run in this directory? (its rollout files record the cwd).
+
+    ``codex resume --last`` already filters to the cwd, but with nothing to
+    resume it is not a launch we want to depend on, so ask first. The cwd sits
+    at the head of the first line, ahead of the long instructions text.
+    """
+    home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
+    want = str(path)
+    try:
+        for f in (home / "sessions").glob("*/*/*/rollout-*.jsonl"):
+            with open(f, "r", encoding="utf-8", errors="replace") as fh:
+                m = _CODEX_CWD_RE.search(fh.read(2048))
+            if m and json.loads(f'"{m.group(1)}"') == want:
+                return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def codex_command(path: Path) -> str:
+    """The command that brings Codex up in ``path``: resume the last, or fresh."""
+    codex_bin = os.environ.get("CTB_CODEX_BIN", "codex")
+    if _codex_history_exists(path):
+        return f"{codex_bin} resume --last {_CODEX_FLAGS}"
+    return f"{codex_bin} {_CODEX_FLAGS}"
+
+
 def launch_session(session: str, path: Path) -> None:
-    """Start a detached tmux session running Claude, the way ``cs`` does."""
-    window = session[len("claude_"):] if session.startswith("claude_") else session
-    inner = f"{claude_command(path)}; exec bash --login"
+    """Start a detached tmux session running the agent its name says, the way
+    ``cs`` does: ``codex_*`` runs Codex, anything else Claude."""
+    window = re.sub(r"^(?:claude|codex)_", "", session)
+    agent_cmd = codex_command(path) if session.startswith("codex_") else claude_command(path)
+    inner = f"{agent_cmd}; exec bash --login"
 
     r = _run(
         ["tmux", "new-session", "-d", "-s", session, "-n", window, "-c", str(path),
@@ -446,8 +490,10 @@ def create_session(
     worktree: Optional[str] = None,
     git_init: bool = True,
     shell: bool = False,
+    agent: str = "claude",
 ) -> dict:
-    """Create (or reuse) a project/worktree and start a Claude session in it.
+    """Create (or reuse) a project/worktree and start a Claude (or Codex)
+    session in it.
 
     Exactly one of `project` / `new_project` must be given. Returns a dict with
     `status` in {"created", "exists"}; every refusal raises CreateError.
@@ -455,7 +501,16 @@ def create_session(
     `shell=True` starts a bash-only session instead (see launch_shell_session):
     same project/worktree resolution, different launch and a `_sh`-suffixed
     name, so it never collides with the Claude session for the same project.
+
+    `agent="codex"` names the session ``codex_<project>[_wt_<name>]`` and
+    launches Codex. A Claude and a Codex session for the same directory are
+    two sessions: each is looked up by its own name. There is no bash-only
+    Codex.
     """
+    if agent not in AGENTS:
+        raise CreateError("bad_request", f"알 수 없는 에이전트입니다: {agent}")
+    if shell and agent != "claude":
+        raise CreateError("bad_request", "bash 전용 세션에는 에이전트를 고를 수 없습니다")
     if bool(project) == bool(new_project):
         raise CreateError(
             "bad_request", "기존 프로젝트 또는 새 프로젝트 중 하나만 지정해야 합니다"
@@ -479,7 +534,7 @@ def create_session(
     if wt:
         work_dir, worktree_created = _ensure_worktree(project_dir, wt)
 
-    session = session_name_for(name, wt, shell=shell)
+    session = session_name_for(name, wt, shell=shell, agent=agent)
     result = {
         "status": "created",
         "session": session,

@@ -167,6 +167,31 @@ def test_session_name_for_appends_sh_suffix_after_worktree():
     assert _call("sessionNameFor", "alpha", "feat", True) == "claude_alpha_wt_feat_sh"
 
 
+def test_codex_sends_the_agent_and_names_the_session_codex():
+    r = build(project="alpha", agent="codex")
+    assert r["payload"] == {"project": "alpha", "agent": "codex"}
+    assert r["session"] == "codex_alpha"
+
+
+def test_codex_worktree_session_name():
+    r = build(project="alpha", wtMode="new", wtNew="feat", agent="codex")
+    assert r["payload"]["agent"] == "codex"
+    assert r["session"] == "codex_alpha_wt_feat"
+
+
+def test_claude_is_the_default_and_adds_nothing_to_the_payload():
+    for agent in (None, "claude"):
+        r = build(project="alpha", agent=agent)
+        assert r["payload"] == {"project": "alpha"}
+        assert r["session"] == "claude_alpha"
+
+
+def test_bash_only_wins_over_codex_there_is_no_bash_only_codex():
+    r = build(project="alpha", shell=True, agent="codex")
+    assert r["payload"] == {"project": "alpha", "shell": True}
+    assert r["session"] == "claude_alpha_sh"
+
+
 def test_filter_is_case_insensitive_substring():
     projects = [{"name": "Alpha"}, {"name": "beta-alpha"}, {"name": "gamma"}]
     assert [p["name"] for p in _call("filterProjects", projects, "ALPH")] == ["Alpha", "beta-alpha"]

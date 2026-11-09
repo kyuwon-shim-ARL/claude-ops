@@ -137,6 +137,7 @@ def open_board(theme=None, init=None, touch=False, mic=False):
         page.ctb_posted = posted
         page.ctb_accepted = accepted
         page.ctb_keys = []
+        page.ctb_created = []
         page.ctb_log = LOG
         page.ctb_log_hash = "h1"
         # See the /log route below: off by default, so no existing expectation
@@ -392,6 +393,7 @@ def open_board(theme=None, init=None, touch=False, mic=False):
                                                   "check": {"is_worktree": True,
                                                             "reasons": ["커밋되지 않은 변경사항이 있습니다"]}}))
             if path.startswith("/api/sessions/create"):
+                page.ctb_created.append(json.loads(r.request.post_data or "{}"))
                 # What the server answers when tmux really did start one.
                 return r.fulfill(status=200, content_type="application/json",
                                  body=json.dumps({"session": "claude_fresh",
