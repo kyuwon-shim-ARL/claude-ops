@@ -36,8 +36,9 @@ def clean_state():
 
 def _probe(name, state="idle"):
     """A _probe_session return tuple: (name, state, path, ctx, prompt,
-    work_context, pending, working_since, progress, last_reply, recap)."""
-    return (name, state, "/tmp/x", 10, "", "", None, None, None, "", "")
+    work_context, pending, working_since, progress, last_reply, recap,
+    state_source)."""
+    return (name, state, "/tmp/x", 10, "", "", None, None, None, "", "", "screen")
 
 
 def _poll(sessions, activity, probes, tmpdir=None):
@@ -233,8 +234,16 @@ def test_a_crash_mid_write_does_not_destroy_the_saved_timestamps(clean_state, tm
 def test_push_dedup_state_does_not_outlive_its_session(clean_state, tmp_path):
     """Worktree sessions come and go; their dedup entries should not pile up."""
     server._pushed_completions["claude_gone"] = time.time()
-    _poll([], {}, {}, tmp_path)
+    # Another session is still listed: an EMPTY listing is how a failed tmux
+    # call looks, and must not forget anything (see the next test).
+    _poll(["claude_here"], {}, {"claude_here": _probe("claude_here")}, tmp_path)
     assert "claude_gone" not in server._pushed_completions
+
+
+def test_an_empty_listing_does_not_forget_pushed_completions(clean_state, tmp_path):
+    server._pushed_completions["claude_kept"] = time.time()
+    _poll([], {}, {}, tmp_path)
+    assert "claude_kept" in server._pushed_completions
 
 
 def test_timestamps_are_written_for_the_next_process(clean_state, tmp_path):

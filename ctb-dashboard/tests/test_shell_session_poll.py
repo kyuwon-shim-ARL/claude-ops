@@ -22,7 +22,7 @@ def test_shell_session_is_not_probed(monkeypatch):
     def fake_probe(name):
         probed.append(name)
         return (name, "working", f"/tmp/{name}", 10, "secret prompt", "ctx",
-                None, None, None, "secret reply", "secret recap")
+                None, None, None, "secret reply", "secret recap", "screen")
 
     monkeypatch.setattr(_srv, "_probe_session", fake_probe)
 
@@ -55,7 +55,7 @@ def test_poll_passes_the_session_list_as_candidates(monkeypatch):
     monkeypatch.setattr(_srv, "get_session_path", lambda name: f"/tmp/{name}")
     monkeypatch.setattr(_srv, "_probe_session",
                         lambda name: (name, "idle", f"/tmp/{name}", None, None, "",
-                                      None, None, None, "", ""))
+                                      None, None, None, "", "", "screen"))
 
     seen = {}
 

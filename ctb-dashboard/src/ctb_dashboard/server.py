@@ -38,6 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
+from .codex_state import HookState, combine, hook_state_path, read_hook_state
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
 from .session_delete import check_delete_safety, delete_session
@@ -73,6 +74,7 @@ from .session_input import (
     is_claude_comm,
     is_codex_comm,
     pane_has_claude,
+    pane_codex,
     pane_has_codex,
     send_interrupt,
     send_key,
@@ -389,6 +391,7 @@ _state_analyzer = SessionStateAnalyzer()
 
 # Hold timer: keep WORKING state for a few seconds after indicators disappear
 _working_hold: Dict[str, float] = {}  # session_name -> last_seen_working_time
+_screen_idle_since: Dict[str, float] = {}  # codex session -> when its screen began reading IDLE (hook backstop)
 _working_since: Dict[str, float] = {}  # session_name -> time when WORKING state started (stall detection)
 _WORKING_HOLD_SECONDS = 8  # hold WORKING for 8s after last working indicator
 
@@ -417,6 +420,22 @@ def _pane_runs_agent(name: str) -> bool:
     return pane_has_claude(name) or pane_has_codex(name)
 
 
+def _codex_hook_state(name: str) -> Optional[HookState]:
+    """What the Codex hook last recorded for this session's pane, or None.
+
+    None whenever there is nothing trustworthy to go on -- no hook installed,
+    no pane, a file written by some other process -- and the screen decides.
+    """
+    try:
+        pane = pane_codex(name)
+        if not pane:
+            return None
+        return read_hook_state(hook_state_path(*pane))
+    except Exception as e:  # noqa: BLE001 -- hooks are a refinement, never a dependency
+        logger.warning("Codex hook state unreadable for %s: %s", name, e)
+        return None
+
+
 def _probe_session(name: str) -> tuple:
     """Probe a single session's state and path (called in thread pool)."""
     path = get_session_path(name)
@@ -430,10 +449,31 @@ def _probe_session(name: str) -> tuple:
         # whose shell prompt has not been drawn yet.
         raw_state = SessionState.IDLE
     state = raw_state
+    state_source = "screen"
     now = time.time()
 
+    if agent_of(name) == "codex":
+        if raw_state == SessionState.IDLE:
+            _screen_idle_since.setdefault(name, now)
+            # Only an IDLE screen can be overruled, so only then is it worth
+            # the tmux and ps calls to find the hook's file.
+            hook = _codex_hook_state(name)
+            state, state_source = combine(raw_state, hook, _screen_idle_since[name], now, name)
+        else:
+            _screen_idle_since.pop(name, None)
+
+    if state_source == "hook":
+        # The hook says when the turn really ended, so there is no gap to
+        # bridge and nothing to hold. A completion is exactly a fresh Stop with
+        # nothing started since; whatever the screen path recorded before the
+        # hook took over is not to be trusted.
+        _working_hold.pop(name, None)
+        if state == SessionState.IDLE and hook.completed and now - hook.last_stop_t < _FRESH_TTL:
+            _completion_times[name] = hook.last_stop_t
+        else:
+            _completion_times.pop(name, None)
     # Hold timer: if state was recently WORKING, keep it WORKING through brief gaps
-    if raw_state == SessionState.WORKING:
+    elif raw_state == SessionState.WORKING:
         _working_hold[name] = now
         # Clear previous completion so next completion can be detected
         _completion_times.pop(name, None)
@@ -482,7 +522,7 @@ def _probe_session(name: str) -> tuple:
         # Everything below reads Claude Code's screen furniture or its
         # per-project transcript; none of it exists for Codex (phase 1).
         return (name, state.value, path, None, None, "", None, working_since,
-                None, "", "")
+                None, "", "", state_source)
 
     # Extract context percentage and last prompt from cached screen content
     screen_content = _state_analyzer.get_screen_content(name, use_cache=True)
@@ -508,7 +548,7 @@ def _probe_session(name: str) -> tuple:
     recap = _state_analyzer.extract_recap(screen_content)
 
     return (name, state.value, path, context_percent, last_prompt, work_context,
-            pending_count, working_since, progress, last_reply, recap)
+            pending_count, working_since, progress, last_reply, recap, "screen")
 
 
 # A completion notification arrives on a lock screen, where the reader has a
@@ -683,16 +723,16 @@ def _push_completions(session_list: list) -> None:
             if not completed_at or name not in pinned or entry.get("shell"):
                 continue
             # While Codex streams its final answer it draws no status line, so
-            # the card reads IDLE and "done" would go out mid-turn, possibly
-            # several times in one. Hooks are the proper signal (phase 2); until
-            # then the card's completed_at is shown but never pushed.
-            if entry.get("agent") == "codex":
+            # a screen-read card says IDLE and "done" would go out mid-turn,
+            # possibly several times in one. A hook's Stop is exact; without
+            # one the card's completed_at is shown but never pushed.
+            if entry.get("agent") == "codex" and entry.get("state_source") != "hook":
                 continue
             if _pushed_completions.get(name) == completed_at:
                 continue
             _pushed_completions[name] = completed_at
             _save_pushed_completions()
-            short = name.replace("claude_", "", 1)
+            short = re.sub(r"^(?:claude|codex)_", "", name)
             # Logged either way: this path has failed silently in several
             # different ways, and "did a push go out" should not need a phone
             # to answer.
@@ -717,7 +757,7 @@ def _content_hash(session_list: list) -> str:
         (s["name"], s["state"], bool(s.get("completed_at")),
          s.get("context_percent"), s.get("last_prompt", ""), s.get("work_context", ""),
          s.get("recap", ""), s.get("progress"), s.get("last_reply", ""),
-         s.get("pending_count"), s.get("working_since"))
+         s.get("pending_count"), s.get("working_since"), s.get("state_source"))
         for s in session_list
     ], sort_keys=True)
     return hashlib.md5(content_key.encode()).hexdigest()[:8]
@@ -770,14 +810,14 @@ def _poll_sessions() -> Dict[str, Any]:
     # on is preserved rather than pushing every shell session to the end.
     def _shell_placeholder(name: str) -> tuple:
         return (name, SessionState.IDLE.value, get_session_path(name), None, None, "",
-                None, None, None, "", "")
+                None, None, None, "", "", "screen")
 
     results = [probed[name] if name in probed else _shell_placeholder(name)
                for name in sessions]
 
     session_list = []
     for (name, state_val, path, context_percent, last_prompt, work_context,
-         pending_count, working_since, progress, last_reply, recap) in results:
+         pending_count, working_since, progress, last_reply, recap, state_source) in results:
         ctx_from_file = by_tmux.get(name)
         context_percent = ctx_from_file if ctx_from_file is not None else context_percent
         # Only update timestamp when state actually changes
@@ -834,6 +874,7 @@ def _poll_sessions() -> Dict[str, Any]:
             "last_activity": activity_map.get(name, 0),  # tmux session_activity epoch (staleness filter)
             "shell": name in shell_names,  # bash-only session -- never screen-scraped
             "agent": agent_of(name),       # "claude" | "codex" -- picks rules and the card badge
+            "state_source": state_source,  # "screen" | "hook" -- a Codex completion is pushed only from a hook
         }
         session_list.append(entry)
 
@@ -845,8 +886,13 @@ def _poll_sessions() -> Dict[str, Any]:
     # Clean up timestamps and prompt cache for removed sessions
     active_names = {s["name"] for s in session_list}
     _prev_session_timestamps = {k: v for k, v in _prev_session_timestamps.items() if k in active_names}
-    for gone in set(_pushed_completions) - active_names:
+    # An empty listing is how a failed `tmux list-sessions` looks (sessions.py
+    # swallows the error); forgetting every push on it would re-send them all
+    # on the next good poll.
+    for gone in (set(_pushed_completions) - active_names) if active_names else ():
         del _pushed_completions[gone]
+    for gone in set(_screen_idle_since) - active_names:
+        del _screen_idle_since[gone]
     for gone in set(_unsent_seen) - active_names:
         del _unsent_seen[gone]
     for gone in set(_unsent_pushed) - active_names:

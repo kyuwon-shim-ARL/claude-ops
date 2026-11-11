@@ -1,6 +1,7 @@
-"""A codex card's `completed_at` is shown, but the in-page alert is not fired
-for it: mid-answer a codex pane reads IDLE (no status line is drawn), so
-"task complete" would beep in the middle of a turn."""
+"""A codex card's `completed_at` is shown, but the in-page alert is fired for it
+only when the state came from a hook: mid-answer a screen-read codex pane reads
+IDLE (no status line is drawn), so "task complete" would beep in the middle of
+a turn."""
 
 import time
 
@@ -42,3 +43,11 @@ def _fresh(name, agent):
 def test_a_fresh_claude_completion_alerts_and_a_codex_one_does_not(board):
     assert _fired(board, [_fresh("claude_alpha", "claude")]) == ["claude_alpha"]
     assert _fired(board, [_fresh("codex_demo", "codex")]) == []
+
+
+def test_a_codex_completion_read_from_a_hook_alerts(board):
+    """A hook's Stop is exact, unlike the screen, so the guard lets it through."""
+    hooked = {**_fresh("codex_demo", "codex"), "state_source": "hook"}
+    assert _fired(board, [hooked]) == ["codex_demo"]
+    screened = {**_fresh("codex_demo", "codex"), "state_source": "screen"}
+    assert _fired(board, [screened]) == []

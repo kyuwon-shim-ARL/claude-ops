@@ -29,13 +29,22 @@ The live layout, top to bottom:
   confirm or esc to cancel", "enter continue · esc back") and nothing after it.
 
 Known gap: while the final answer is streaming Codex draws no status line, so
-that stretch reads IDLE. The caller's WORKING hold covers short streams only,
-and completion pushes are not sent for Codex sessions at all because of it.
+that stretch reads IDLE. The caller's WORKING hold covers short streams only.
+Hook events (codex_hook.py) fill that gap: combine() lets them decide, but only
+while the screen reads IDLE, and completion pushes are sent for Codex sessions
+only when the state came from a hook.
 """
 
+import json
+import logging
+import os
 import re
+import time
+from dataclasses import dataclass
 
 from .state_detector import SessionState
+
+logger = logging.getLogger(__name__)
 
 # How far above the box a status line may sit: a popup is ~8 rows, queued
 # messages 3, a Tip 1.
@@ -119,3 +128,93 @@ def detect_codex_state(screen: str) -> SessionState:
         if seen >= _ABOVE_BOX:
             break
     return SessionState.IDLE
+
+
+# --- hook events ---------------------------------------------------------------
+
+# Same default as codex_hook.py, which runs without this package.
+HOOK_DIR_DEFAULT = "~/.claude-ops/codex-hook-state"
+
+# A hook that says working/waiting while the screen has read IDLE continuously
+# this long is not believed any more. The longest stretch a working turn showed
+# no status line in the benchmark was 72s.
+BACKSTOP_S = 300
+
+_HOOK_STATES = {
+    "working": SessionState.WORKING,
+    "waiting": SessionState.WAITING_INPUT,
+    "idle": SessionState.IDLE,
+}
+
+
+@dataclass(frozen=True)
+class HookState:
+    state: str                   # "working" | "waiting" | "idle"
+    t: float                     # when the last event arrived
+    last_stop_t: float | None    # last Stop (a real completion), not Interrupt
+    last_work_t: float | None    # last working/waiting event
+
+    @property
+    def completed(self) -> bool:
+        """Did the last turn end with a Stop, with nothing started since?"""
+        return (self.state == "idle" and self.last_stop_t is not None
+                and self.last_stop_t >= (self.last_work_t or 0))
+
+
+def hook_state_path(pane_id: str, codex_pid: int, state_dir: str | None = None) -> str:
+    """The hook's state file for a pane and the Codex running in it; naming matches codex_hook.py."""
+    state_dir = state_dir or os.environ.get("CTB_CODEX_HOOK_DIR") or HOOK_DIR_DEFAULT
+    name = "%s.%d.json" % (re.sub(r"\W", "", pane_id), codex_pid)
+    return os.path.join(os.path.expanduser(state_dir), name)
+
+
+def read_hook_state(path: str) -> HookState | None:
+    """What the hook last recorded in this file, if it is readable and well formed.
+
+    The pid is in the file name, so a file from another Codex process is not
+    found rather than found and rejected; the record's own pid is checked
+    against the name anyway, in case a file was copied or renamed.
+    """
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        if rec["state"] not in _HOOK_STATES or not path.endswith(".%d.json" % rec["pid"]):
+            return None
+        last_stop, last_work = rec.get("last_stop_t"), rec.get("last_work_t")
+        return HookState(
+            state=rec["state"], t=float(rec["t"]),
+            last_stop_t=float(last_stop) if last_stop is not None else None,
+            last_work_t=float(last_work) if last_work is not None else None)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# (session, hook event time) pairs already warned about: combine runs every poll.
+_backstop_warned: set = set()
+
+
+def combine(screen: SessionState, hook: HookState | None,
+            screen_idle_since: float | None = None, now: float | None = None,
+            name: str = "") -> tuple[SessionState, str]:
+    """(state, "screen" | "hook"): the screen decides unless it reads IDLE.
+
+    A visible dialog or status line is current by construction; a hook file can
+    be stale. IDLE is the one reading the screen is known to get wrong (the
+    streaming final answer), so only there does a hook get the say -- and only
+    for BACKSTOP_S of continuous idleness on screen, after which a hook that
+    still says working/waiting is taken to have missed its Stop.
+    """
+    if screen != SessionState.IDLE or hook is None:
+        return screen, "screen"
+    if hook.state != "idle" and screen_idle_since is not None:
+        now = time.time() if now is None else now
+        if now - screen_idle_since >= BACKSTOP_S:
+            if (name, hook.t) not in _backstop_warned:
+                if len(_backstop_warned) > 1000:
+                    _backstop_warned.clear()
+                _backstop_warned.add((name, hook.t))
+                logger.warning("Codex hook says %s but the screen of %s has read idle for "
+                               "%ds; ignoring it (backstop)", hook.state, name or "?",
+                               now - screen_idle_since)
+            return screen, "screen"
+    return _HOOK_STATES[hook.state], "hook"

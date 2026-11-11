@@ -51,7 +51,7 @@ def test_poll_entries_carry_the_agent(monkeypatch):
     monkeypatch.setattr(_srv, "get_session_path", lambda name: f"/tmp/{name}")
     monkeypatch.setattr(_srv, "_probe_session",
                         lambda name: (name, "idle", f"/tmp/{name}", None, None, "",
-                                      None, None, None, "", ""))
+                                      None, None, None, "", "", "screen"))
     by_name = {s["name"]: s for s in _srv._poll_sessions()["sessions"]}
     assert by_name["claude_a"]["agent"] == "claude"
     assert by_name["codex_b"]["agent"] == "codex"

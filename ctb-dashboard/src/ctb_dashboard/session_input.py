@@ -81,29 +81,45 @@ def pane_command(name: str) -> str | None:
 def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
     """Is a process whose command name `is_comm` accepts running under this session's pane?
 
+    See _pane_find_process for why the process table is walked.
+    """
+    return _pane_find_process(name, is_comm) is not None
+
+
+def _pane_query(name: str, fmt: str) -> str | None:
+    """One tmux format string for this session's pane; None on any failure."""
+    try:
+        result = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", name, fmt],
+            capture_output=True, text=True, timeout=_TMUX_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("tmux %s query timed out for %s", fmt, name)
+        return None
+    if result.returncode != 0:
+        return None
+    return (result.stdout or "").strip() or None
+
+
+def _pane_find_process(name: str, is_comm: Callable[[str], bool]) -> str | None:
+    """Pid of the first process `is_comm` accepts at or under this session's pane, else None.
+
     pane_command() alone is not enough. tmux reports the foreground process
     *group leader*, and when claude shares a process group with the bash that
     launched it that leader is bash -- so a live Claude session reads as a
     shell. Ten sessions were refused this way before this existed.
 
-    False on any uncertainty: a failed query is not evidence that Claude is
+    None on any uncertainty: a failed query is not evidence that Claude is
     there, and the caller falls back to judging by the pane command alone,
     which is what it did before.
     """
-    try:
-        result = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", name, "#{pane_pid}"],
-            capture_output=True, text=True, timeout=_TMUX_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        logger.warning("tmux pane_pid query timed out for %s", name)
-        return False
-    if result.returncode != 0:
-        return False
-    pane_pid = (result.stdout or "").strip()
-    if not pane_pid.isdigit():
-        return False
+    pane_pid = _pane_query(name, "#{pane_pid}")
+    if not pane_pid or not pane_pid.isdigit():
+        return None
+    return _find_in_tree(name, pane_pid, is_comm)
 
+
+def _find_in_tree(name: str, pane_pid: str, is_comm: Callable[[str], bool]) -> str | None:
     try:
         # The whole process table once, then walk down from the pane: launched
         # through a wrapper (uv, a shell function), claude is a grandchild
@@ -114,9 +130,9 @@ def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
         )
     except subprocess.TimeoutExpired:
         logger.warning("ps query timed out for %s", name)
-        return False
+        return None
     if table.returncode != 0:
-        return False
+        return None
 
     children: dict[str, list[tuple[str, str]]] = {}
     for line in (table.stdout or "").splitlines():
@@ -127,7 +143,7 @@ def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
         # The pane's own process counts too: `tmux new-session codex` has no
         # shell above it, and the agent IS the pane's root.
         if pid == pane_pid and is_comm(comm.strip()):
-            return True
+            return pid
         children.setdefault(ppid, []).append((pid, comm.strip()))
 
     # Exact command names: a 'claude-something' log tailer is not Claude.
@@ -139,9 +155,9 @@ def _pane_has_process(name: str, is_comm: Callable[[str], bool]) -> bool:
         seen.add(current)
         for pid, comm in children.get(current, ()):
             if is_comm(comm):
-                return True
+                return pid
             stack.append(pid)
-    return False
+    return None
 
 
 def is_claude_comm(comm: str) -> bool:
@@ -166,6 +182,19 @@ def pane_has_codex(name: str) -> bool:
     'codex' binary it spawns, so only the process tree can say.
     """
     return _pane_has_process(name, is_codex_comm)
+
+
+def pane_codex(name: str) -> tuple[str, int] | None:
+    """(tmux pane id, pid of the Codex under it), or None if either is unknown.
+
+    Together they name the hook's state file (`<pane>.<pid>.json`), so a file
+    written by some other process is never found.
+    """
+    info = (_pane_query(name, "#{pane_id} #{pane_pid}") or "").split()
+    if len(info) != 2 or not info[1].isdigit():
+        return None
+    pid = _find_in_tree(name, info[1], is_codex_comm)
+    return (info[0], int(pid)) if pid else None
 
 
 def _tmux(argv: list[str], stdin_text: str | None = None) -> None:
