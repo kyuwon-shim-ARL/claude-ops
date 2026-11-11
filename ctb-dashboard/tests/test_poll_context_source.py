@@ -12,7 +12,7 @@ def test_file_source_overrides_scrape_and_scrape_is_fallback(monkeypatch):
 
     def fake_probe(name):
         scraped = 10 if name == "claude_a" else 33
-        return (name, "idle", "/tmp/" + name, scraped, None, "", None, None, None, "", "")
+        return (name, "idle", "/tmp/" + name, scraped, None, "", None, None, None, "", "", "screen")
 
     monkeypatch.setattr(_srv, "_probe_session", fake_probe)
 

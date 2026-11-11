@@ -1364,9 +1364,10 @@
       let changed = false;
       for (const s of sessions) {
         if (!pinned.has(s.name)) continue;
-        // A codex pane reads idle while its final answer streams, so a "fresh"
-        // completion there can be mid-turn. The card still shows it.
-        if (s.agent === 'codex') continue;
+        // A screen-read codex pane reads idle while its final answer streams,
+        // so a "fresh" completion there can be mid-turn. The card still shows
+        // it; only a hook's Stop is exact enough to alert on.
+        if (s.agent === 'codex' && s.state_source !== 'hook') continue;
         const fresh = getFreshInfo(s);
         if (!fresh) continue;
         const lastNotif = cooldowns[s.name] || 0;

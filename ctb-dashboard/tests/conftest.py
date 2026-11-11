@@ -111,6 +111,8 @@ def _no_live_system(monkeypatch, tmp_path):
     # Asked whenever pane_has_claude says no; without a default it would reach
     # real tmux, which this fixture's guard (rightly) refuses.
     monkeypatch.setattr(server, "pane_has_codex", lambda name: False)
+    # Read for every codex session each poll; "no hook" is the harmless default.
+    monkeypatch.setattr(server, "_codex_hook_state", lambda name: None)
     # _poll_sessions calls this once per poll to find bash-only sessions; the
     # harmless default is "none", same reasoning as pane_command above.
     monkeypatch.setattr(server, "shell_sessions", lambda *a, **k: set())
