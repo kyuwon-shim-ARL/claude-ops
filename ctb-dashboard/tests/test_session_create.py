@@ -632,6 +632,14 @@ def test_codex_launch_resumes_when_this_directory_has_history(monkeypatch):
     assert "codex resume --last --dangerously-bypass-approvals-and-sandbox" in cmd
 
 
+@pytest.mark.parametrize("history", [False, True])
+def test_codex_launch_keeps_scrollback(monkeypatch, history):
+    # In its default alternate screen Codex leaves tmux no history at all, so
+    # the console's capture-pane -S-N returns only the visible screen.
+    cmd = _real_launch(monkeypatch, "codex_alpha", history=history)[0][-1]
+    assert "--no-alt-screen" in cmd
+
+
 def _rollout(home, cwd, day="2026/05/22", source="cli"):
     d = home / "sessions" / day
     d.mkdir(parents=True, exist_ok=True)

@@ -383,7 +383,9 @@ def claude_command(path: Path) -> str:
 
 
 _CODEX_WRAPPER = Path("~/bin/codex").expanduser()
-_CODEX_FLAGS = "--dangerously-bypass-approvals-and-sandbox"
+# --no-alt-screen: in the alternate screen tmux keeps no history, so the
+# console could show only the visible screen and never scroll back.
+_CODEX_FLAGS = "--dangerously-bypass-approvals-and-sandbox --no-alt-screen"
 _CODEX_CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
