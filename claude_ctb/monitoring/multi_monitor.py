@@ -59,6 +59,10 @@ def _is_screen_progress_current(
     return file_progress.skill in screen_content
 
 
+# pane_current_command of an agent pane: claude, or codex (its npm shim shows as node).
+_AGENT_PANE_COMMANDS = ("claude", "claude.exe", "node", "codex", "codex-x86_64-un")
+
+
 def is_pane_being_viewed(session_name: str) -> bool:
     """Is a person looking at this session's agent right now?
 
@@ -66,6 +70,12 @@ def is_pane_being_viewed(session_name: str) -> bool:
     active pane of the active window, and that client typed or scrolled within
     CTB_VIEWED_ACTIVITY_S seconds (default 120). A completion announced to
     someone watching it happen is noise; herdr suppresses these too.
+
+    The agent's pane is named explicitly. Asking tmux about the session itself
+    answers for whichever pane is active, so it would read "active" however
+    the person had moved on -- typing in another window of the same session
+    would mute the agent. The agent pane is the one running claude/codex, else
+    the session's first pane.
 
     Any doubt answers False -- a tmux error, an unparsable field, no client --
     because wrongly staying silent loses a completion, while wrongly speaking
@@ -83,11 +93,20 @@ def is_pane_being_viewed(session_name: str) -> bool:
         if not any(now - float(line) <= limit
                    for line in clients.stdout.split() if line.strip()):
             return False
-        pane = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", f"={session_name}:",
-             "#{pane_active} #{window_active}"],
+        listing = subprocess.run(
+            ["tmux", "list-panes", "-s", "-t", f"={session_name}", "-F",
+             "#{window_index}\t#{pane_index}\t#{window_active}\t#{pane_active}"
+             "\t#{pane_current_command}"],
             capture_output=True, text=True, timeout=5)
-        return pane.returncode == 0 and pane.stdout.split() == ["1", "1"]
+        if listing.returncode != 0:
+            return False
+        rows = sorted((int(w), int(p), wa, pa, cmd) for w, p, wa, pa, cmd in
+                      (line.split("\t") for line in listing.stdout.splitlines() if line))
+        agents = [r for r in rows if r[4] in _AGENT_PANE_COMMANDS]
+        if not (agents or rows):
+            return False
+        _, _, window_active, pane_active, _ = (agents or rows)[0]
+        return window_active == "1" and pane_active == "1"
     except (subprocess.SubprocessError, OSError, ValueError):
         return False
 
@@ -571,15 +590,16 @@ class MultiSessionMonitor:
             ))
 
         # Someone watching the pane saw it finish. Only completions are muted: a
-        # request for input must still ring, whoever is looking. The episode is
-        # closed exactly as if it had been announced, so the heuristics above do
-        # not re-fire it on the next poll.
+        # request for input must still ring, whoever is looking. Only the
+        # completion episode is closed, so the heuristics above do not re-fire it
+        # on the next poll.
         if (should_notify and current_state != SessionState.WAITING_INPUT
                 and is_pane_being_viewed(session_name)):
             logger.info(f"🔕 Skipped notification: {session_name} - {notification_reason} "
                         f"(pane is being viewed)")
-            self.notification_sent[session_name] = True
-            self.last_notification_time[session_name] = current_time
+            # Neither notification_sent nor last_notification_time: nothing was
+            # sent, and either would start the cooldown that drops a following
+            # request for input.
             self._work_seen[session_name] = False
             self._pending_completion.pop(session_name, None)
             return False, None
@@ -1995,7 +2015,11 @@ class MultiSessionMonitor:
             body += f"\n● {tail}"
         # Not send_notification_sync: it appends a footer naming config.session_name
         # (a Claude session), which would mislabel this message.
-        return self.notifier._send_telegram_notification(body + deeplink_line(name))
+        self.notifier.last_send_queued = False
+        sent = self.notifier._send_telegram_notification(body + deeplink_line(name))
+        # A 429 queues the message and returns False; re-sending it from here
+        # would deliver it twice.
+        return sent or self.notifier.last_send_queued
 
     def poll_codex_sessions(self) -> None:
         """Announce Codex completions and approval requests found in the dashboard snapshot.

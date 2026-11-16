@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import ctb_dashboard.server as _srv
-from ctb_dashboard.codex_state import title_state
+from ctb_dashboard.codex_state import HookState, title_state
 from ctb_dashboard.state_detector import SessionState, SessionStateAnalyzer
 
 SCREENS = Path(__file__).parent / "fixtures" / "codex"
@@ -41,6 +41,16 @@ def test_other_titles_have_no_opinion(title):
     assert title_state(title) is None
 
 
+def _clear_title_state():
+    for d in (_srv._title_working, _srv._completion_sources, _srv._title_since,
+              _srv._title_stale, _srv._title_seen):
+        d.clear()
+
+
+def _stop_hook(stop_t):
+    return HookState(state="idle", t=stop_t, last_stop_t=stop_t, last_work_t=stop_t - 5)
+
+
 # --- _probe_session ------------------------------------------------------------
 
 @pytest.fixture
@@ -49,15 +59,14 @@ def probe(monkeypatch):
     for d in (_srv._working_hold, _srv._completion_times, _srv._working_since,
               _srv._screen_idle_since):
         d.clear()
-    _srv._title_working.clear()
-    _srv._completion_sources.clear()
+    _clear_title_state()
     monkeypatch.setattr(_srv, "get_session_path", lambda n: "/tmp/x")
-    monkeypatch.setattr(_srv, "_codex_hook_state", lambda name: None)
     state = {"codex": True}
     monkeypatch.setattr(_srv, "pane_has_codex", lambda n: state["codex"])
 
-    def run(screen, title, codex=True):
+    def run(screen, title, codex=True, hook=None):
         state["codex"] = codex
+        monkeypatch.setattr(_srv, "_codex_hook_state", lambda name: hook)
         analyzer = SessionStateAnalyzer()
         monkeypatch.setattr(analyzer, "get_screen_content",
                             lambda *a, **k: (SCREENS / screen).read_text())
@@ -69,8 +78,7 @@ def probe(monkeypatch):
     for d in (_srv._working_hold, _srv._completion_times, _srv._working_since,
               _srv._screen_idle_since):
         d.clear()
-    _srv._title_working.clear()
-    _srv._completion_sources.clear()
+    _clear_title_state()
 
 
 def test_spinner_title_beats_an_idle_screen(probe):
@@ -162,3 +170,81 @@ def test_poll_entries_expose_completion_source(monkeypatch):
         _srv._completion_times.pop("codex_b", None)
         _srv._completion_sources.pop("codex_b", None)
     assert entry["completion_source"] == "title"
+
+
+# --- review fixes -----------------------------------------------------------------
+
+def test_an_approval_dialog_mid_turn_is_not_a_pushable_completion(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    entry = probe("approval_command.txt", "⠹ text | proj")
+    assert entry[1] == "waiting"
+    assert _srv._completion_sources.get("codex_t") != "title"
+
+
+def test_an_action_required_title_mid_turn_is_not_a_pushable_completion(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    probe("idle_after_turn.txt", "Action Required | proj")
+    assert _srv._completion_sources.get("codex_t") != "title"
+
+
+def test_approval_then_work_then_idle_is_exactly_one_title_completion(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    probe("approval_command.txt", "⠹ text | proj")
+    probe("idle_after_turn.txt", "⠼ text | proj")        # approved, working again
+    assert "codex_t" not in _srv._completion_times
+    probe("idle_after_turn.txt", "text | proj")
+    assert _srv._completion_sources["codex_t"] == "title"
+
+
+def test_a_hook_stop_newer_than_the_stretch_overrules_the_title(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    stop = time.time() + 1
+    entry = probe("idle_after_turn.txt", "⠸ text | proj", hook=_stop_hook(stop))
+    assert (entry[1], entry[11]) == ("idle", "hook")
+    # the title is frozen: it stays ignored until it changes
+    entry = probe("idle_after_turn.txt", "⠸ text | proj", hook=_stop_hook(stop))
+    assert (entry[1], entry[11]) == ("idle", "hook")
+
+
+def test_a_frozen_title_goes_stale_after_three_identical_probes(probe):
+    for _ in range(2):
+        assert probe("idle_after_turn.txt", "⠸ text | proj")[11] == "title"
+    _srv._working_hold.clear()      # the 8s hold would mask the screen's IDLE
+    entry = probe("idle_after_turn.txt", "⠸ text | proj")
+    assert (entry[1], entry[11]) == ("idle", "screen")
+    entry = probe("idle_after_turn.txt", "⠸ text | proj")
+    assert entry[1] == "idle"
+    entry = probe("idle_after_turn.txt", "⠹ text | proj")     # it moved: alive again
+    assert (entry[1], entry[11]) == ("working", "title")
+
+
+def test_a_stale_title_does_not_mint_a_title_completion(probe):
+    for _ in range(4):
+        probe("idle_after_turn.txt", "⠸ text | proj")
+    _srv._completion_sources.clear()
+    _srv._completion_times.clear()
+    probe("working_1.txt", "⠸ text | proj")
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    assert _srv._completion_sources.get("codex_t") != "title"
+
+
+def test_poll_prunes_title_state_of_vanished_sessions(monkeypatch):
+    monkeypatch.setattr(_srv, "get_all_claude_sessions", lambda: ["codex_b"])
+    monkeypatch.setattr(_srv, "get_sessions_activity", lambda: {})
+    monkeypatch.setattr(_srv, "load_context_by_tmux_session", lambda: {})
+    monkeypatch.setattr(_srv, "shell_sessions", lambda *a, **k: set())
+    monkeypatch.setattr(_srv, "get_session_path", lambda name: f"/tmp/{name}")
+    monkeypatch.setattr(_srv, "_push_completions", lambda s: None)
+    monkeypatch.setattr(_srv, "_probe_session",
+                        lambda n: (n, "idle", "/tmp/x", None, None, "", None, None, None, "", "", "screen"))
+    for d in (_srv._title_working, _srv._title_since, _srv._title_stale,
+              _srv._title_seen, _srv._completion_sources):
+        d["codex_gone"] = True
+        d["codex_b"] = True
+    try:
+        _srv._poll_sessions()
+        for d in (_srv._title_working, _srv._title_since, _srv._title_stale,
+                  _srv._title_seen, _srv._completion_sources):
+            assert "codex_gone" not in d and "codex_b" in d
+    finally:
+        _clear_title_state()

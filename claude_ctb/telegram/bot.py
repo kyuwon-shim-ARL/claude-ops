@@ -205,7 +205,11 @@ class TelegramBridge:
             r'/sessions\s+(claude_[a-zA-Z0-9_-]+)', # /sessions command format
             r'\[(claude_[a-zA-Z0-9_-]+)\]',        # Bracketed session: [claude_xxx]
             r'\*\*Claude 화면 로그\*\* \[([^\]]+)\]',  # From new log format
+            # Telegram returns a reply's text with the Markdown stripped, so a Codex
+            # message reads "🎯 세션: codex_x" with no backticks to anchor on.
+            r'세션: (codex[_-][\w.:-]+)',
             r'(claude_[a-zA-Z0-9_-]+)',            # Any claude_xxx pattern (includes underscores)
+            r'\b(codex[_-][\w.:-]*\w)',                # Any codex_xxx / codex-xxx name
         ]
         
         for pattern in patterns:

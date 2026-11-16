@@ -400,6 +400,14 @@ _title_working: Dict[str, bool] = {}
 # session -> where its current completion_at came from: "hook" | "title" | "screen".
 # Lives beside _completion_times (same lifetime); the probe tuple stays 12 wide.
 _completion_sources: Dict[str, str] = {}
+# A spinner title that stopped moving is not a witness. _title_seen counts how
+# many consecutive probes saw the exact same title; _title_stale holds the title
+# string being ignored (until it changes); _title_since is when the current
+# title-WORKING stretch began (a hook Stop after that overrules the title).
+_title_seen: Dict[str, tuple] = {}
+_title_stale: Dict[str, str] = {}
+_title_since: Dict[str, float] = {}
+_TITLE_FROZEN_PROBES = 3
 _WORKING_HOLD_SECONDS = 8  # hold WORKING for 8s after last working indicator
 
 # Hold timer: keep STUCK_AFTER_AGENT state stable — prevents sort position from
@@ -476,13 +484,41 @@ def _probe_session(name: str) -> tuple:
         # to WORKING/WAITING, and only while a Codex process is really in the
         # pane: a Codex that died mid-turn leaves its spinner title behind, and
         # trusting that would be the stuck-WORKING failure again.
+        promoted = None
         if pane_has_codex(name):
-            promoted = title_state(_pane_title(name) or "")
-            if promoted is not None:
-                raw_state = promoted
-                state_source = "title"
-                if promoted == SessionState.WORKING:
-                    _title_working[name] = True
+            title = _pane_title(name) or ""
+            promoted = title_state(title)
+            if promoted == SessionState.WORKING:
+                # A live spinner rotates; the same string probe after probe is
+                # a Codex that stopped redrawing it (Esc, a hang), and trusting
+                # it would hold WORKING forever.
+                seen_title, seen_n = _title_seen.get(name, (None, 0))
+                seen_n = seen_n + 1 if seen_title == title else 1
+                _title_seen[name] = (title, seen_n)
+                if _title_stale.get(name) not in (None, title):
+                    _title_stale.pop(name, None)
+                if seen_n >= _TITLE_FROZEN_PROBES:
+                    _title_stale[name] = title
+                if _title_stale.get(name) != title:
+                    # A Stop after this stretch began means the turn is over
+                    # whatever the title still says; and a title that outlived
+                    # its Stop stays ignored until it changes.
+                    hook = _codex_hook_state(name)
+                    since = _title_since.setdefault(name, now)
+                    if hook is not None and hook.completed and hook.last_stop_t >= since:
+                        _title_stale[name] = title
+                if _title_stale.get(name) == title:
+                    promoted = None
+                    _title_working.pop(name, None)
+            elif name in _title_seen:
+                _title_seen.pop(name, None)
+        if promoted is None:
+            _title_since.pop(name, None)
+        else:
+            raw_state = promoted
+            state_source = "title"
+            if promoted == SessionState.WORKING:
+                _title_working[name] = True
     state = raw_state
 
     if agent_of(name) == "codex" and state_source != "title":
@@ -521,7 +557,13 @@ def _probe_session(name: str) -> tuple:
             # Was recently WORKING -> work just completed (IDLE or WAITING)
             if name not in _completion_times:
                 _completion_times[name] = now
-                _completion_sources[name] = "title" if _title_working.pop(name, False) else "screen"
+                # Only a stretch that ends IDLE is a finished turn. One that ends
+                # at an approval/input request is mid-turn: not pushable, and the
+                # title flag is kept for the turn's real end.
+                if raw_state == SessionState.IDLE and _title_working.pop(name, False):
+                    _completion_sources[name] = "title"
+                else:
+                    _completion_sources[name] = "screen"
                 logger.info(f"Fresh completion: {name}")
             if raw_state == SessionState.IDLE and elapsed < _WORKING_HOLD_SECONDS:
                 logger.debug(f"Hold WORKING for {name} ({elapsed:.1f}s < {_WORKING_HOLD_SECONDS}s)")
@@ -829,6 +871,14 @@ def _poll_sessions() -> Dict[str, Any]:
     sessions = get_all_claude_sessions()
     now = time.time()
     activity_map = get_sessions_activity()
+
+    # A session killed mid-stretch and recreated under the same name must not
+    # inherit the old one's title flags (a screen-only completion would then
+    # read as title-observed and be pushed).
+    live = set(sessions)
+    for d in (_title_working, _completion_sources, _title_since, _title_stale, _title_seen):
+        for gone in [n for n in d if n not in live]:
+            d.pop(gone, None)
 
     try:
         by_tmux = load_context_by_tmux_session()

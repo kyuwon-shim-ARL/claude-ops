@@ -41,6 +41,7 @@ class SmartNotifier:
         self.state_analyzer = SessionStateAnalyzer()  # Unified state detection
         self._last_notification_hash = None
         self._message_queue = get_global_queue()  # T031: Message queue for rate limiting
+        self.last_send_queued = False  # set when the last send was queued for retry, not delivered
     
     def _get_current_time(self) -> str:
         """Get current time formatted for display"""
@@ -94,11 +95,22 @@ class SmartNotifier:
         """Get current session state"""
         return self.state_analyzer.get_state(self.config.session_name)
         
+    def _enqueue_for_retry(self, **kwargs) -> None:
+        """Queue a message for retry and remember that it was queued.
+
+        _send_telegram_notification returns False in that case too. A caller that
+        re-sends on False (the Codex poller) would deliver the message twice, so
+        it reads last_send_queued to tell "queued, will arrive" from "lost".
+        """
+        self.last_send_queued = True
+        self._message_queue.enqueue(**kwargs)
+
     def _send_telegram_notification(self, message: str) -> bool:
         """
         Send notification via Telegram with rate limit handling.
         T031: Wraps requests with exponential backoff queue retry logic.
         """
+        self.last_send_queued = False
         try:
             try:
                 import requests
@@ -137,7 +149,7 @@ class SmartNotifier:
                     )
 
                     # Enqueue message with HIGH priority for retry
-                    self._message_queue.enqueue(
+                    self._enqueue_for_retry(
                         chat_id=int(chat_id),
                         text=message,
                         priority="HIGH"
@@ -183,7 +195,7 @@ class SmartNotifier:
                     # Server errors - worth retrying
                     logger.warning(f"Server error ({response.status_code}). Enqueuing for retry.")
                     if rate_limit_enabled:
-                        self._message_queue.enqueue(
+                        self._enqueue_for_retry(
                             chat_id=int(chat_id),
                             text=message,
                             priority="NORMAL"
@@ -197,7 +209,7 @@ class SmartNotifier:
             # T047: Handle timeout errors
             logger.warning(f"Telegram API timeout: {str(e)}. Enqueuing for retry.")
             if rate_limit_enabled:
-                self._message_queue.enqueue(
+                self._enqueue_for_retry(
                     chat_id=int(chat_id),
                     text=message,
                     priority="NORMAL"
@@ -207,7 +219,7 @@ class SmartNotifier:
             # T047: Handle network connection errors
             logger.warning(f"Network connection error: {str(e)}. Enqueuing for retry.")
             if rate_limit_enabled:
-                self._message_queue.enqueue(
+                self._enqueue_for_retry(
                     chat_id=int(chat_id),
                     text=message,
                     priority="NORMAL"
@@ -217,7 +229,7 @@ class SmartNotifier:
             # T047: Generic network errors
             logger.error(f"Network error sending Telegram notification: {str(e)}")
             if rate_limit_enabled:
-                self._message_queue.enqueue(
+                self._enqueue_for_retry(
                     chat_id=int(chat_id),
                     text=message,
                     priority="NORMAL"

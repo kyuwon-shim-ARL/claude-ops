@@ -11,14 +11,23 @@ from claude_ctb.monitoring.multi_monitor import MultiSessionMonitor, is_pane_bei
 from claude_ctb.utils.session_state import SessionState
 
 
-def _run(clients="", pane="1 1", clients_rc=0, pane_rc=0, calls=None):
-    """Stand in for subprocess.run: list-clients then display-message."""
+def _panes(*rows):
+    """list-panes -s output for (id, window_active, pane_active, command, window_index, pane_index) rows."""
+    return "".join("\t".join(map(str, (wi, pi, wa, pa, cmd))) + "\n"
+                   for _id, wa, pa, cmd, wi, pi in rows)
+
+
+AGENT_ACTIVE = _panes(("%1", 1, 1, "claude", 0, 0))
+
+
+def _run(clients="", panes=AGENT_ACTIVE, clients_rc=0, panes_rc=0, calls=None):
+    """Stand in for subprocess.run: list-clients then list-panes."""
     def fake(cmd, **kw):
         if calls is not None:
             calls.append(cmd)
         if "list-clients" in cmd:
             return subprocess.CompletedProcess(cmd, clients_rc, clients, "")
-        return subprocess.CompletedProcess(cmd, pane_rc, pane + "\n", "")
+        return subprocess.CompletedProcess(cmd, panes_rc, panes, "")
     return fake
 
 
@@ -36,12 +45,31 @@ def test_the_most_recent_of_several_clients_counts():
     assert _viewed(clients="%d\n%d\n" % (now - 9000, now - 3)) is True
 
 
-def test_another_pane_active_is_not_viewed():
-    assert _viewed(clients="%d\n" % time.time(), pane="0 1") is False
+def test_typing_in_another_window_of_the_session_is_not_viewing_the_agent():
+    panes = _panes(("%1", 0, 1, "claude", 0, 0), ("%2", 1, 1, "bash", 1, 0))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is False
 
 
-def test_another_window_active_is_not_viewed():
-    assert _viewed(clients="%d\n" % time.time(), pane="1 0") is False
+def test_typing_in_a_sibling_pane_is_not_viewing_the_agent():
+    panes = _panes(("%1", 1, 0, "claude", 0, 0), ("%2", 1, 1, "bash", 0, 1))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is False
+
+
+def test_the_agent_pane_is_found_by_its_command_not_by_position():
+    panes = _panes(("%1", 1, 0, "bash", 0, 0), ("%2", 1, 1, "claude", 0, 1))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is True
+
+
+def test_a_codex_node_pane_counts_as_the_agent():
+    panes = _panes(("%1", 1, 1, "node", 0, 0), ("%2", 1, 0, "bash", 0, 1))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is True
+
+
+def test_with_no_recognisable_agent_the_first_pane_stands_for_it():
+    panes = _panes(("%2", 1, 0, "bash", 0, 1), ("%1", 1, 1, "2.1.322", 0, 0))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is True
+    panes = _panes(("%1", 1, 0, "2.1.322", 0, 0), ("%2", 1, 1, "bash", 0, 1))
+    assert _viewed(clients="%d\n" % time.time(), panes=panes) is False
 
 
 def test_attached_but_idle_for_ten_minutes_is_not_viewed():
@@ -63,7 +91,7 @@ def test_no_clients_skips_the_second_tmux_call():
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("kw", [{"clients_rc": 1}, {"pane_rc": 1}])
+@pytest.mark.parametrize("kw", [{"clients_rc": 1}, {"panes_rc": 1}, {"panes": ""}])
 def test_a_tmux_error_is_not_viewed(kw):
     assert _viewed(clients="%d\n" % time.time(), **kw) is False
 
@@ -89,8 +117,8 @@ class TestClaudeCompletionSuppression:
         self.m.last_notification_time[self.s] = 0
         self.m.last_screen_change_time[self.s] = time.time() - 600
 
-    def _decide(self, current, viewed):
-        self.m.last_state[self.s] = SessionState.WORKING
+    def _decide(self, current, viewed, previous=SessionState.WORKING):
+        self.m.last_state[self.s] = previous
         with patch.object(self.m, "get_session_state", return_value=current), \
              patch.object(self.m.state_analyzer, "get_current_screen_only", return_value="x\n"), \
              patch.object(mm, "is_pane_being_viewed", return_value=viewed):
@@ -107,5 +135,9 @@ class TestClaudeCompletionSuppression:
 
     def test_a_suppressed_completion_is_not_retried_every_poll(self):
         assert self._decide(SessionState.IDLE, viewed=True) is False
-        self.m.last_state[self.s] = SessionState.IDLE
-        assert self._decide(SessionState.IDLE, viewed=False) is False
+        assert self._decide(SessionState.IDLE, viewed=False, previous=SessionState.IDLE) is False
+
+    def test_a_viewed_completion_does_not_start_the_cooldown_for_a_waiting_alert(self):
+        assert self._decide(SessionState.IDLE, viewed=True) is False
+        assert self._decide(SessionState.WAITING_INPUT, viewed=True,
+                            previous=SessionState.IDLE) is True
