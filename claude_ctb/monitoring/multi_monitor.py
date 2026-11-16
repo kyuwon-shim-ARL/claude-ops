@@ -13,6 +13,7 @@ import logging
 import threading
 import subprocess
 import hashlib
+import urllib.request
 from datetime import datetime, timezone
 from typing import Dict, Set, Tuple, Optional
 from ..config import ClaudeOpsConfig
@@ -25,6 +26,7 @@ from ..utils.overload_retry import OverloadRetryState, _FALLBACK_PROMPT  # 529 o
 from ..utils.state_persistence import PersistedSessionState  # T028: Restart state persistence
 from ..utils.progress_tracker import read_active_skill, parse_screen_progress, detect_stall as detect_progress_stall, SkillProgress
 from ..telegram.notifier import SmartNotifier
+from ..utils.dashboard_link import deeplink_line
 from .completion_event_system import (
     CompletionEventBus, CompletionEventType, CompletionEvent,
     CompletionTimeRecorder
@@ -55,6 +57,39 @@ def _is_screen_progress_current(
     if not file_progress or not screen_content.strip():
         return True
     return file_progress.skill in screen_content
+
+
+def is_pane_being_viewed(session_name: str) -> bool:
+    """Is a person looking at this session's agent right now?
+
+    True iff a tmux client is attached to the session, the agent's pane is the
+    active pane of the active window, and that client typed or scrolled within
+    CTB_VIEWED_ACTIVITY_S seconds (default 120). A completion announced to
+    someone watching it happen is noise; herdr suppresses these too.
+
+    Any doubt answers False -- a tmux error, an unparsable field, no client --
+    because wrongly staying silent loses a completion, while wrongly speaking
+    costs one redundant message.
+    """
+    try:
+        limit = float(os.environ.get("CTB_VIEWED_ACTIVITY_S", "120"))
+        # "=name" is an exact match; a bare name would also match a prefix.
+        clients = subprocess.run(
+            ["tmux", "list-clients", "-t", f"={session_name}", "-F", "#{client_activity}"],
+            capture_output=True, text=True, timeout=5)
+        if clients.returncode != 0:
+            return False
+        now = time.time()
+        if not any(now - float(line) <= limit
+                   for line in clients.stdout.split() if line.strip()):
+            return False
+        pane = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", f"={session_name}:",
+             "#{pane_active} #{window_active}"],
+            capture_output=True, text=True, timeout=5)
+        return pane.returncode == 0 and pane.stdout.split() == ["1", "1"]
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
 
 
 class MultiSessionMonitor:
@@ -157,6 +192,12 @@ class MultiSessionMonitor:
         import tempfile
         self.state_dir = os.path.join(tempfile.gettempdir(), "claude-ops-state")
         os.makedirs(self.state_dir, exist_ok=True)
+
+        # Codex sessions are polled from the dashboard's snapshot, not screen-scraped.
+        # session -> {"completed_at": last completion announced, "waiting": alerted this stretch}
+        self._codex_alerts: Dict[str, dict] = {}
+        self._codex_warned_at = 0.0
+        self._load_codex_alerts()
 
     def discover_sessions(self) -> Set[str]:
         """Discover all active Claude sessions.
@@ -528,6 +569,20 @@ class MultiSessionMonitor:
                 new_state=current_state.value,
                 metadata={'reason': notification_reason or 'state_transition'}
             ))
+
+        # Someone watching the pane saw it finish. Only completions are muted: a
+        # request for input must still ring, whoever is looking. The episode is
+        # closed exactly as if it had been announced, so the heuristics above do
+        # not re-fire it on the next poll.
+        if (should_notify and current_state != SessionState.WAITING_INPUT
+                and is_pane_being_viewed(session_name)):
+            logger.info(f"🔕 Skipped notification: {session_name} - {notification_reason} "
+                        f"(pane is being viewed)")
+            self.notification_sent[session_name] = True
+            self.last_notification_time[session_name] = current_time
+            self._work_seen[session_name] = False
+            self._pending_completion.pop(session_name, None)
+            return False, None
 
         if should_notify:
             self.notification_sent[session_name] = True
@@ -1893,6 +1948,104 @@ class MultiSessionMonitor:
                 self.shared_state.remove_session(session_name)
                 self.shared_state.flush()
     
+    # --- Codex -----------------------------------------------------------------
+    #
+    # get_all_claude_sessions only lists ^claude sessions, and the Claude screen
+    # analyzer must never run on a Codex pane, so Codex gets its own path: the
+    # dashboard already reads each Codex session's state (hooks, pane title,
+    # screen) and publishes it at /api/sessions. Polled from the existing
+    # discovery loop rather than a new thread: that loop already wakes every
+    # 5s, the fetch is a 2s-timeout loopback GET, and a thread would only add
+    # shared-state locking for no gain.
+
+    def _codex_alerts_path(self) -> str:
+        return os.path.join(self.state_dir, "codex-alerts.json")
+
+    def _load_codex_alerts(self) -> None:
+        """Restore what was already announced, so a restart does not repeat it."""
+        try:
+            with open(self._codex_alerts_path()) as f:
+                loaded = json.load(f)
+            self._codex_alerts = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            self._codex_alerts = {}
+
+    def _save_codex_alerts(self) -> None:
+        path = self._codex_alerts_path()
+        try:
+            with open(path + ".tmp", "w") as f:
+                json.dump(self._codex_alerts, f)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            logger.warning(f"Could not persist Codex alert state: {e}")
+
+    def _fetch_dashboard_sessions(self) -> list:
+        """The dashboard's session list. Raises on any failure; the caller rate-limits the log."""
+        base = os.environ.get("CTB_DASHBOARD_API", "http://127.0.0.1:8420").rstrip("/")
+        with urllib.request.urlopen(f"{base}/api/sessions", timeout=2) as resp:
+            return json.load(resp)["sessions"]
+
+    def _send_codex_message(self, name: str, headline: str, entry: dict) -> bool:
+        """One Telegram message. The "세션" line is what reply-based targeting parses."""
+        tail = " ".join((entry.get("recap") or entry.get("last_reply") or "").split())
+        # Backticks and brackets would break Markdown and could be mistaken for a session tag.
+        tail = tail.translate(str.maketrans("`[]", "'()"))[:200]
+        body = f"{headline}\n\n🎯 **세션**: `{name}`"
+        if tail:
+            body += f"\n● {tail}"
+        # Not send_notification_sync: it appends a footer naming config.session_name
+        # (a Claude session), which would mislabel this message.
+        return self.notifier._send_telegram_notification(body + deeplink_line(name))
+
+    def poll_codex_sessions(self) -> None:
+        """Announce Codex completions and approval requests found in the dashboard snapshot.
+
+        A completion counts only from a hook or a title-observed stretch
+        (completion_source): a screen-only one can fire mid-turn while the final
+        answer streams. Never raises -- it runs inside the discovery loop.
+        """
+        try:
+            sessions = self._fetch_dashboard_sessions()
+        except Exception as e:  # noqa: BLE001 -- dashboard down must not stop Claude monitoring
+            now = time.time()
+            if now - self._codex_warned_at > 300:
+                self._codex_warned_at = now
+                logger.warning(f"Dashboard unreachable, Codex alerts paused: {e}")
+            return
+        changed = False
+        try:
+            for entry in sessions:
+                if not isinstance(entry, dict) or entry.get("agent") != "codex":
+                    continue
+                name = entry.get("name")
+                if not isinstance(name, str):
+                    continue
+                rec = self._codex_alerts.setdefault(name, {})
+                waiting = entry.get("state") == "waiting"
+                if waiting and not rec.get("waiting"):
+                    if self._send_codex_message(name, f"🔔 *{name}* 승인/입력 대기 중 (Codex)", entry):
+                        rec["waiting"] = True
+                        changed = True
+                elif not waiting and rec.get("waiting"):
+                    rec["waiting"] = False
+                    changed = True
+                completed_at = entry.get("completed_at")
+                if (completed_at and completed_at != rec.get("completed_at")
+                        and entry.get("completion_source") in ("hook", "title")):
+                    if is_pane_being_viewed(name):
+                        logger.info(f"🔕 Skipped Codex completion for {name} (pane is being viewed)")
+                        sent = True
+                    else:
+                        sent = self._send_codex_message(
+                            name, f"✅ *{name}* 작업 완료 (Codex)", entry)
+                    if sent:
+                        rec["completed_at"] = completed_at
+                        changed = True
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Codex poll failed: {e}")
+        if changed:
+            self._save_codex_alerts()
+
     def start_session_thread(self, session_name: str) -> bool:
         """Start monitoring thread for a session (thread-safe)"""
         with self.thread_lock:
@@ -1985,6 +2138,8 @@ class MultiSessionMonitor:
                     message_queue.cleanup_old_messages()  # Clean old keyboard messages too
                     self.tracker.cleanup_old_sessions()  # Clean up old session wait times
                 
+                self.poll_codex_sessions()
+
                 # Discover current sessions
                 current_sessions = self.discover_sessions()
                 monitored_sessions = set(self.active_threads.keys())
