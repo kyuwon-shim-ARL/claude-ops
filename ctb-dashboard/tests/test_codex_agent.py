@@ -88,6 +88,10 @@ def test_probing_a_codex_pane_does_not_borrow_claude_context(monkeypatch):
     # Text typed (or pasted) into the box is not work in flight.
     ("multiline_in_box.txt", SessionState.IDLE),
     ("long_paste_in_box.txt", SessionState.IDLE),
+    # tui.status_line is user-configured and items drop when the pane is narrow:
+    # the footer here has no cwd ("Context 99% left · weekly 99% left · …").
+    ("idle_statusline_no_cwd.txt", SessionState.IDLE),
+    ("working_statusline_no_cwd.txt", SessionState.WORKING),
 ])
 def test_codex_state_from_a_real_screen(monkeypatch, name, expected):
     analyzer = SessionStateAnalyzer()
@@ -160,6 +164,41 @@ def test_the_codex_box_is_the_last_prompt_line_to_the_foot(monkeypatch):
     monkeypatch.setattr(si, "_capture", lambda name: fixture("multiline_in_box.txt"))
     box = si._box_text("codex_demo")
     assert "firstlineofalongnote" in box and "secondlineofthenote" in box
+
+
+def test_a_footer_without_a_cwd_is_still_the_footer():
+    """The footer is found by where it sits (a blank row under the box, then an
+    indented row), not by what it says: with a custom status line or a narrow
+    pane it shows no path, and for a moment it is only an Esc hint."""
+    from ctb_dashboard import codex_state as cs
+    for name in ("idle_statusline_no_cwd.txt", "working_statusline_no_cwd.txt"):
+        lines = fixture(name).rstrip().split("\n")
+        box = cs.input_index(lines)
+        foot = cs.footer_index(lines, box)
+        assert foot is not None and "Context" in lines[foot], name
+        assert cs._layout_is_live(lines, box), name
+    hint = "\u203a Ask Codex to do anything\n\n  esc again to edit previous message\n"
+    lines = hint.rstrip().split("\n")
+    assert cs.footer_index(lines, 0) == 2 and cs._layout_is_live(lines, 0)
+
+
+def test_a_dialogs_key_hint_is_not_a_footer(monkeypatch):
+    """An approval menu's first row starts with the box marker too; the row under
+    it is the dialog's key hint, and reading that as a footer would make the
+    menu text look like a draft."""
+    from ctb_dashboard import codex_state as cs
+    lines = fixture("approval_command.txt").rstrip().split("\n")
+    assert cs.footer_index(lines, cs.input_index(lines)) is None
+    monkeypatch.setattr(si, "_capture", lambda name: fixture("approval_command.txt"))
+    assert si._box_text("codex_demo") is None
+
+
+def test_a_dead_layout_with_a_shell_prompt_under_it_is_not_live():
+    from ctb_dashboard import codex_state as cs
+    dead = fixture("working_statusline_no_cwd.txt").rstrip() + "\n[user@host dir]$ \n"
+    lines = dead.rstrip().split("\n")
+    assert not cs._layout_is_live(lines, cs.input_index(lines))
+    assert cs.detect_codex_state(dead) == SessionState.IDLE
 
 
 def test_a_submitted_prompt_in_the_transcript_is_not_the_box(monkeypatch):

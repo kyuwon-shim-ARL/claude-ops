@@ -10,8 +10,9 @@ The live layout, top to bottom:
     • Queued follow-up inputs / ↳ ...       optional: queued messages
     › <draft or placeholder>                the input box, '›' on its first row
       <draft continuation rows>
-      <model> <effort> · <cwd>              footer, first row
-      <hints / warnings>                    footer, second row
+                                            a blank row
+      <status line items>  <warnings>       footer: tui.status_line, or a hint
+      <hints>                               footer, second row (0.167.0 only)
 
 * The header is NOT always "Working": Codex swaps it for the first bold
   heading of the reasoning summary ("Verifying the queens count"). What marks
@@ -68,8 +69,6 @@ _TURN_END_RE = re.compile(r"^\s*(?:Worked for\b|■ )")
 # line start so prose that merely mentions the keys does not qualify.
 _KEY_HINT_RE = re.compile(r"^\s*(?:press\s+)?enter\s+(?:to\s+)?\w+.*\besc\b", re.IGNORECASE)
 
-# Footer first row: "  GPT-6-Astra high · /path/to/cwd" (cwd may be elided with …).
-FOOTER_RE = re.compile(r"^\s{2}\S.*\s·\s[/~]\S*")
 
 
 def input_index(lines: list[str]) -> int | None:
@@ -81,11 +80,29 @@ def input_index(lines: list[str]) -> int | None:
 
 
 def footer_index(lines: list[str], start: int) -> int | None:
-    """Index of the footer's first row after the box starting at `start`."""
-    for i in range(start + 1, len(lines)):
-        if FOOTER_RE.match(lines[i]):
-            return i
-    return None
+    """Index of the footer's first row after the box starting at `start`.
+
+    Found by position, not wording: the footer is the last block of rows on the
+    screen, set off from the box by a blank row and indented two columns. What
+    it says is the user's `tui.status_line` with items dropped to fit the pane
+    ("Context 30% left · weekly 99% left · 652K used · GPT-6.1-Sol medium" --
+    no cwd), or for a moment only a hint ("esc again to edit previous
+    message"). Matching a path in it read every such live session as dead.
+    The last block rather than the first after the box, because a draft may
+    hold blank rows of its own. A dialog's key hint sits in the same place
+    under its menu and is not a footer.
+    """
+    end = len(lines)
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    foot = end - 1
+    while foot > start and lines[foot - 1].strip():
+        foot -= 1
+    if foot <= start + 1:           # no blank row between the box and the block
+        return None
+    if not lines[foot].startswith("  ") or _KEY_HINT_RE.match(lines[foot]):
+        return None
+    return foot
 
 
 def _layout_is_live(lines: list[str], box: int) -> bool:
