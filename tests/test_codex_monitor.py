@@ -1,5 +1,6 @@
 """The Telegram monitor's Codex poller: dashboard snapshot in, messages out."""
 
+import re
 import time
 from unittest.mock import MagicMock, patch
 
@@ -207,3 +208,55 @@ def test_the_bot_keeps_codex_names_in_the_old_formats_too(name):
 def test_the_bot_still_prefixes_bare_claude_names():
     bot = TelegramBridge.__new__(TelegramBridge)
     assert bot.extract_session_from_message("세션: `proj`") == "claude_proj"
+
+
+def _legacy_markdown_ok(text: str) -> bool:
+    """Would Telegram's legacy Markdown (parse_mode="Markdown") accept this?
+
+    The rules that bite: `*` and `_` open an entity that must close and cannot
+    nest inside another; a backtick span is literal; outside one, a backslash
+    escapes the next character. A URL is taken as a link, not parsed -- Claude
+    alerts carry `?session=claude_x` links and are accepted. Live 2026-11-17: `✅ *codex_alerttest* 작업 완료`
+    was rejected three times out of three (the `_` opens italics inside bold)
+    and went out as plain text with raw asterisks.
+    """
+    text = re.sub(r"https?://\S+", "URL", text)
+    open_ent = None
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if open_ent == "`":
+            if c == "`":
+                open_ent = None
+        elif c == "\\":
+            i += 1
+        elif c == "`":
+            if open_ent:
+                return False
+            open_ent = "`"
+        elif c in "*_":
+            if open_ent == c:
+                open_ent = None
+            elif open_ent:
+                return False
+            else:
+                open_ent = c
+        i += 1
+    return open_ent is None
+
+
+@pytest.mark.parametrize("name", ["codex_alerttest", "codex-a_b_c"])
+def test_codex_messages_are_valid_telegram_markdown(rig, name):
+    tail = "renamed snake_case to *bold* and 2*3 in a_b"
+    rig.snapshot = [_entry(name, state="waiting", recap=tail)]
+    rig.poll()
+    rig.snapshot = [_entry(name, completed_at=1.0, completion_source="hook", recap=tail)]
+    rig.poll()
+    assert len(rig.sent) == 2
+    for text in rig.sent:
+        assert _legacy_markdown_ok(text), text
+
+
+def test_the_markdown_checker_rejects_what_telegram_rejected():
+    assert not _legacy_markdown_ok("✅ *codex_alerttest* 작업 완료")
+    assert _legacy_markdown_ok("✅ `codex_alerttest` 작업 완료\n\n🎯 **세션**: `codex_alerttest`")

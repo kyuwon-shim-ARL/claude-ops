@@ -7,6 +7,7 @@ when any session completes work.
 
 import glob
 import os
+import re
 import json
 import time
 import logging
@@ -2010,6 +2011,9 @@ class MultiSessionMonitor:
         tail = " ".join((entry.get("recap") or entry.get("last_reply") or "").split())
         # Backticks and brackets would break Markdown and could be mistaken for a session tag.
         tail = tail.translate(str.maketrans("`[]", "'()"))[:200]
+        # Legacy Markdown: a stray `_` or `*` in the recap opens an entity that
+        # never closes and the whole message is rejected. Escape, don't strip.
+        tail = re.sub(r"([_*])", r"\\\1", tail)
         body = f"{headline}\n\n🎯 **세션**: `{name}`"
         if tail:
             body += f"\n● {tail}"
@@ -2047,7 +2051,7 @@ class MultiSessionMonitor:
                 rec = self._codex_alerts.setdefault(name, {})
                 waiting = entry.get("state") == "waiting"
                 if waiting and not rec.get("waiting"):
-                    if self._send_codex_message(name, f"🔔 *{name}* 승인/입력 대기 중 (Codex)", entry):
+                    if self._send_codex_message(name, f"🔔 `{name}` 승인/입력 대기 중 (Codex)", entry):
                         rec["waiting"] = True
                         changed = True
                 elif not waiting and rec.get("waiting"):
@@ -2061,7 +2065,7 @@ class MultiSessionMonitor:
                         sent = True
                     else:
                         sent = self._send_codex_message(
-                            name, f"✅ *{name}* 작업 완료 (Codex)", entry)
+                            name, f"✅ `{name}` 작업 완료 (Codex)", entry)
                     if sent:
                         rec["completed_at"] = completed_at
                         changed = True
