@@ -29,6 +29,10 @@ from .dangerous_commands import (
 
 logger = logging.getLogger(__name__)
 
+# Codex sessions are named codex_*/codex-* (dashboard agent_of); without this a
+# reply to one would be re-targeted at a nonexistent claude_codex_*.
+_CODEX_NAME_RE = re.compile(r'codex[_-]')
+
 def _tmux(*args: str) -> int:
     """Run tmux with an argument list. -> its exit status, 0 on success.
 
@@ -180,7 +184,7 @@ class TelegramBridge:
             match = re.search(pattern, message_text)
             if match:
                 session_name = match.group(1)
-                if session_name.startswith('claude_'):
+                if session_name.startswith('claude_') or _CODEX_NAME_RE.match(session_name):
                     return session_name
                 elif not session_name.startswith('claude'):
                     return f'claude_{session_name}'
@@ -201,15 +205,19 @@ class TelegramBridge:
             r'/sessions\s+(claude_[a-zA-Z0-9_-]+)', # /sessions command format
             r'\[(claude_[a-zA-Z0-9_-]+)\]',        # Bracketed session: [claude_xxx]
             r'\*\*Claude 화면 로그\*\* \[([^\]]+)\]',  # From new log format
+            # Telegram returns a reply's text with the Markdown stripped, so a Codex
+            # message reads "🎯 세션: codex_x" with no backticks to anchor on.
+            r'세션: (codex[_-][\w.:-]+)',
             r'(claude_[a-zA-Z0-9_-]+)',            # Any claude_xxx pattern (includes underscores)
+            r'\b(codex[_-][\w.:-]*\w)',                # Any codex_xxx / codex-xxx name
         ]
         
         for pattern in patterns:
             match = re.search(pattern, normalized_text)
             if match:
                 session_name = match.group(1)
-                # If it already starts with 'claude_', return as-is
-                if session_name.startswith('claude_'):
+                # If it already starts with 'claude_' (or is a codex session), return as-is
+                if session_name.startswith('claude_') or _CODEX_NAME_RE.match(session_name):
                     return session_name
                 # Otherwise, add 'claude_' prefix
                 elif not session_name.startswith('claude'):

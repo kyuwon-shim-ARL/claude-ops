@@ -32,8 +32,9 @@ The live layout, top to bottom:
 Known gap: while the final answer is streaming Codex draws no status line, so
 that stretch reads IDLE. The caller's WORKING hold covers short streams only.
 Hook events (codex_hook.py) fill that gap: combine() lets them decide, but only
-while the screen reads IDLE, and completion pushes are sent for Codex sessions
-only when the state came from a hook.
+while the screen reads IDLE, and the terminal title (title_state) is a second
+witness. Completion pushes are sent for Codex sessions only when the completion
+came from a hook or ended a title-observed WORKING stretch.
 """
 
 import json
@@ -145,6 +146,35 @@ def detect_codex_state(screen: str) -> SessionState:
         if seen >= _ABOVE_BOX:
             break
     return SessionState.IDLE
+
+
+# --- terminal title ------------------------------------------------------------
+
+# Codex sets the terminal title through OSC and tmux keeps it as #{pane_title}.
+# Measured on codex-cli 0.167.2 (2026-11-16): while a turn runs it is
+# "<braille spinner> <text> | <project>", continuous for a whole 77s turn, and a
+# plain title again within 0.5s of "Worked for". That covers the stretch where
+# the screen has no status line (the streaming final answer). The spinner must
+# stand alone between spaces/ends, as in herdr's Codex manifest, so braille
+# inside a word does not count. Before Codex sets a title the pane title is the
+# hostname, so a title with no spinner says "not working" and nothing more.
+_SPINNER_RE = re.compile(r"(?:^| )[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$)")
+
+
+def title_state(title: str) -> SessionState | None:
+    """WORKING for a spinner title, WAITING_INPUT for "Action Required", else None.
+
+    None is "no opinion": the caller keeps the screen and hook reading. The
+    title can only promote, and is only worth asking for while a Codex process
+    is in the pane -- a Codex killed mid-turn leaves its last title behind.
+    """
+    title = title or ""
+    # Blocked outranks working: a spinner can still be drawn beside the notice.
+    if "Action Required" in title:
+        return SessionState.WAITING_INPUT
+    if _SPINNER_RE.search(title):
+        return SessionState.WORKING
+    return None
 
 
 # --- hook events ---------------------------------------------------------------
