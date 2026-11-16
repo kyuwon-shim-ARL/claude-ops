@@ -78,6 +78,7 @@ def test_a_dead_codex_pane_at_a_shell_is_idle_in_the_probe(monkeypatch):
     assert _srv._probe_session("codex_gone")[1] == "idle"
     # ... and a pane that still runs codex under a shell keeps its state.
     monkeypatch.setattr(_srv, "pane_has_codex", lambda n: True)
+    monkeypatch.setattr(_srv, "_pane_title", lambda n: "")      # no opinion
     assert _srv._probe_session("codex_live")[1] == "working"
 
 

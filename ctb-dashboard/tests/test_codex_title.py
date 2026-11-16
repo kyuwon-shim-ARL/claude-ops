@@ -1,0 +1,164 @@
+"""Codex's terminal title as a state signal: unit rules, probe, completion push."""
+
+import time
+from pathlib import Path
+
+import pytest
+
+import ctb_dashboard.server as _srv
+from ctb_dashboard.codex_state import title_state
+from ctb_dashboard.state_detector import SessionState, SessionStateAnalyzer
+
+SCREENS = Path(__file__).parent / "fixtures" / "codex"
+
+
+# --- title_state ---------------------------------------------------------------
+
+@pytest.mark.parametrize("title", [
+    "⠸ 핸드오프 열린 전선을… | abx-summary",
+    "⠋ Working | proj",
+    "⠏ | proj",
+    "⠙",
+])
+def test_a_spinner_title_is_working(title):
+    assert title_state(title) == SessionState.WORKING
+
+
+def test_action_required_is_waiting_input():
+    assert title_state("Action Required | abx-summary") == SessionState.WAITING_INPUT
+    assert title_state("⠼ Action Required | abx-summary") == SessionState.WAITING_INPUT
+
+
+@pytest.mark.parametrize("title", [
+    "",
+    "gpu-node-03",                       # hostname, before Codex sets a title
+    "핸드오프 열린 전선을… | abx-summary",   # plain title once the turn is over
+    "ab⠸cd | proj",                      # braille inside a word
+    "⠸text | proj",                      # braille glued to the text
+    "⣿ done | proj",                     # braille outside the spinner set
+])
+def test_other_titles_have_no_opinion(title):
+    assert title_state(title) is None
+
+
+# --- _probe_session ------------------------------------------------------------
+
+@pytest.fixture
+def probe(monkeypatch):
+    """Probe codex_t with a given screen and pane title."""
+    for d in (_srv._working_hold, _srv._completion_times, _srv._working_since,
+              _srv._screen_idle_since):
+        d.clear()
+    _srv._title_working.clear()
+    _srv._completion_sources.clear()
+    monkeypatch.setattr(_srv, "get_session_path", lambda n: "/tmp/x")
+    monkeypatch.setattr(_srv, "_codex_hook_state", lambda name: None)
+    state = {"codex": True}
+    monkeypatch.setattr(_srv, "pane_has_codex", lambda n: state["codex"])
+
+    def run(screen, title, codex=True):
+        state["codex"] = codex
+        analyzer = SessionStateAnalyzer()
+        monkeypatch.setattr(analyzer, "get_screen_content",
+                            lambda *a, **k: (SCREENS / screen).read_text())
+        monkeypatch.setattr(_srv, "_state_analyzer", analyzer)
+        monkeypatch.setattr(_srv, "_pane_title", lambda n: title)
+        return _srv._probe_session("codex_t")
+
+    yield run
+    for d in (_srv._working_hold, _srv._completion_times, _srv._working_since,
+              _srv._screen_idle_since):
+        d.clear()
+    _srv._title_working.clear()
+    _srv._completion_sources.clear()
+
+
+def test_spinner_title_beats_an_idle_screen(probe):
+    entry = probe("idle_after_turn.txt", "⠸ text | proj")
+    assert (entry[1], entry[11]) == ("working", "title")
+    assert entry[7] is not None                         # working_since
+
+
+def test_spinner_title_without_a_codex_process_is_ignored(probe):
+    entry = probe("idle_after_turn.txt", "⠸ text | proj", codex=False)
+    assert (entry[1], entry[11]) == ("idle", "screen")
+
+
+def test_a_plain_title_changes_nothing(probe):
+    entry = probe("working_1.txt", "gpu-node-03")
+    assert (entry[1], entry[11]) == ("working", "screen")
+
+
+def test_action_required_title_is_waiting(probe):
+    entry = probe("idle_after_turn.txt", "Action Required | proj")
+    assert (entry[1], entry[11]) == ("waiting", "title")
+
+
+def test_a_screen_dialog_wins_over_the_title(probe):
+    entry = probe("approval_command.txt", "⠸ text | proj")
+    assert (entry[1], entry[11]) == ("waiting", "screen")
+
+
+def test_title_working_then_plain_title_is_a_title_completion(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    probe("idle_after_turn.txt", "text | proj")
+    assert "codex_t" in _srv._completion_times
+    assert _srv._completion_sources["codex_t"] == "title"
+
+
+def test_screen_only_completion_is_a_screen_completion(probe):
+    probe("working_1.txt", "gpu-node-03")
+    probe("idle_after_turn.txt", "gpu-node-03")
+    assert _srv._completion_sources["codex_t"] == "screen"
+
+
+def test_the_title_flag_does_not_leak_into_the_next_turn(probe):
+    probe("idle_after_turn.txt", "⠸ text | proj")
+    probe("idle_after_turn.txt", "text | proj")
+    _srv._working_hold.clear()
+    _srv._completion_times.clear()
+    _srv._completion_sources.clear()
+    probe("working_1.txt", "gpu-node-03")
+    probe("idle_after_turn.txt", "gpu-node-03")
+    assert _srv._completion_sources["codex_t"] == "screen"
+
+
+# --- the push gate -------------------------------------------------------------
+
+def _pushed(monkeypatch, entry):
+    sent = []
+    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {entry["name"]})
+    monkeypatch.setattr(_srv, "_save_pushed_completions", lambda: None)
+    monkeypatch.setattr(_srv.push, "notify",
+                        lambda name, body, title=None: sent.append(name) or 1)
+    _srv._pushed_completions.clear()
+    _srv._push_completions([entry])
+    _srv._pushed_completions.clear()
+    return sent
+
+
+@pytest.mark.parametrize("source,pushed", [
+    ("hook", True), ("title", True), ("screen", False), (None, False)])
+def test_codex_push_follows_completion_source(monkeypatch, source, pushed):
+    entry = {"name": "codex_t", "completed_at": time.time(), "agent": "codex",
+             "state_source": "screen", "completion_source": source}
+    assert bool(_pushed(monkeypatch, entry)) is pushed
+
+
+def test_poll_entries_expose_completion_source(monkeypatch):
+    monkeypatch.setattr(_srv, "get_all_claude_sessions", lambda: ["codex_b"])
+    monkeypatch.setattr(_srv, "get_sessions_activity", lambda: {})
+    monkeypatch.setattr(_srv, "load_context_by_tmux_session", lambda: {})
+    monkeypatch.setattr(_srv, "shell_sessions", lambda *a, **k: set())
+    monkeypatch.setattr(_srv, "get_session_path", lambda name: f"/tmp/{name}")
+    monkeypatch.setattr(_srv, "_push_completions", lambda s: None)
+    monkeypatch.setattr(_srv, "_probe_session",
+                        lambda n: (n, "idle", "/tmp/x", None, None, "", None, None, None, "", "", "title"))
+    _srv._completion_times["codex_b"] = time.time()
+    _srv._completion_sources["codex_b"] = "title"
+    try:
+        entry = _srv._poll_sessions()["sessions"][0]
+    finally:
+        _srv._completion_times.pop("codex_b", None)
+        _srv._completion_sources.pop("codex_b", None)
+    assert entry["completion_source"] == "title"
