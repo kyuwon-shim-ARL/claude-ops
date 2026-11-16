@@ -146,7 +146,7 @@ def test_the_bot_parses_the_codex_session_back_out(rig, monkeypatch):
     text = rig.sent[0].replace("`", "").replace("*", "")
     bot = TelegramBridge.__new__(TelegramBridge)
     assert bot.extract_session_from_message(text) == "codex_my-proj"
-    assert "http://dash:8420/?session=codex_my-proj" in text
+    assert "http://dash:8420/?session=codex%5Fmy-proj" in text
 
 
 @pytest.mark.parametrize("name", ["codex_a", "codex-b", "codex_x.y"])
@@ -215,12 +215,12 @@ def _legacy_markdown_ok(text: str) -> bool:
 
     The rules that bite: `*` and `_` open an entity that must close and cannot
     nest inside another; a backtick span is literal; outside one, a backslash
-    escapes the next character. A URL is taken as a link, not parsed -- Claude
-    alerts carry `?session=claude_x` links and are accepted. Live 2026-11-17: `✅ *codex_alerttest* 작업 완료`
+    escapes the next character. A URL is parsed like any other text: live
+    2026-11-17 a lone `_` in `?session=codex_alerttest` got the message
+    rejected even with the name itself in a code span. Live 2026-11-17: `✅ *codex_alerttest* 작업 완료`
     was rejected three times out of three (the `_` opens italics inside bold)
     and went out as plain text with raw asterisks.
     """
-    text = re.sub(r"https?://\S+", "URL", text)
     open_ent = None
     i = 0
     while i < len(text):
@@ -246,7 +246,8 @@ def _legacy_markdown_ok(text: str) -> bool:
 
 
 @pytest.mark.parametrize("name", ["codex_alerttest", "codex-a_b_c"])
-def test_codex_messages_are_valid_telegram_markdown(rig, name):
+def test_codex_messages_are_valid_telegram_markdown(rig, name, monkeypatch):
+    monkeypatch.setenv("CTB_DASHBOARD_URL", "https://dash.example:8421")
     tail = "renamed snake_case to *bold* and 2*3 in a_b"
     rig.snapshot = [_entry(name, state="waiting", recap=tail)]
     rig.poll()
@@ -260,3 +261,12 @@ def test_codex_messages_are_valid_telegram_markdown(rig, name):
 def test_the_markdown_checker_rejects_what_telegram_rejected():
     assert not _legacy_markdown_ok("✅ *codex_alerttest* 작업 완료")
     assert _legacy_markdown_ok("✅ `codex_alerttest` 작업 완료\n\n🎯 **세션**: `codex_alerttest`")
+
+
+def test_the_codex_deeplink_still_names_the_session(rig, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+    monkeypatch.setenv("CTB_DASHBOARD_URL", "https://dash.example:8421")
+    rig.snapshot = [_entry("codex_a_b", state="waiting")]
+    rig.poll()
+    url = re.search(r"https?://\S+", rig.sent[0]).group(0)
+    assert parse_qs(urlparse(url).query)["session"] == ["codex_a_b"]
