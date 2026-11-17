@@ -129,8 +129,28 @@ def test_a_new_turn_inside_the_grace_cancels_the_alert(rig):
     assert rig.decide() is False
 
 
-def test_stop_hook_active_does_not_alert(rig):
-    rig.stopped(ago=100, stop_hook_active=True)
+def test_a_stop_hook_continuation_only_lets_the_later_stop_alert(rig):
+    # A Stop hook blocked the first Stop; the continuation ended in a second
+    # Stop inside the grace. The first never alerts; the second does, once.
+    now = time.time()
+    first = rig.write(last_stop_t=now - 30, last_start_t=now - 300, stop_hook_active=True)
+    assert rig.decide() is False
+    second = rig.write(last_stop_t=now - 10, last_start_t=now - 300, stop_hook_active=True)
+    assert rig.decide() is False                          # still inside its grace
+    second = rig.write(last_stop_t=now - 50, last_start_t=now - 300, stop_hook_active=True)
+    assert rig.decide() is True
+    assert rig.m._claude_hook_alerts["claude_x"]["stop_t"] == second["last_stop_t"]
+    assert first["last_stop_t"] != second["last_stop_t"]
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide() is False
+
+
+def test_a_final_stop_after_a_continuation_alerts_once(rig):
+    # OMC persistent mode / ralph: the run's real last Stop carries
+    # stop_hook_active=true. Empty task lists and a quiet grace make it a completion.
+    rig.stopped(ago=60, stop_hook_active=True)
+    assert rig.decide() is True
+    rig.m.last_notification_time["claude_x"] = 0
     assert rig.decide() is False
 
 

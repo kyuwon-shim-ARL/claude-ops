@@ -6,11 +6,13 @@ idle for a moment, and a turn that ended with background tasks still running
 is woken up again by their <task-notification>. The Stop hook knows: it fires
 once per finished turn and says whether background tasks or crons are left.
 
-A completion is a Stop that is not a Stop-hook continuation and left nothing
-pending (both lists present and empty), followed by GRACE seconds with no new
-turn. A Stop with work pending is a pause; if the pause outlasts CAP seconds
-with no new turn, it is announced once anyway, so a long-lived background job
-cannot swallow the alert forever. A Stop whose lists are absent (Claude could
+A completion is a Stop that left nothing pending (both lists present and
+empty), followed by GRACE seconds with no newer Stop or prompt. A Stop that a
+Stop hook blocks is followed by another Stop, so it never sees a quiet grace;
+stop_hook_active is recorded for diagnostics only. A Stop with work pending
+is a pause; if the pause outlasts CAP seconds with no new turn, it is
+announced once anyway, so a long-lived background job cannot swallow the
+alert forever. A Stop whose lists are absent (Claude could
 not reach its task registry) decides nothing: the caller uses the screen.
 """
 
@@ -40,7 +42,7 @@ class HookRecord:
     t: float
     last_start_t: Optional[float]
     last_stop_t: Optional[float]
-    stop_hook_active: bool
+    stop_hook_active: bool           # diagnostics only; not part of the decision
     bg_present: bool
     bg_count: Optional[int]
     bg: tuple                        # ((type, description), ...)
@@ -134,7 +136,12 @@ def decide(rec: HookRecord, now: float, handled: dict):
     `handled` holds the keys already announced: {"stop_t": ..., "cap_t": ...}.
     The caller has made sure the screen does not read WORKING.
     """
-    if not rec.stopped or rec.stop_unknown or rec.stop_hook_active:
+    # stop_hook_active is not consulted: it only says an earlier Stop was
+    # blocked and continued. A blocked Stop does not end the turn -- the
+    # continuation ends in a later Stop -- so the grace already tells
+    # "continued" from "done", and the last real Stop of a persistent-mode
+    # (ralph) run carries the flag set.
+    if not rec.stopped or rec.stop_unknown:
         return None
     if not rec.pending:
         if now - rec.last_stop_t < grace_s() or handled.get("stop_t") == rec.last_stop_t:
