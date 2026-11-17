@@ -574,6 +574,12 @@ def _probe_session(name: str) -> tuple:
                     _title_working.pop(name, None)
             elif name in _title_seen:
                 _title_seen.pop(name, None)
+            if promoted == SessionState.WAITING_INPUT and raw_state == SessionState.WORKING:
+                # A live status line beats "Action Required": Codex sets it for a
+                # subagent's queued question while the main turn keeps running
+                # (live 2026-11-17 codex_proposal read "waiting" mid-turn). Once
+                # the turn ends the screen is idle and the title still promotes.
+                promoted = None
         if promoted is None:
             _title_since.pop(name, None)
         else:

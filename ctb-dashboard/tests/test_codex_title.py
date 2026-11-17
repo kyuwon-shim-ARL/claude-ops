@@ -102,6 +102,15 @@ def test_action_required_title_is_waiting(probe):
     assert (entry[1], entry[11]) == ("waiting", "title")
 
 
+def test_a_working_screen_wins_over_action_required(probe):
+    # Live 2026-11-17 codex_proposal: "• Working (3m 29s • esc to interrupt)" on
+    # screen while a subagent's question sat queued ("? 1 question · shift+← to
+    # answer") and the title read "[ ! ] Action Required". The main turn was
+    # running; the card said waiting. The question waits for the turn to end.
+    entry = probe("working_1.txt", "[ ! ] Action Required | proj")
+    assert (entry[1], entry[11]) == ("working", "screen")
+
+
 def test_a_screen_dialog_wins_over_the_title(probe):
     entry = probe("approval_command.txt", "⠸ text | proj")
     assert (entry[1], entry[11]) == ("waiting", "screen")
