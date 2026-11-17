@@ -5,6 +5,7 @@ Advanced Telegram notification system with context awareness and duplicate detec
 """
 
 import os
+import re
 import asyncio
 import logging
 import subprocess
@@ -25,6 +26,15 @@ except ImportError:
     from ..utils.wait_time_tracker import wait_tracker
 
 logger = logging.getLogger(__name__)
+
+
+def _md_text(text: str) -> str:
+    """Make free text safe inside a legacy-Markdown message.
+
+    A stray `_`, `*`, backtick or `[` opens an entity that never closes and
+    Telegram rejects the whole message. Escape, don't strip.
+    """
+    return re.sub(r"([_*`\[])", r"\\\1", text)
 
 
 class SmartNotifier:
@@ -355,7 +365,7 @@ class SmartNotifier:
 ⏰ **대기 시작**: {self._get_current_time()}
 
 **현재 상태:**
-{context_text}
+{_md_text(context_text)}
 
 💡 **답장하려면** 이 메시지에 Reply로 응답하세요!"""
         
@@ -383,8 +393,12 @@ class SmartNotifier:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.send_notification_sync, message, force)
     
-    def send_work_completion_notification(self) -> bool:
-        """Send work completion notification with enhanced context and session info"""
+    def send_work_completion_notification(self, note: str = "") -> bool:
+        """Send work completion notification with enhanced context and session info
+
+        note: an extra line under the header (e.g. background tasks still
+        running); the caller makes it legacy-Markdown safe.
+        """
         # NOTE: State check removed - multi_monitor already verified completion
         # Rechecking here can cause false negatives due to timing/session switching
 
@@ -427,18 +441,20 @@ class SmartNotifier:
             wait_time_str = "알 수 없음"
             accuracy_indicator = ""
 
+        note_line = f"\n{note}" if note else ""
+
         if context:
             # Enhanced message with session information and prompt recall
             # Make session clickable: /sessions project_name
             # Wrap context in code block to prevent Markdown parsing errors
-            message = f"""✅ **작업 완료** [`{session_name}`]
+            message = f"""✅ **작업 완료** [`{session_name}`]{note_line}
 
-{prompt_context}📁 **프로젝트**: `/sessions {session_name}`
+{_md_text(prompt_context)}📁 **프로젝트**: `/sessions {session_name}`
 ⏰ **완료 시간**: {self._get_current_time()}
 ⏱️ **대기 시간**: {wait_time_str}{accuracy_indicator}
 
 ```
-{context}
+{context.replace("`", "'")}
 ```
 
 💡 **세션 전환**: `/sessions {session_name}` 또는 이 메시지에 Reply{deeplink_line(session_name)}"""
@@ -454,7 +470,7 @@ class SmartNotifier:
             return self._send_telegram_notification(message)
         else:
             # Simple fallback message with better formatting
-            message = f"""✅ **작업 완료** [`{session_name}`]
+            message = f"""✅ **작업 완료** [`{session_name}`]{note_line}
 
 📁 **프로젝트**: `/sessions {session_name}`
 ⏰ **완료 시간**: {self._get_current_time()}
@@ -589,7 +605,7 @@ Claude가 작업을 완료했습니다.
     
     def send_error_notification(self, error_message: str) -> bool:
         """Send error notification"""
-        return self.send_notification_sync(f"❌ **오류 발생**\n\n{error_message}", force=True)
+        return self.send_notification_sync(f"❌ **오류 발생**\n\n{_md_text(error_message)}", force=True)
     
     def send_manual_notification(self, title: str, content: str, urgency: str = "normal") -> bool:
         """

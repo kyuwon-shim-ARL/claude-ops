@@ -37,7 +37,10 @@ def build_session_deeplink(session_name: str) -> str | None:
         return None
     if not session_name or not _SESSION_NAME_RE.match(session_name):
         return None
-    return f"{base}/?session={quote(session_name, safe='')}"
+    # Telegram's legacy Markdown parses `_` even inside a URL (a lone one gets the
+    # message rejected, a pair italicises and breaks the link). %5F is the same
+    # character to the dashboard's URLSearchParams.
+    return f"{base}/?session={quote(session_name, safe='').replace('_', '%5F')}"
 
 
 def deeplink_line(session_name: str) -> str:
