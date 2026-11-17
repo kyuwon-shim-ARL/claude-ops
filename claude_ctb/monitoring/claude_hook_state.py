@@ -33,9 +33,13 @@ HOOK_DIR_DEFAULT = "~/.claude-ops/claude-hook-state"
 
 
 # The screen reading WORKING this long after a Stop means work went on after it.
-# Not zero: the last WORKING poll before the Stop can land just after it,
-# since the hook writes asynchronously.
-SUPERSEDE_SLACK_S = 3.0
+# Not small: the monitor's screen reading lags the real end of a turn. Live
+# 2026-11-17 (claude_e2e28) it read WORKING 11 s after the Stop was written --
+# polling interval plus the analyzer's own hold -- and a 3 s slack threw that
+# real completion away. A blocked Stop's continuation that outlives the grace
+# still reads WORKING well past this.
+def supersede_slack_s() -> float:
+    return float(os.environ.get("CTB_CLAUDE_SUPERSEDE_SLACK_S", "30"))
 
 _CLAUDE_COMM = ("claude", "claude.exe")
 _VERSION_COMM = re.compile(r"^\d+\.\d+\.\d+$")   # Claude Code sets its title to its version
@@ -193,7 +197,7 @@ def decide(rec: HookRecord, now: float, handled: dict,
     # (ralph) run carries the flag set.
     if not rec.stopped or rec.stop_unknown:
         return None
-    if working_seen_at is not None and working_seen_at > rec.last_stop_t + SUPERSEDE_SLACK_S:
+    if working_seen_at is not None and working_seen_at > rec.last_stop_t + supersede_slack_s():
         return None     # work went on after this Stop: a blocked Stop's continuation
     if not rec.pending:
         if now - rec.last_stop_t < grace_s() or handled.get("stop_t") == rec.last_stop_t:

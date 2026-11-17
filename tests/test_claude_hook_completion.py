@@ -400,6 +400,22 @@ def test_working_right_at_the_stop_does_not_supersede_it(rig):
     assert rig.decide() is True
 
 
+def test_a_screen_lagging_behind_the_stop_does_not_supersede_it(rig):
+    # Live 2026-11-17 (claude_e2e28): the Stop was written at 14:30:43.7 but the
+    # monitor's screen reading stayed WORKING until 14:30:54 -- 11 s of lag from
+    # polling and the analyzer's own hold. A 3 s slack threw the completion away.
+    rig.stopped(ago=60)
+    rig.m._claude_working_seen_at["claude_x"] = time.time() - 60 + 11
+    assert rig.decide() is True
+
+
+def test_work_well_after_the_stop_still_supersedes_it(rig):
+    # A blocked Stop's continuation keeps the screen WORKING long past the Stop.
+    rig.stopped(ago=60)
+    rig.m._claude_working_seen_at["claude_x"] = time.time() - 60 + 40
+    assert rig.decide() is False
+
+
 def test_the_hook_path_needs_the_screen_to_stay_non_working_a_moment(rig):
     rig.stopped(ago=60)
     rig.decide(screen=S.WORKING)            # an old reading; clears the settle window
