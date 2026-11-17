@@ -28,6 +28,7 @@ from ..utils.state_persistence import PersistedSessionState  # T028: Restart sta
 from ..utils.progress_tracker import read_active_skill, parse_screen_progress, detect_stall as detect_progress_stall, SkillProgress
 from ..telegram.notifier import SmartNotifier
 from ..utils.dashboard_link import deeplink_line
+from . import claude_hook_state
 from .completion_event_system import (
     CompletionEventBus, CompletionEventType, CompletionEvent,
     CompletionTimeRecorder
@@ -218,6 +219,13 @@ class MultiSessionMonitor:
         self._codex_alerts: Dict[str, dict] = {}
         self._codex_warned_at = 0.0
         self._load_codex_alerts()
+
+        # Claude completions decided by the Stop hook (#28).
+        # session -> {"stop_t": last Stop announced, "cap_t": last pause announced}
+        self._claude_hook_alerts: Dict[str, dict] = {}
+        self._claude_hook_note: Dict[str, str] = {}   # session -> extra line for the next alert
+        self._claude_hook_lock = threading.Lock()
+        self._load_claude_hook_alerts()
 
     def discover_sessions(self) -> Set[str]:
         """Discover all active Claude sessions.
@@ -441,6 +449,21 @@ class MultiSessionMonitor:
                 self.notification_sent[session_name] = False
                 logger.debug(f"Re-armed notification for {session_name} after context-limit cooldown expired")
 
+        # A Claude whose Stop hook is installed: completions come from the hook,
+        # not the screen (#28). A request for input (the transition into
+        # WAITING_INPUT) and CONTEXT_LIMIT stay with the screen logic below.
+        hook = self._current_claude_hook(session_name, current_time)
+        hook_mode = hook is not None and not hook.stop_unknown
+        waiting_transition = (current_state == SessionState.WAITING_INPUT
+                              and previous_state not in (SessionState.WAITING_INPUT,
+                                                         SessionState.UNKNOWN))
+        if hook_mode and not waiting_transition and current_state != SessionState.CONTEXT_LIMIT:
+            due = claude_hook_state.decide(
+                hook, current_time, self._claude_hook_alerts.get(session_name, {}))
+            if due:
+                return self._hook_completion(session_name, due, previous_state,
+                                             current_state, current_time)
+
         # Is this call itself a completion transition? If the cooldown guard below
         # returns early, this must still be recorded in _pending_completion —
         # otherwise a completion that lands inside the cooldown window is lost
@@ -590,6 +613,14 @@ class MultiSessionMonitor:
                 metadata={'reason': notification_reason or 'state_transition'}
             ))
 
+        # With the hook in charge, a completion read off the screen is only a
+        # candidate: kept as a hold, released by branch 3 if this turn's Stop
+        # turns out not to know its background tasks (screen fallback).
+        if (should_notify and hook_mode
+                and current_state not in (SessionState.WAITING_INPUT, SessionState.ERROR)):
+            self._pending_completion[session_name] = current_time
+            return False, None
+
         # Someone watching the pane saw it finish. Only completions are muted: a
         # request for input must still ring, whoever is looking. Only the
         # completion episode is closed, so the heuristics above do not re-fire it
@@ -610,6 +641,9 @@ class MultiSessionMonitor:
             self.last_notification_time[session_name] = current_time
             # This work episode has been reported; later heuristics need fresh evidence.
             self._work_seen[session_name] = False
+            # A finished turn the screen reads as a question: that alert covers the Stop.
+            if hook_mode and hook.stopped:
+                self._mark_claude_hook(session_name, "stop_t", hook.last_stop_t)
             logger.info(f"📢 Notification: {session_name} - {notification_reason}")
             
             # Log notification event
@@ -621,6 +655,98 @@ class MultiSessionMonitor:
         
         return False, None
     
+    # --- Claude Stop hook (#28) ---------------------------------------------------
+
+    def _claude_hook_alerts_path(self) -> str:
+        return os.path.join(self.state_dir, "claude-hook-alerts.json")
+
+    def _load_claude_hook_alerts(self) -> None:
+        """Restore which Stops were already announced, so a restart does not repeat them."""
+        try:
+            with open(self._claude_hook_alerts_path()) as f:
+                loaded = json.load(f)
+            self._claude_hook_alerts = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            self._claude_hook_alerts = {}
+
+    def _mark_claude_hook(self, session_name: str, key: str, value: float) -> None:
+        """Record an announced (or deliberately skipped) Stop/pause and persist it."""
+        with self._claude_hook_lock:
+            entry = dict(self._claude_hook_alerts.get(session_name) or {})
+            entry[key] = value
+            self._claude_hook_alerts[session_name] = entry
+            path = self._claude_hook_alerts_path()
+            try:
+                with open(path + ".tmp", "w") as f:
+                    json.dump(self._claude_hook_alerts, f)
+                os.replace(path + ".tmp", path)
+            except OSError as e:
+                logger.warning(f"Could not persist Claude hook alert state: {e}")
+
+    def _claude_panes(self, session_name: str) -> list:
+        """[(pane_id, pane_pid), ...] for the session's panes; [] on any tmux error."""
+        try:
+            result = subprocess.run(
+                ["tmux", "list-panes", "-s", "-t", f"={session_name}", "-F",
+                 "#{pane_id}\t#{pane_pid}"],
+                capture_output=True, text=True, timeout=5)
+            if result.returncode != 0:
+                return []
+            return [(pane_id, int(pid)) for pane_id, pid in
+                    (line.split("\t") for line in result.stdout.splitlines() if line)]
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return []
+
+    # A session first seen with a Stop older than this is not announced: that
+    # turn ended long before this monitor (or its state file) existed.
+    _CLAUDE_HOOK_UNSEEN_MAX_AGE_S = 600
+
+    def _current_claude_hook(self, session_name: str, now: float):
+        """The hook record of the Claude running in this session now, or None."""
+        try:
+            rec = claude_hook_state.find_current(self._claude_panes(session_name))
+        except Exception as e:  # noqa: BLE001 -- the screen logic still works without it
+            logger.debug(f"Claude hook state unreadable for {session_name}: {e}")
+            return None
+        if (rec is not None and rec.stopped and session_name not in self._claude_hook_alerts
+                and now - rec.last_stop_t > self._CLAUDE_HOOK_UNSEEN_MAX_AGE_S):
+            self._mark_claude_hook(session_name, "stop_t", rec.last_stop_t)
+            self._mark_claude_hook(session_name, "cap_t", rec.pending_since_t or rec.last_stop_t)
+        return rec
+
+    def _hook_completion(self, session_name: str, due: tuple, previous_state: SessionState,
+                         current_state: SessionState, current_time: float):
+        """Announce a completion the hook decided. Same cooldown and viewed-pane
+        rules as the screen path, but no screen-stability wait (a pane with a live
+        timer never settles) and no notification_sent gate (dedupe is per Stop)."""
+        kind, key, note = due
+        if current_time - self.last_notification_time.get(session_name, 0) < self.config.notification_cooldown:
+            logger.debug(f"Notification cooldown active for {session_name} (hook {kind} deferred)")
+            return False, None
+        if previous_state == SessionState.WORKING and current_state != SessionState.SCHEDULED:
+            self.event_bus.emit(CompletionEvent(
+                session_name=session_name,
+                event_type=CompletionEventType.STATE_TRANSITION,
+                timestamp=current_time,
+                previous_state=previous_state.value,
+                new_state=current_state.value,
+                metadata={'reason': 'claude_hook_stop'}
+            ))
+        self._pending_completion.pop(session_name, None)
+        self._work_seen[session_name] = False
+        self._mark_claude_hook(session_name, "stop_t" if kind == "done" else "cap_t", key)
+        reason = "Work completed (hook Stop)" if kind == "done" else f"Paused past cap (hook): {note}"
+        if is_pane_being_viewed(session_name):
+            logger.info(f"🔕 Skipped notification: {session_name} - {reason} (pane is being viewed)")
+            return False, None
+        self.notification_sent[session_name] = True
+        self.last_notification_time[session_name] = current_time
+        if note:
+            self._claude_hook_note[session_name] = note
+        logger.info(f"📢 Notification: {session_name} - {reason}")
+        self.debugger.log_notification(session_name, NotificationEvent.SENT, reason, current_state)
+        return True, None
+
     def session_exists(self, session_name: str) -> bool:
         """Check if tmux session exists"""
         result = os.system(f"tmux has-session -t {session_name} 2>/dev/null")
@@ -978,7 +1104,8 @@ class MultiSessionMonitor:
 
             # Send completion notification
             # NOTE: task_completion support removed - using standard work completion notification
-            success = session_notifier.send_work_completion_notification()
+            success = session_notifier.send_work_completion_notification(
+                note=self._claude_hook_note.pop(session_name, ""))
 
             # Switch back to original session
             session_manager.switch_session(original_session)

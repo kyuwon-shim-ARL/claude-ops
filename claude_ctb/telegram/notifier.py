@@ -393,8 +393,12 @@ class SmartNotifier:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.send_notification_sync, message, force)
     
-    def send_work_completion_notification(self) -> bool:
-        """Send work completion notification with enhanced context and session info"""
+    def send_work_completion_notification(self, note: str = "") -> bool:
+        """Send work completion notification with enhanced context and session info
+
+        note: an extra line under the header (e.g. background tasks still
+        running); the caller makes it legacy-Markdown safe.
+        """
         # NOTE: State check removed - multi_monitor already verified completion
         # Rechecking here can cause false negatives due to timing/session switching
 
@@ -437,11 +441,13 @@ class SmartNotifier:
             wait_time_str = "알 수 없음"
             accuracy_indicator = ""
 
+        note_line = f"\n{note}" if note else ""
+
         if context:
             # Enhanced message with session information and prompt recall
             # Make session clickable: /sessions project_name
             # Wrap context in code block to prevent Markdown parsing errors
-            message = f"""✅ **작업 완료** [`{session_name}`]
+            message = f"""✅ **작업 완료** [`{session_name}`]{note_line}
 
 {_md_text(prompt_context)}📁 **프로젝트**: `/sessions {session_name}`
 ⏰ **완료 시간**: {self._get_current_time()}
@@ -464,7 +470,7 @@ class SmartNotifier:
             return self._send_telegram_notification(message)
         else:
             # Simple fallback message with better formatting
-            message = f"""✅ **작업 완료** [`{session_name}`]
+            message = f"""✅ **작업 완료** [`{session_name}`]{note_line}
 
 📁 **프로젝트**: `/sessions {session_name}`
 ⏰ **완료 시간**: {self._get_current_time()}
