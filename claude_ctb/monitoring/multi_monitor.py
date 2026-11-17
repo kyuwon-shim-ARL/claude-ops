@@ -28,7 +28,7 @@ from ..utils.state_persistence import PersistedSessionState  # T028: Restart sta
 from ..utils.progress_tracker import read_active_skill, parse_screen_progress, detect_stall as detect_progress_stall, SkillProgress
 from ..telegram.notifier import SmartNotifier
 from ..utils.dashboard_link import deeplink_line
-from . import claude_hook_state
+from . import claude_completions, claude_hook_state
 from .completion_event_system import (
     CompletionEventBus, CompletionEventType, CompletionEvent,
     CompletionTimeRecorder
@@ -485,7 +485,7 @@ class MultiSessionMonitor:
                 self._claude_working_seen_at.get(session_name))
             if due:
                 return self._hook_completion(session_name, due, previous_state,
-                                             current_state, current_time)
+                                             current_state, current_time, hook)
 
         # Is this call itself a completion transition? If the cooldown guard below
         # returns early, this must still be recorded in _pending_completion —
@@ -772,13 +772,19 @@ class MultiSessionMonitor:
         return rec
 
     def _hook_completion(self, session_name: str, due: tuple, previous_state: SessionState,
-                         current_state: SessionState, current_time: float):
+                         current_state: SessionState, current_time: float, hook=None):
         """Announce a completion the hook decided. Same cooldown and viewed-pane
         rules as the screen path, but no pane-hash stability wait (a pane with a
         live timer never settles) and no notification_sent gate (dedupe is per
         Stop). The Stop is marked announced only once the message went out
         (send_completion_notification); a failed send is retried after the cooldown."""
         kind, key, note = due
+        # The dashboard's phone push follows this decision, not Telegram's
+        # cooldown, viewed-pane mute or send outcome; publish is idempotent.
+        if hook is not None:
+            panes = self._claude_panes(session_name)
+            claude_completions.publish(session_name, kind, key, note, hook.pid,
+                                       panes[0][0] if panes else "", current_time)
         if current_time - self.last_notification_time.get(session_name, 0) < self.config.notification_cooldown:
             logger.debug(f"Notification cooldown active for {session_name} (hook {kind} deferred)")
             return False, None
