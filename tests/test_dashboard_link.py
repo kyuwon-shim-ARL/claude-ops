@@ -27,12 +27,12 @@ def unconfigured(monkeypatch):
 
 
 def test_link_opens_the_console_for_the_session(configured):
-    assert build_session_deeplink("claude_MSK2025") == BASE + "/?session=claude_MSK2025"
+    assert build_session_deeplink("claude_MSK2025") == BASE + "/?session=claude%5FMSK2025"
 
 
 def test_trailing_slash_in_config_does_not_double_up(monkeypatch):
     monkeypatch.setenv("CTB_DASHBOARD_URL", BASE + "/")
-    assert build_session_deeplink("claude_x") == BASE + "/?session=claude_x"
+    assert build_session_deeplink("claude_x") == BASE + "/?session=claude%5Fx"
     assert dashboard_base_url() == BASE
 
 

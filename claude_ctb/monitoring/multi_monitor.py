@@ -2020,11 +2020,7 @@ class MultiSessionMonitor:
         # Not send_notification_sync: it appends a footer naming config.session_name
         # (a Claude session), which would mislabel this message.
         self.notifier.last_send_queued = False
-        # The link's `?session=codex_x` is parsed as Markdown too: a lone `_` got
-        # every message rejected (live 2026-11-17), a pair italicises and breaks
-        # the link. %5F is the same character to the dashboard's URLSearchParams.
-        link = deeplink_line(name).replace("_", "%5F")
-        sent = self.notifier._send_telegram_notification(body + link)
+        sent = self.notifier._send_telegram_notification(body + deeplink_line(name))
         # A 429 queues the message and returns False; re-sending it from here
         # would deliver it twice.
         return sent or self.notifier.last_send_queued
