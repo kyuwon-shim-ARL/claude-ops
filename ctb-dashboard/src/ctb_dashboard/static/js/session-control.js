@@ -5004,7 +5004,31 @@
    * jump-back pill and the walk) uses this OR isAnsweredQuestion below, since
    * an answered AskUserQuestion is also a turn the reader can jump back to.
    * Pure; tested. */
-  function isSubmitted(lines, i) {
+  /* Codex marks a sent request with "\u203a" at column 0, not "\u276f" --
+   * without this a Codex pane had no request to jump back to (2026-11-17).
+   * Its live input box starts with "\u203a" too: it is the one with nothing
+   * flush left below it, only its own indented rows and the footer. A menu
+   * cursor ("\u203a 1. Keep current model") is not a request. Pure; tested. */
+  var CODEX_MENU_RE = /^\u203a[\s\u00a0]*\d+\.[\s\u00a0]/;
+
+  function isCodexSession(name) {
+    return /^codex[_-]/.test(name || '');
+  }
+
+  function isCodexSubmitted(lines, i) {
+    var line = lines[i];
+    if (line.charAt(0) !== '\u203a') return false;
+    if (!line.slice(1).replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, '')) return false;
+    if (CODEX_MENU_RE.test(line)) return false;
+    for (var j = i + 1; j < lines.length; j++) {
+      var c = lines[j].charAt(0);
+      if (c && !/[\s\u00a0]/.test(c)) return true;
+    }
+    return false;                                          /* the live box */
+  }
+
+  function isSubmitted(lines, i, codex) {
+    if (codex) return isCodexSubmitted(lines, i);
     if (lines[i].charAt(0) !== '\u276f') return false;
     if (!lines[i].slice(1).replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, '')) return false;
     return !(i > 0 && RULE_RE.test(lines[i - 1]));        /* that is the box */
@@ -5024,17 +5048,19 @@
 
   /* Every turn boundary the reader can jump back to, top to bottom, as line
    * indices: typed prompts plus answered-question headers. Pure; tested. */
-  function submittedLines(lines) {
+  function submittedLines(lines, codex) {
+    if (codex === undefined) codex = isCodexSession(state.session);
     var out = [];
     for (var i = 0; i < lines.length; i++) {
-      if (isSubmitted(lines, i) || isAnsweredQuestion(lines, i)) out.push(i);
+      if (isSubmitted(lines, i, codex) || (!codex && isAnsweredQuestion(lines, i))) out.push(i);
     }
     return out;
   }
 
-  function findLastSubmitted(lines) {
+  function findLastSubmitted(lines, codex) {
+    if (codex === undefined) codex = isCodexSession(state.session);
     for (var i = lines.length - 1; i >= 0; i--) {
-      if (!isSubmitted(lines, i)) continue;
+      if (!isSubmitted(lines, i, codex)) continue;
       var text = lines[i].slice(1).replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, '');
       var parts = [text];
       for (var j = i + 1; j < lines.length; j++) {
