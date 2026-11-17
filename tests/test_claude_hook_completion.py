@@ -555,3 +555,141 @@ def test_panes_are_the_one_the_screen_logic_reads(rig):
     assert calls[0][:2] == ["tmux", "display-message"]
     assert "-s" not in calls[0]
     assert calls[0][calls[0].index("-t") + 1] == "claude_x"
+
+
+# --- published decisions for the dashboard's phone push -------------------------
+
+def published(path):
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def test_a_done_decision_is_published(rig, _claude_completions_file):
+    rec = rig.stopped(ago=60)
+    assert rig.decide() is True
+    entry = published(_claude_completions_file)["claude_x"]
+    assert entry["kind"] == "done" and entry["stop_t"] == rec["last_stop_t"]
+    assert entry["pid"] == rig.pid and entry["pane"] == PANE and entry["note"] == ""
+    assert abs(entry["decided_at"] - time.time()) < 5
+
+
+def test_a_cap_decision_is_published_with_its_note(rig, _claude_completions_file):
+    now = time.time()
+    rig.stopped(ago=100, bg_count=2, bg=[{"type": "shell", "description": "a"}],
+                pending_since_t=now - 1900)
+    assert rig.decide() is True
+    entry = published(_claude_completions_file)["claude_x"]
+    assert entry["kind"] == "cap" and entry["stop_t"] == now - 1900
+    assert "백그라운드 작업 2개 실행 중" in entry["note"]
+
+
+def test_a_pending_pause_publishes_nothing(rig, _claude_completions_file):
+    rig.stopped(ago=100, bg_count=1, pending_since_t=time.time() - 100)
+    assert rig.decide() is False
+    assert published(_claude_completions_file) == {}
+
+
+def test_publishing_does_not_wait_for_a_viewed_pane(rig, _claude_completions_file):
+    rig.viewed = True
+    rig.stopped(ago=60)
+    assert rig.decide() is False                   # Telegram muted
+    assert "claude_x" in published(_claude_completions_file)
+
+
+def test_publishing_does_not_depend_on_the_telegram_send(rig, _claude_completions_file):
+    rig.send_ok = False
+    rig.stopped(ago=60)
+    assert rig.decide() is True
+    assert published(_claude_completions_file)["claude_x"]["kind"] == "done"
+
+
+def test_publishing_does_not_wait_for_the_cooldown_and_is_idempotent(rig, _claude_completions_file):
+    rig.stopped(ago=60)
+    rig.m.last_notification_time["claude_x"] = time.time()      # cooldown active
+    assert rig.decide() is False
+    first = published(_claude_completions_file)["claude_x"]
+    time.sleep(0.01)
+    rig.decide()
+    assert published(_claude_completions_file)["claude_x"] == first   # decided_at kept
+
+
+def test_a_new_stop_replaces_the_session_entry(rig, _claude_completions_file):
+    rig.stopped(ago=60)
+    rig.decide()
+    rec = rig.stopped(ago=50)
+    rig.m.last_notification_time["claude_x"] = 0
+    rig.decide()
+    assert published(_claude_completions_file)["claude_x"]["stop_t"] == rec["last_stop_t"]
+
+
+def test_old_entries_are_pruned_and_the_write_is_atomic(rig, _claude_completions_file):
+    old = {"stop_t": 1.0, "kind": "done", "note": "", "decided_at": time.time() - 2 * 86400,
+           "pid": 1, "pane": "%1"}
+    _claude_completions_file.write_text(json.dumps({"claude_old": old}))
+    rig.stopped(ago=60)
+    rig.decide()
+    data = published(_claude_completions_file)
+    assert set(data) == {"claude_x"}
+    assert [p.name for p in _claude_completions_file.parent.glob("*.tmp")] == []
+
+
+def test_a_corrupt_completions_file_is_replaced(rig, _claude_completions_file):
+    _claude_completions_file.write_text("{not json")
+    rig.stopped(ago=60)
+    assert rig.decide() is True
+    assert "claude_x" in published(_claude_completions_file)
+
+
+def test_concurrent_publishes_from_session_threads_all_land(_claude_completions_file):
+    import threading
+    from claude_ctb.monitoring import claude_completions
+    threads = [threading.Thread(target=claude_completions.publish,
+                                args=("claude_%d" % i, "done", float(i), "", 1, "%1"))
+               for i in range(20)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(published(_claude_completions_file)) == 20
+
+
+# --- review fixes: heartbeat, locking, shared record rule ------------------------
+
+def test_the_discovery_cycle_touches_the_heartbeat(_claude_completions_file):
+    from claude_ctb.monitoring import claude_completions
+    claude_completions.touch_alive()
+    age = time.time() - os.stat(claude_completions.alive_path()).st_mtime
+    assert 0 <= age < 5
+
+
+def test_the_monitor_loop_calls_the_heartbeat():
+    src = open(mm.__file__).read()
+    assert "claude_completions.touch_alive()" in src
+
+
+def test_publish_takes_a_file_lock_for_the_read_modify_write(_claude_completions_file, monkeypatch):
+    import fcntl
+    from claude_ctb.monitoring import claude_completions
+    calls = []
+    real = fcntl.flock
+    monkeypatch.setattr(fcntl, "flock", lambda fd, op: calls.append(op) or real(fd, op))
+    claude_completions.publish("claude_a", "done", 1.0, "", 1, "%1")
+    assert fcntl.LOCK_EX in calls and fcntl.LOCK_UN in calls
+
+
+FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "claude_hook")
+DASHBOARD_FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "..", "ctb-dashboard",
+                                     "tests", "fixtures", "claude_hook")
+
+
+def test_the_shared_hook_records_are_judged_as_expected_by_the_monitor_rule():
+    expected = json.load(open(os.path.join(FIXTURE_DIR, "expected.json")))
+    for name, (valid, managed) in expected.items():
+        rec = chs.read_record(os.path.join(FIXTURE_DIR, name))
+        assert (rec is not None) == valid, name
+        assert (rec is not None and not rec.stop_unknown) == managed, name
+
+
+def test_the_dashboard_fixture_copy_is_identical():
+    names = sorted(os.listdir(FIXTURE_DIR))
+    assert names == sorted(os.listdir(DASHBOARD_FIXTURE_DIR))
+    for n in names:
+        assert open(os.path.join(FIXTURE_DIR, n), "rb").read() == \
+            open(os.path.join(DASHBOARD_FIXTURE_DIR, n), "rb").read(), n

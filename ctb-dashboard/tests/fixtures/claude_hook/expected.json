@@ -1,0 +1,42 @@
+{
+ "9.1001.json": [
+  true,
+  true
+ ],
+ "9.1002.json": [
+  true,
+  true
+ ],
+ "9.1003.json": [
+  true,
+  true
+ ],
+ "9.1004.json": [
+  true,
+  false
+ ],
+ "9.1005.json": [
+  true,
+  true
+ ],
+ "9.1006.json": [
+  false,
+  false
+ ],
+ "9.1008.json": [
+  false,
+  false
+ ],
+ "9.1007.json": [
+  false,
+  false
+ ],
+ "9.1009.json": [
+  false,
+  false
+ ],
+ "9.1010.json": [
+  false,
+  false
+ ]
+}

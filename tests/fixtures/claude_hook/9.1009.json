@@ -1,0 +1,1 @@
+{"event": "Stop", "t": 1000.0, "last_start_t": 900.0, "last_stop_t": 1000.0, "stop_hook_active": false, "bg_present": true, "bg_count": 0, "bg": [], "crons_present": true, "crons_count": 0, "pending_since_t": null, "pid": "1009"}
