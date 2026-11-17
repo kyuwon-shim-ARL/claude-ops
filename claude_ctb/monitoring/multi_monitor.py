@@ -2352,6 +2352,7 @@ class MultiSessionMonitor:
         while self.running:
             try:
                 time.sleep(5)  # 5 second sleep for monitoring cycle
+                claude_completions.touch_alive()
                 
                 # Regular monitoring tasks
                 current_time = time.time()

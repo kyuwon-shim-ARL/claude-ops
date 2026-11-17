@@ -648,3 +648,48 @@ def test_concurrent_publishes_from_session_threads_all_land(_claude_completions_
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(published(_claude_completions_file)) == 20
+
+
+# --- review fixes: heartbeat, locking, shared record rule ------------------------
+
+def test_the_discovery_cycle_touches_the_heartbeat(_claude_completions_file):
+    from claude_ctb.monitoring import claude_completions
+    claude_completions.touch_alive()
+    age = time.time() - os.stat(claude_completions.alive_path()).st_mtime
+    assert 0 <= age < 5
+
+
+def test_the_monitor_loop_calls_the_heartbeat():
+    src = open(mm.__file__).read()
+    assert "claude_completions.touch_alive()" in src
+
+
+def test_publish_takes_a_file_lock_for_the_read_modify_write(_claude_completions_file, monkeypatch):
+    import fcntl
+    from claude_ctb.monitoring import claude_completions
+    calls = []
+    real = fcntl.flock
+    monkeypatch.setattr(fcntl, "flock", lambda fd, op: calls.append(op) or real(fd, op))
+    claude_completions.publish("claude_a", "done", 1.0, "", 1, "%1")
+    assert fcntl.LOCK_EX in calls and fcntl.LOCK_UN in calls
+
+
+FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "claude_hook")
+DASHBOARD_FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "..", "ctb-dashboard",
+                                     "tests", "fixtures", "claude_hook")
+
+
+def test_the_shared_hook_records_are_judged_as_expected_by_the_monitor_rule():
+    expected = json.load(open(os.path.join(FIXTURE_DIR, "expected.json")))
+    for name, (valid, managed) in expected.items():
+        rec = chs.read_record(os.path.join(FIXTURE_DIR, name))
+        assert (rec is not None) == valid, name
+        assert (rec is not None and not rec.stop_unknown) == managed, name
+
+
+def test_the_dashboard_fixture_copy_is_identical():
+    names = sorted(os.listdir(FIXTURE_DIR))
+    assert names == sorted(os.listdir(DASHBOARD_FIXTURE_DIR))
+    for n in names:
+        assert open(os.path.join(FIXTURE_DIR, n), "rb").read() == \
+            open(os.path.join(DASHBOARD_FIXTURE_DIR, n), "rb").read(), n

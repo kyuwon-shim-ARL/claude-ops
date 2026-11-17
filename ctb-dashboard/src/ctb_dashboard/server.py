@@ -38,7 +38,8 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
-from .claude_hook import hook_pid as claude_hook_pid, published as published_completions
+from . import claude_hook
+from .claude_hook import published as published_completions
 from .codex_state import HookState, combine, hook_state_path, read_hook_state, title_state
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
@@ -469,6 +470,14 @@ def _pane_title(name: str) -> Optional[str]:
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
 
 
+_claude_hook_decided: Dict[str, float] = {}   # session -> decided_at of the applied decision
+_hook_stale_warned = False
+
+
+def claude_hook_lookup(name: str):
+    return claude_hook.lookup(name)
+
+
 def _apply_published_completion(name: str, state: SessionState, now: float) -> None:
     """Take over a completion the monitor decided for a hook-managed Claude.
 
@@ -477,6 +486,7 @@ def _apply_published_completion(name: str, state: SessionState, now: float) -> N
     stays on the card but is marked "screen". Costs tmux/ps calls, so only
     asked when there is a completion or a published decision to look at.
     """
+    global _hook_stale_warned
     pub = published_completions().get(name)
     fresh = (isinstance(pub, dict) and isinstance(pub.get("stop_t"), (int, float))
              and isinstance(pub.get("decided_at"), (int, float))
@@ -484,13 +494,32 @@ def _apply_published_completion(name: str, state: SessionState, now: float) -> N
     if not fresh and name not in _completion_times:
         _claude_hook_managed.pop(name, None)
         return
-    pid = claude_hook_pid(name)
-    _claude_hook_managed[name] = pid is not None
-    if (pid is None or not fresh or pub.get("pid") != pid
-            or state == SessionState.WORKING
+    if not claude_hook.monitor_alive(now):
+        # Nobody is deciding: the screen must keep pushing, or every Claude
+        # push stops silently.
+        if not _hook_stale_warned:
+            logger.warning("Telegram monitor heartbeat is stale; Claude pushes fall back to the screen")
+            _hook_stale_warned = True
+        _claude_hook_managed[name] = False
+        return
+    _hook_stale_warned = False
+    try:
+        managed = claude_hook_lookup(name)
+    except claude_hook.LookupFailed as e:
+        # Unknown is not "unmanaged": keep what was known (a false screen push
+        # or a missed hook push would both follow from guessing).
+        logger.debug("Claude hook lookup failed for %s: %s", name, e)
+        managed = None
+        if not _claude_hook_managed.get(name):
+            return
+    else:
+        _claude_hook_managed[name] = managed is not None
+    if (managed is None or not fresh or pub.get("pid") != managed.pid
+            or managed.t > pub["decided_at"]     # a newer prompt or Stop supersedes it
             or pub["stop_t"] <= _claude_hook_applied.get(name, 0)):
         return
     _claude_hook_applied[name] = pub["stop_t"]
+    _claude_hook_decided[name] = pub["decided_at"]
     _completion_times[name] = pub["stop_t"]
     _completion_sources[name] = "hook"
     _completion_notes[name] = pub.get("note") or ""
@@ -619,7 +648,11 @@ def _probe_session(name: str) -> tuple:
 
     # Expire stale completion times
     completed_at = _completion_times.get(name)
-    if completed_at and (now - completed_at) >= _FRESH_TTL:
+    # A decision's clock is when it was made: its stop_t can be a half hour old
+    # (a long pause announced anyway) or lag the grace.
+    clock = (_claude_hook_decided.get(name, completed_at)
+             if _completion_sources.get(name) == "hook" else completed_at)
+    if completed_at and (now - clock) >= _FRESH_TTL:
         del _completion_times[name]
         _completion_sources.pop(name, None)
 
@@ -856,8 +889,12 @@ def _push_completions(session_list: list) -> None:
                     continue
             # A Claude whose completions the monitor decides from its hooks:
             # the screen mistakes a pause for background tasks for an end.
+            # A request for input is the one screen completion that stays: the
+            # monitor alerts it from the screen too and absorbs that turn's Stop,
+            # so no "done" follows.
             if (entry.get("agent") == "claude" and entry.get("hook_managed")
-                    and entry.get("completion_source") != "hook"):
+                    and entry.get("completion_source") != "hook"
+                    and entry.get("state") != SessionState.WAITING_INPUT.value):
                 continue
             if _pushed_completions.get(name) == completed_at:
                 continue
@@ -922,7 +959,8 @@ def _poll_sessions() -> Dict[str, Any]:
     # read as title-observed and be pushed).
     live = set(sessions)
     for d in (_title_working, _completion_sources, _title_since, _title_stale, _title_seen,
-              _claude_hook_managed, _claude_hook_applied, _completion_notes):
+              _claude_hook_managed, _claude_hook_applied, _completion_notes,
+              _claude_hook_decided):
         for gone in [n for n in d if n not in live]:
             d.pop(gone, None)
 

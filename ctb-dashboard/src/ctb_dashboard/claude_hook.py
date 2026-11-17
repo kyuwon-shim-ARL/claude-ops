@@ -12,7 +12,7 @@ format (claude_ctb/monitoring/claude_completions.py) and the hook-file naming
 import json
 import os
 import re
-from typing import Optional
+from typing import NamedTuple, Optional, Tuple
 
 from .session_input import _pane_query
 
@@ -36,7 +36,7 @@ def published() -> dict:
     path = _completions_path()
     try:
         st = os.stat(path)
-        mtime = (st.st_mtime_ns, st.st_size)
+        mtime = (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return {}
     if _cache[0] == path and _cache[1] == mtime:
@@ -91,35 +91,84 @@ def _managed_pid(pane_pid: int, pids) -> Optional[int]:
     return best[1] if best else None
 
 
-def hook_pid(name: str) -> Optional[int]:
-    """Pid of the Claude in this session's pane whose hook decides its completions.
+class LookupFailed(Exception):
+    """tmux or the hook directory could not be read -- not the same as 'no hook'."""
 
-    None when no usable hook file belongs to the Claude running there now, or a
-    last Stop that could not say whether work is pending (the monitor then reads
-    the screen too, so the dashboard must as well).
+
+class Managed(NamedTuple):
+    pid: int
+    t: float        # when the hook last wrote (its newest event)
+
+
+_EVENTS = ("UserPromptSubmit", "Stop")
+
+
+def judge(path: str) -> Tuple[bool, bool, float]:
+    """(valid, hook-managed, t) for one hook file; mirrors claude_hook_state.read_record
+    and HookRecord.stop_unknown, which both sides must read alike (see the shared
+    fixtures in tests/fixtures/claude_hook). A file another process wrote, an
+    unknown event or a non-numeric t is no record; a Stop whose task lists are
+    absent is a record the monitor does not decide from. Raises OSError on I/O."""
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        pid = rec["pid"]
+        if (not isinstance(pid, int) or not path.endswith(".%d.json" % pid)
+                or rec.get("event") not in _EVENTS):
+            return False, False, 0.0
+        t = float(rec["t"])
+        stop_t = rec.get("last_stop_t")
+        stopped = (rec["event"] == "Stop" and isinstance(stop_t, (int, float))
+                   and not isinstance(stop_t, bool))
+        unknown = stopped and not (rec.get("bg_present") is True and rec.get("crons_present") is True)
+        return True, not unknown, t
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False, False, 0.0
+
+
+def lookup(name: str) -> Optional[Managed]:
+    """The hook record of the Claude in this session's pane, if its completions
+    are decided by the monitor from hooks; None when they are not.
+
+    Raises LookupFailed when that cannot be told (tmux or the directory
+    unreadable): callers keep what they knew rather than guess.
     """
     info = (_pane_query(name, "#{pane_id} #{pane_pid}") or "").split()
     if len(info) != 2 or not info[1].isdigit():
-        return None
+        raise LookupFailed("pane of %s unreadable" % name)
     hook_dir = os.path.expanduser(os.environ.get("CTB_CLAUDE_HOOK_DIR") or _HOOK_DIR_DEFAULT)
     prefix = re.sub(r"\W", "", info[0])
     paths = {}
     try:
-        for fname in os.listdir(hook_dir):
-            parts = fname.split(".")
-            if len(parts) == 3 and parts[0] == prefix and parts[1].isdigit() and parts[2] == "json":
-                paths[int(parts[1])] = os.path.join(hook_dir, fname)
-    except OSError:
-        return None
+        names = os.listdir(hook_dir)
+    except FileNotFoundError:
+        return None                      # no hook installed
+    except OSError as e:
+        raise LookupFailed(str(e))
+    for fname in names:
+        parts = fname.split(".")
+        if len(parts) == 3 and parts[0] == prefix and parts[1].isdigit() and parts[2] == "json":
+            paths[int(parts[1])] = os.path.join(hook_dir, fname)
     pid = _managed_pid(int(info[1]), paths)
     if pid is None:
         return None
     try:
-        with open(paths[pid]) as f:
-            rec = json.load(f)
-        if rec["event"] == "Stop" and not (rec.get("bg_present") is True
-                                           and rec.get("crons_present") is True):
-            return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return pid
+        valid, managed, t = judge(paths[pid])
+    except FileNotFoundError:
+        return None                      # the hook file went away: Claude exited
+    except OSError as e:
+        raise LookupFailed(str(e))
+    return Managed(pid, t) if valid and managed else None
+
+
+# The monitor touches a heartbeat each discovery cycle (5 s). Past this age
+# it is down or wedged, and the dashboard must not wait for decisions that
+# will never be published.
+ALIVE_MAX_AGE_S = 20.0
+
+
+def monitor_alive(now: float) -> bool:
+    try:
+        return now - os.stat(_completions_path() + ".alive").st_mtime < ALIVE_MAX_AGE_S
+    except OSError:
+        return False
