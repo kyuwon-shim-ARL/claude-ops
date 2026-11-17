@@ -7,13 +7,18 @@ is woken up again by their <task-notification>. The Stop hook knows: it fires
 once per finished turn and says whether background tasks or crons are left.
 
 A completion is a Stop that left nothing pending (both lists present and
-empty), followed by GRACE seconds with no newer Stop or prompt. A Stop that a
-Stop hook blocks is followed by another Stop, so it never sees a quiet grace;
-stop_hook_active is recorded for diagnostics only. A Stop with work pending
-is a pause; if the pause outlasts CAP seconds with no new turn, it is
-announced once anyway, so a long-lived background job cannot swallow the
-alert forever. A Stop whose lists are absent (Claude could
-not reach its task registry) decides nothing: the caller uses the screen.
+empty), followed by GRACE seconds with no newer Stop or prompt, during which
+the screen never read WORKING. The last part matters: a Stop that a Stop hook
+blocks (ralph, OMC persistent mode) is followed by a continuation that fires
+no UserPromptSubmit, and that continuation may run far longer than GRACE
+before its own Stop. Nothing in the hook file shows it -- only the screen
+reading WORKING after the Stop does (as it also does for a prompt whose
+UserPromptSubmit write was lost or landed out of order). stop_hook_active is
+recorded for diagnostics only. A Stop with work pending is a pause; if the
+pause outlasts CAP seconds with no new turn, it is announced once anyway, so a
+long-lived background job cannot swallow the alert forever. A Stop whose lists
+are absent (Claude could not reach its task registry) decides nothing: the
+caller uses the screen.
 """
 
 import glob
@@ -25,6 +30,15 @@ from typing import Optional
 
 # Same default as claude_state_hook.py, which runs without this package.
 HOOK_DIR_DEFAULT = "~/.claude-ops/claude-hook-state"
+
+
+# The screen reading WORKING this long after a Stop means work went on after it.
+# Not zero: the last WORKING poll before the Stop can land just after it,
+# since the hook writes asynchronously.
+SUPERSEDE_SLACK_S = 3.0
+
+_CLAUDE_COMM = ("claude", "claude.exe")
+_VERSION_COMM = re.compile(r"^\d+\.\d+\.\d+$")   # Claude Code sets its title to its version
 
 
 def grace_s() -> float:
@@ -96,45 +110,81 @@ def read_record(path: str) -> Optional[HookRecord]:
         return None
 
 
-def _ppid(pid: int) -> Optional[int]:
+def _stat(pid: int) -> Optional[list]:
+    """Fields of /proc/<pid>/stat after the comm: [state, ppid, ...]."""
     try:
         with open(f"/proc/{pid}/stat") as f:
-            return int(f.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
+            # "pid (comm) S ppid ...": comm may hold spaces, so split after the ")".
+            return f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
         return None
+
+
+def _is_claude(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            comm = f.read().strip()
+    except OSError:
+        return False
+    return comm in _CLAUDE_COMM or bool(_VERSION_COMM.match(comm))
+
+
+def _pane_claude_pid(pane_pid: int, pids) -> Optional[int]:
+    """Which of `pids` (those with a hook file for the pane) is the pane's Claude.
+
+    If the pane's process is Claude itself, only it: a nested `claude -p` it
+    exec'd from a tool is its direct child. Otherwise the oldest live direct
+    child of the pane's shell -- a nested Claude is younger than the one it
+    runs under, and a Claude that has exited is not alive.
+    """
+    if _is_claude(pane_pid):
+        return pane_pid if pane_pid in pids else None
+    best = None
+    for pid in pids:
+        fields = _stat(pid)
+        try:
+            if fields is None or int(fields[1]) != pane_pid:
+                continue
+            started = int(fields[19])
+        except (ValueError, IndexError):
+            continue
+        if best is None or started < best[0]:
+            best = (started, pid)
+    return best[1] if best else None
 
 
 def find_current(panes, state_dir: Optional[str] = None) -> Optional[HookRecord]:
     """The record of the Claude running in one of `panes` [(pane_id, pane_pid), ...].
 
-    A file counts only if its pid is alive and is the pane's process or its
-    child: Claude started from the pane's shell. That leaves out a Claude that
-    has exited (a restart starts a new file) and a nested `claude -p` run from
-    a tool, whose hooks see the same $TMUX_PANE.
+    The file name carries the pid that wrote it; see _pane_claude_pid for
+    which pid counts. That leaves out a Claude that has exited (a restart
+    starts a new file) and a nested `claude -p` run from a tool, whose hooks
+    see the same $TMUX_PANE.
     """
     state_dir = os.path.expanduser(
         state_dir or os.environ.get("CTB_CLAUDE_HOOK_DIR") or HOOK_DIR_DEFAULT)
     best = None
     for pane_id, pane_pid in panes:
         pattern = os.path.join(state_dir, "%s.*.json" % re.sub(r"\W", "", pane_id))
+        paths = {}
         for path in glob.glob(pattern):
             pid_part = os.path.basename(path).split(".")[1]
-            if not pid_part.isdigit():
-                continue
-            pid = int(pid_part)
-            if pid != pane_pid and _ppid(pid) != pane_pid:
-                continue
-            rec = read_record(path)
-            if rec is not None and (best is None or rec.t > best.t):
-                best = rec
+            if pid_part.isdigit():
+                paths[int(pid_part)] = path
+        pid = _pane_claude_pid(pane_pid, paths)
+        rec = read_record(paths[pid]) if pid is not None else None
+        if rec is not None and (best is None or rec.t > best.t):
+            best = rec
     return best
 
 
-def decide(rec: HookRecord, now: float, handled: dict):
+def decide(rec: HookRecord, now: float, handled: dict,
+           working_seen_at: Optional[float] = None):
     """("done" | "cap", key, note) if `rec` is an unannounced completion, else None.
 
     `handled` holds the keys already announced: {"stop_t": ..., "cap_t": ...}.
-    The caller has made sure the screen does not read WORKING.
+    `working_seen_at` is the last time the screen read WORKING; the caller has
+    made sure it does not read WORKING now.
     """
     # stop_hook_active is not consulted: it only says an earlier Stop was
     # blocked and continued. A blocked Stop does not end the turn -- the
@@ -143,6 +193,8 @@ def decide(rec: HookRecord, now: float, handled: dict):
     # (ralph) run carries the flag set.
     if not rec.stopped or rec.stop_unknown:
         return None
+    if working_seen_at is not None and working_seen_at > rec.last_stop_t + SUPERSEDE_SLACK_S:
+        return None     # work went on after this Stop: a blocked Stop's continuation
     if not rec.pending:
         if now - rec.last_stop_t < grace_s() or handled.get("stop_t") == rec.last_stop_t:
             return None

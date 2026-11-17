@@ -224,6 +224,15 @@ class MultiSessionMonitor:
         # session -> {"stop_t": last Stop announced, "cap_t": last pause announced}
         self._claude_hook_alerts: Dict[str, dict] = {}
         self._claude_hook_note: Dict[str, str] = {}   # session -> extra line for the next alert
+        # session -> (key, value) to mark announced once the message has gone out
+        self._claude_hook_unsent: Dict[str, tuple] = {}
+        # session -> (claude pid, alert time): a waiting/error alert that came
+        # before its turn's Stop was written; that Stop is already announced.
+        self._claude_hook_absorb: Dict[str, tuple] = {}
+        self._claude_working_seen_at: Dict[str, float] = {}   # last poll the screen read WORKING
+        self._claude_nonworking_since: Dict[str, float] = {}  # screen non-WORKING since
+        self._claude_hook_seen: Set[str] = set()              # sessions evaluated by this process
+        self._started_at = time.time()
         self._claude_hook_lock = threading.Lock()
         self._load_claude_hook_alerts()
 
@@ -408,8 +417,14 @@ class MultiSessionMonitor:
             self._pending_completion.pop(session_name, None)
             # Evidence that there is real work behind any later heuristic completion.
             self._work_seen[session_name] = True
+            # For the hook path (#28): work after a Stop supersedes it, and a
+            # waiting/error alert followed by more work did not end the turn.
+            self._claude_working_seen_at[session_name] = current_time
+            self._claude_nonworking_since.pop(session_name, None)
+            self._claude_hook_absorb.pop(session_name, None)
             return False, None
         else:
+            self._claude_nonworking_since.setdefault(session_name, current_time)
             # working-stall: WORKING 이탈 시 추적 제거
             self._working_since.pop(session_name, None)
             self._stall_notified_at.pop(session_name, None)
@@ -457,9 +472,17 @@ class MultiSessionMonitor:
         waiting_transition = (current_state == SessionState.WAITING_INPUT
                               and previous_state not in (SessionState.WAITING_INPUT,
                                                          SessionState.UNKNOWN))
-        if hook_mode and not waiting_transition and current_state != SessionState.CONTEXT_LIMIT:
+        # The screen must have stayed non-WORKING a moment -- by time, not by the
+        # pane hash, which a live timer never lets settle.
+        settled = (current_time - self._claude_nonworking_since.get(session_name, current_time)
+                   >= self.config.check_interval * 2)
+        if hook_mode:
+            self._absorb_stop(session_name, hook)
+        if (hook_mode and settled and not waiting_transition
+                and current_state != SessionState.CONTEXT_LIMIT):
             due = claude_hook_state.decide(
-                hook, current_time, self._claude_hook_alerts.get(session_name, {}))
+                hook, current_time, self._claude_hook_alerts.get(session_name, {}),
+                self._claude_working_seen_at.get(session_name))
             if due:
                 return self._hook_completion(session_name, due, previous_state,
                                              current_state, current_time)
@@ -613,13 +636,15 @@ class MultiSessionMonitor:
                 metadata={'reason': notification_reason or 'state_transition'}
             ))
 
-        # With the hook in charge, a completion read off the screen is only a
-        # candidate: kept as a hold, released by branch 3 if this turn's Stop
-        # turns out not to know its background tasks (screen fallback).
-        if (should_notify and hook_mode
-                and current_state not in (SessionState.WAITING_INPUT, SessionState.ERROR)):
-            self._pending_completion[session_name] = current_time
-            return False, None
+        # With the hook in charge, the screen announces no completion and keeps
+        # no hold or work evidence: after /exit the pane is a bare shell with no
+        # hook file, and a leftover hold would be released there as "Work completed".
+        if hook_mode:
+            self._pending_completion.pop(session_name, None)
+            self._work_seen[session_name] = False
+            if should_notify and current_state not in (SessionState.WAITING_INPUT,
+                                                       SessionState.ERROR):
+                return False, None
 
         # Someone watching the pane saw it finish. Only completions are muted: a
         # request for input must still ring, whoever is looking. Only the
@@ -641,9 +666,12 @@ class MultiSessionMonitor:
             self.last_notification_time[session_name] = current_time
             # This work episode has been reported; later heuristics need fresh evidence.
             self._work_seen[session_name] = False
-            # A finished turn the screen reads as a question: that alert covers the Stop.
+            # A finished turn the screen reads as a question (or an error): that
+            # alert covers the Stop -- already written, or about to be.
             if hook_mode and hook.stopped:
                 self._mark_claude_hook(session_name, "stop_t", hook.last_stop_t)
+            elif hook_mode:
+                self._claude_hook_absorb[session_name] = (hook.pid, current_time)
             logger.info(f"📢 Notification: {session_name} - {notification_reason}")
             
             # Log notification event
@@ -684,10 +712,14 @@ class MultiSessionMonitor:
                 logger.warning(f"Could not persist Claude hook alert state: {e}")
 
     def _claude_panes(self, session_name: str) -> list:
-        """[(pane_id, pane_pid), ...] for the session's panes; [] on any tmux error."""
+        """[(pane_id, pane_pid)] of the pane the screen logic reads; [] on any tmux error.
+
+        Same target as the capture-pane calls (`-t <session>`, the active pane),
+        so the hook record and the screen describe the same Claude.
+        """
         try:
             result = subprocess.run(
-                ["tmux", "list-panes", "-s", "-t", f"={session_name}", "-F",
+                ["tmux", "display-message", "-p", "-t", session_name,
                  "#{pane_id}\t#{pane_pid}"],
                 capture_output=True, text=True, timeout=5)
             if result.returncode != 0:
@@ -697,9 +729,30 @@ class MultiSessionMonitor:
         except (subprocess.SubprocessError, OSError, ValueError):
             return []
 
-    # A session first seen with a Stop older than this is not announced: that
-    # turn ended long before this monitor (or its state file) existed.
+    # A session found at monitor startup with a Stop older than this and no
+    # announcement record is not announced: that turn ended long before this
+    # monitor (or its state file) existed. Sessions that appear later are new,
+    # and their Stops are judged like any other.
     _CLAUDE_HOOK_UNSEEN_MAX_AGE_S = 600
+    _CLAUDE_HOOK_STARTUP_S = 120
+
+    # A waiting/error alert absorbs a Stop written this long before or after it.
+    _CLAUDE_HOOK_ABSORB_BEFORE_S = 10
+    _CLAUDE_HOOK_ABSORB_AFTER_S = 60
+
+    def _absorb_stop(self, session_name: str, hook) -> None:
+        """Count the Stop that a waiting/error alert already covered as announced."""
+        absorb = self._claude_hook_absorb.get(session_name)
+        if absorb is None:
+            return
+        pid, alert_t = absorb
+        if pid != hook.pid or time.time() - alert_t > self._CLAUDE_HOOK_ABSORB_AFTER_S + 60:
+            self._claude_hook_absorb.pop(session_name, None)
+            return
+        if (hook.stopped and alert_t - self._CLAUDE_HOOK_ABSORB_BEFORE_S <= hook.last_stop_t
+                <= alert_t + self._CLAUDE_HOOK_ABSORB_AFTER_S):
+            self._mark_claude_hook(session_name, "stop_t", hook.last_stop_t)
+            self._claude_hook_absorb.pop(session_name, None)
 
     def _current_claude_hook(self, session_name: str, now: float):
         """The hook record of the Claude running in this session now, or None."""
@@ -708,7 +761,11 @@ class MultiSessionMonitor:
         except Exception as e:  # noqa: BLE001 -- the screen logic still works without it
             logger.debug(f"Claude hook state unreadable for {session_name}: {e}")
             return None
-        if (rec is not None and rec.stopped and session_name not in self._claude_hook_alerts
+        first_seen = session_name not in self._claude_hook_seen
+        self._claude_hook_seen.add(session_name)
+        if (rec is not None and rec.stopped and first_seen
+                and now - self._started_at <= self._CLAUDE_HOOK_STARTUP_S
+                and session_name not in self._claude_hook_alerts
                 and now - rec.last_stop_t > self._CLAUDE_HOOK_UNSEEN_MAX_AGE_S):
             self._mark_claude_hook(session_name, "stop_t", rec.last_stop_t)
             self._mark_claude_hook(session_name, "cap_t", rec.pending_since_t or rec.last_stop_t)
@@ -717,8 +774,10 @@ class MultiSessionMonitor:
     def _hook_completion(self, session_name: str, due: tuple, previous_state: SessionState,
                          current_state: SessionState, current_time: float):
         """Announce a completion the hook decided. Same cooldown and viewed-pane
-        rules as the screen path, but no screen-stability wait (a pane with a live
-        timer never settles) and no notification_sent gate (dedupe is per Stop)."""
+        rules as the screen path, but no pane-hash stability wait (a pane with a
+        live timer never settles) and no notification_sent gate (dedupe is per
+        Stop). The Stop is marked announced only once the message went out
+        (send_completion_notification); a failed send is retried after the cooldown."""
         kind, key, note = due
         if current_time - self.last_notification_time.get(session_name, 0) < self.config.notification_cooldown:
             logger.debug(f"Notification cooldown active for {session_name} (hook {kind} deferred)")
@@ -734,11 +793,13 @@ class MultiSessionMonitor:
             ))
         self._pending_completion.pop(session_name, None)
         self._work_seen[session_name] = False
-        self._mark_claude_hook(session_name, "stop_t" if kind == "done" else "cap_t", key)
+        mark = ("stop_t" if kind == "done" else "cap_t", key)
         reason = "Work completed (hook Stop)" if kind == "done" else f"Paused past cap (hook): {note}"
         if is_pane_being_viewed(session_name):
             logger.info(f"🔕 Skipped notification: {session_name} - {reason} (pane is being viewed)")
+            self._mark_claude_hook(session_name, *mark)
             return False, None
+        self._claude_hook_unsent[session_name] = mark
         self.notification_sent[session_name] = True
         self.last_notification_time[session_name] = current_time
         if note:
@@ -1085,6 +1146,8 @@ class MultiSessionMonitor:
             session_name: The session to send notification for
             task_completion: Optional task completion details
         """
+        # A hook-decided completion is marked announced only if this send works.
+        hook_mark = self._claude_hook_unsent.pop(session_name, None)
         try:
             # Check if this is a context limit notification
             current_state = self.last_state.get(session_name, SessionState.UNKNOWN)
@@ -1109,6 +1172,10 @@ class MultiSessionMonitor:
 
             # Switch back to original session
             session_manager.switch_session(original_session)
+
+            # A 429 queues the message and returns False: it will arrive.
+            if hook_mark and (success or session_notifier.last_send_queued is True):
+                self._mark_claude_hook(session_name, *hook_mark)
 
             if success:
                 priority_emoji = task_detector.get_priority_emoji(task_completion.priority) if task_completion else "✅"

@@ -222,6 +222,7 @@ class TestIncompleteWorkflowWarning:
         monitor.tracker = MagicMock()
         monitor.debugger = MagicMock()
         monitor._claude_hook_note = {}   # read by send_completion_notification (#28)
+        monitor._claude_hook_unsent = {}
         return monitor
 
     def test_incomplete_stage_sends_warning(self, notify_monitor):

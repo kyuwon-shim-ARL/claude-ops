@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -202,3 +203,16 @@ def test_a_corrupt_previous_file_is_replaced(tmp_path):
     run_hook(stop(), tmp_path)
     _, rec = record(tmp_path)
     assert rec["event"] == "Stop"
+
+
+def test_stale_temp_files_are_swept(tmp_path):
+    # (7) A hook killed by its timeout mid-write leaves its temp file behind.
+    old = tmp_path / "tmpdead.tmp"
+    old.write_text("{")
+    fresh = tmp_path / "tmpfresh.tmp"
+    fresh.write_text("{")
+    t = time.time() - 2 * 86400
+    os.utime(old, (t, t))
+    run_hook(prompt("go"), tmp_path)        # a new state file triggers the sweep
+    assert not old.exists()
+    assert fresh.exists()

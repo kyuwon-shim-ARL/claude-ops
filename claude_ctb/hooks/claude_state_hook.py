@@ -109,9 +109,17 @@ def _lock(lock) -> bool:
 
 
 def _sweep(state_dir: str) -> None:
-    """Remove state files over a day old whose Claude is gone."""
+    """Remove state files over a day old whose Claude is gone, and stale temp files."""
     cutoff = time.time() - _SWEEP_AFTER_S
     for entry in os.scandir(state_dir):
+        if entry.name.endswith(".tmp"):
+            # Left by a hook killed by its timeout between mkstemp and replace.
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    os.unlink(entry.path)
+            except OSError:
+                pass
+            continue
         parts = entry.name.split(".")
         if len(parts) != 3 or parts[2] not in ("json", "lock") or not parts[1].isdigit():
             continue

@@ -30,10 +30,15 @@ class Rig:
         monkeypatch.delenv("CTB_CLAUDE_DONE_GRACE_S", raising=False)
         monkeypatch.delenv("CTB_CLAUDE_PENDING_CAP_S", raising=False)
         self.viewed = False
-        self.m = self.new_monitor()
+        self.send_ok = True
+        self.sends = []          # notes passed to each completion message
         # This test process plays the Claude in the pane; its parent the pane's shell.
         self.pid = os.getpid()
         self.pane_pid = os.getppid()
+        # Which pids count as a Claude process (the pane's shell is not one).
+        self.claude_pids = set()
+        monkeypatch.setattr(chs, "_is_claude", lambda pid: pid in self.claude_pids)
+        self.m = self.new_monitor()
 
     def new_monitor(self):
         m = MultiSessionMonitor()
@@ -62,16 +67,38 @@ class Rig:
         now = time.time()
         return self.write(last_stop_t=now - ago, last_start_t=now - ago - 60, **fields)
 
-    def decide(self, screen=S.IDLE, previous=None, s="claude_x"):
+    def decide(self, screen=S.IDLE, previous=None, s="claude_x", settle=True):
+        """One monitor poll: the decision, then -- as the loop does -- the send."""
         if previous is not None:
             self.m.last_state[s] = previous
         self.m.notification_sent.setdefault(s, False)
         self.m.last_notification_time.setdefault(s, 0)
+        if settle and screen != S.WORKING:
+            # The screen has read non-WORKING for a while (the hook path's settle window).
+            self.m._claude_nonworking_since.setdefault(s, time.time() - 600)
         with patch.object(self.m, "get_session_state", return_value=screen), \
              patch.object(self.m.state_analyzer, "get_current_screen_only", return_value="x\n"), \
              patch.object(self.m.state_analyzer, "detect_quiet_completion", return_value=False), \
              patch.object(mm, "is_pane_being_viewed", lambda n: self.viewed):
-            return self.m.should_send_completion_notification(s)[0]
+            notify = self.m.should_send_completion_notification(s)[0]
+        if notify:
+            self.send(s)
+        return notify
+
+    def send(self, s="claude_x"):
+        fake = MagicMock()
+        fake.return_value.last_send_queued = False
+
+        def deliver(note=""):
+            self.sends.append(note)
+            return self.send_ok
+        fake.return_value.send_work_completion_notification.side_effect = deliver
+        with patch.object(mm, "SmartNotifier", fake), \
+             patch.object(mm.session_manager, "get_active_session", return_value="a"), \
+             patch.object(mm.session_manager, "switch_session"), \
+             patch.object(self.m.state_analyzer, "get_screen_content", return_value=""), \
+             patch.object(self.m, "_log_scraping_event"):
+            self.m.send_completion_notification(s)
 
 
 @pytest.fixture
@@ -160,8 +187,7 @@ def test_the_cap_fires_once_for_a_long_pause(rig):
                                          {"type": "monitor", "description": "b"}],
                 pending_since_t=now - 1900)
     assert rig.decide() is True
-    note = rig.m._claude_hook_note.get("claude_x", "")
-    assert "백그라운드 작업 2개 실행 중" in note
+    assert "백그라운드 작업 2개 실행 중" in rig.sends[-1]
     rig.m.last_notification_time["claude_x"] = 0
     assert rig.decide() is False
     # A later wake-up stops with the same tasks still pending: same pause, no repeat.
@@ -193,10 +219,12 @@ def test_a_viewed_pane_is_muted_and_not_retried(rig):
     assert rig.m.last_notification_time["claude_x"] == 0   # no cooldown started
 
 
-def test_working_screen_holds_the_alert(rig):
+def test_working_screen_after_the_stop_holds_and_supersedes_it(rig):
+    # Reading WORKING well after the Stop means work went on after it; only a
+    # later Stop can be the completion (see test_blocked_stop_long_continuation).
     rig.stopped(ago=60)
     assert rig.decide(screen=S.WORKING) is False
-    assert rig.decide(screen=S.IDLE) is True
+    assert rig.decide(screen=S.IDLE) is False
 
 
 def test_a_constantly_repainting_screen_does_not_block_the_hook_alert(rig):
@@ -292,16 +320,7 @@ def test_waiting_alert_on_a_stopped_turn_absorbs_the_completion(rig, monkeypatch
 def test_cap_note_reaches_the_notifier(rig):
     rig.stopped(ago=100, bg_count=3, pending_since_t=time.time() - 4000)
     assert rig.decide() is True
-    fake = MagicMock()
-    fake.return_value.send_work_completion_notification.return_value = True
-    with patch.object(mm, "SmartNotifier", fake), \
-         patch.object(mm.session_manager, "get_active_session", return_value="a"), \
-         patch.object(mm.session_manager, "switch_session"), \
-         patch.object(rig.m.state_analyzer, "get_screen_content", return_value=""), \
-         patch.object(rig.m, "_log_scraping_event"):
-        rig.m.send_completion_notification("claude_x")
-    kwargs = fake.return_value.send_work_completion_notification.call_args.kwargs
-    assert "백그라운드 작업 3개 실행 중" in kwargs["note"]
+    assert "백그라운드 작업 3개 실행 중" in rig.sends[-1]
     assert "claude_x" not in rig.m._claude_hook_note
 
 
@@ -356,3 +375,167 @@ def test_cap_note_is_valid_legacy_markdown(rig):
     assert kind == "cap"
     assert legacy_markdown_ok(note)
     assert "localbash" in note and "예약 작업 1개" in note
+
+
+
+# --- review fixes ---------------------------------------------------------------
+
+def test_blocked_stop_long_continuation(rig):
+    # (1) The Stop at t-120 was blocked by a Stop hook; Claude has been working
+    # since (a continuation fires no UserPromptSubmit). One poll reads IDLE mid-run.
+    rig.stopped(ago=120)
+    assert rig.decide(screen=S.WORKING) is False
+    assert rig.decide(screen=S.IDLE) is False
+    # The continuation ends in its own Stop: that one is the completion (its
+    # WORKING readings came before it).
+    rig.m._claude_working_seen_at["claude_x"] = time.time() - 55
+    rig.stopped(ago=50)
+    assert rig.decide(screen=S.IDLE) is True
+
+
+def test_working_right_at_the_stop_does_not_supersede_it(rig):
+    # The screen still read WORKING in the poll just before the Stop was written.
+    rig.stopped(ago=60)
+    rig.m._claude_working_seen_at["claude_x"] = time.time() - 61
+    assert rig.decide() is True
+
+
+def test_the_hook_path_needs_the_screen_to_stay_non_working_a_moment(rig):
+    rig.stopped(ago=60)
+    rig.decide(screen=S.WORKING)            # an old reading; clears the settle window
+    rig.m._claude_working_seen_at["claude_x"] = time.time() - 70
+    assert rig.decide(screen=S.IDLE, settle=False) is False   # first non-WORKING poll
+    rig.m._claude_nonworking_since["claude_x"] = time.time() - 7
+    assert rig.decide(screen=S.IDLE, settle=False) is True
+
+
+def test_unseen_old_stop_after_long_working_screen(rig):
+    # (2) The monitor has been up an hour; a session it never evaluated before
+    # (new session, or first after install) has a Stop 700s old: announce it.
+    rig.m._started_at = time.time() - 3600
+    rig.stopped(ago=700)
+    rig.m.last_state["claude_x"] = S.WORKING
+    assert rig.decide(screen=S.IDLE) is True
+
+
+def test_a_failed_send_is_retried_after_the_cooldown(rig):
+    # (3) Nothing is marked announced until the message went out.
+    rig.stopped(ago=60)
+    rig.send_ok = False
+    assert rig.decide() is True
+    assert "stop_t" not in rig.m._claude_hook_alerts.get("claude_x", {})
+    rig.send_ok = True
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide() is True
+    assert len(rig.sends) == 2
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide() is False
+
+
+def test_a_queued_send_counts_as_sent(rig):
+    rig.stopped(ago=60)
+    with patch.object(rig, "send_ok", False):
+        orig = rig.send
+
+        def queued(s="claude_x"):
+            fake = MagicMock()
+            fake.return_value.last_send_queued = True
+            fake.return_value.send_work_completion_notification.return_value = False
+            with patch.object(mm, "SmartNotifier", fake), \
+                 patch.object(mm.session_manager, "get_active_session", return_value="a"), \
+                 patch.object(mm.session_manager, "switch_session"), \
+                 patch.object(rig.m, "_log_scraping_event"):
+                rig.m.send_completion_notification(s)
+        rig.send = queued
+        assert rig.decide() is True
+        rig.send = orig
+    assert rig.m._claude_hook_alerts["claude_x"]["stop_t"]
+
+
+def test_a_waiting_alert_before_the_stop_is_written_absorbs_that_stop(rig, monkeypatch):
+    # (4) The screen asked for input; the async Stop lands a moment later.
+    monkeypatch.setenv("CTB_CLAUDE_DONE_GRACE_S", "0")
+    now = time.time()
+    rig.write(event="UserPromptSubmit", last_start_t=now - 30, last_stop_t=None)
+    assert rig.decide(screen=S.WAITING_INPUT, previous=S.WORKING) is True
+    rig.stopped(ago=0)
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide(screen=S.IDLE) is False
+    assert len(rig.sends) == 1
+
+
+def test_a_waiting_alert_mid_turn_does_not_absorb_the_real_end(rig, monkeypatch):
+    # A permission prompt mid-turn; the person answers and the turn goes on.
+    monkeypatch.setenv("CTB_CLAUDE_DONE_GRACE_S", "0")
+    now = time.time()
+    rig.write(event="UserPromptSubmit", last_start_t=now - 30, last_stop_t=None)
+    assert rig.decide(screen=S.WAITING_INPUT, previous=S.WORKING) is True
+    rig.decide(screen=S.WORKING)
+    rig.stopped(ago=0)
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide(screen=S.IDLE) is True
+
+
+def test_an_error_alert_before_the_stop_absorbs_it(rig, monkeypatch):
+    monkeypatch.setenv("CTB_CLAUDE_DONE_GRACE_S", "0")
+    now = time.time()
+    rig.write(event="UserPromptSubmit", last_start_t=now - 30, last_stop_t=None)
+    rig.m.last_screen_change_time["claude_x"] = now - 600
+    assert rig.decide(screen=S.ERROR, previous=S.WORKING) is True
+    rig.stopped(ago=0)
+    rig.m.last_notification_time["claude_x"] = 0
+    assert rig.decide(screen=S.IDLE) is False
+
+
+def test_a_claude_pane_only_trusts_its_own_pid(rig):
+    # (5) The pane process is Claude itself: a nested `claude -p` it exec'd
+    # is its direct child and must not be taken for it.
+    rig.claude_pids = {rig.pane_pid}
+    rig.stopped(ago=60)                                  # written by a child of the pane
+    assert chs.find_current([(PANE, rig.pane_pid)]) is None
+    rig.stopped(ago=60, pid=rig.pane_pid)
+    assert chs.find_current([(PANE, rig.pane_pid)]).pid == rig.pane_pid
+
+
+def test_the_oldest_child_is_the_panes_claude(tmp_path, monkeypatch):
+    monkeypatch.setenv("CTB_CLAUDE_HOOK_DIR", str(tmp_path))
+    monkeypatch.setattr(chs, "_is_claude", lambda pid: False)
+    old = subprocess.Popen(["sleep", "30"])
+    time.sleep(0.05)
+    young = subprocess.Popen(["sleep", "30"])
+    try:
+        for pid, t in ((old.pid, 1.0), (young.pid, 2.0)):
+            (tmp_path / ("9.%d.json" % pid)).write_text(json.dumps(
+                {"pid": pid, "event": "Stop", "t": t, "last_stop_t": t}))
+        assert chs.find_current([(PANE, os.getpid())]).pid == old.pid
+    finally:
+        old.kill(); young.kill(); old.wait(); young.wait()
+
+
+def test_exit_leaves_no_hold_to_fire_on_the_bare_shell(rig):
+    # (6) Mid-turn, the screen flickers WORKING -> IDLE while the hook is in charge.
+    now = time.time()
+    rig.write(event="UserPromptSubmit", last_start_t=now - 30, last_stop_t=None)
+    rig.m.last_screen_change_time["claude_x"] = now      # unstable: branch 1 would hold
+    assert rig.decide(previous=S.WORKING) is False
+    assert "claude_x" not in rig.m._pending_completion
+    # /exit: the Claude is gone, so is its hook file; the pane is a bare shell.
+    for f in rig.hook_dir.iterdir():
+        f.unlink()
+    rig.m.last_screen_change_time["claude_x"] = now - 600
+    assert rig.decide(screen=S.IDLE) is False
+
+
+def test_panes_are_the_one_the_screen_logic_reads(rig):
+    # (7) tmux resolves `-t <session>` to the active pane, like capture-pane does.
+    m = MultiSessionMonitor()
+    calls = []
+
+    def fake(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "%5\t123\n", "")
+    with patch.object(mm.subprocess, "run", fake):
+        assert m._claude_panes("claude_x") == [("%5", 123)]
+    assert calls[0][:2] == ["tmux", "display-message"]
+    assert "-s" not in calls[0]
+    assert calls[0][calls[0].index("-t") + 1] == "claude_x"
