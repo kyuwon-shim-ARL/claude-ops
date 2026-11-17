@@ -113,6 +113,10 @@ def _no_live_system(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "pane_has_codex", lambda name: False)
     # Read for every codex session each poll; "no hook" is the harmless default.
     monkeypatch.setattr(server, "_codex_hook_state", lambda name: None)
+    # Read for a Claude session with a completion; "no hook-managed Claude" is the
+    # harmless default, and the monitor's published decisions go to a temp file.
+    monkeypatch.setattr(server, "claude_hook_pid", lambda name: None)
+    monkeypatch.setenv("CTB_CLAUDE_COMPLETIONS_FILE", str(tmp_path / "claude-completions.json"))
     # _poll_sessions calls this once per poll to find bash-only sessions; the
     # harmless default is "none", same reasoning as pane_command above.
     monkeypatch.setattr(server, "shell_sessions", lambda *a, **k: set())

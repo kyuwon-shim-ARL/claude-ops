@@ -38,6 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
+from .claude_hook import hook_pid as claude_hook_pid, published as published_completions
 from .codex_state import HookState, combine, hook_state_path, read_hook_state, title_state
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
@@ -400,6 +401,11 @@ _title_working: Dict[str, bool] = {}
 # session -> where its current completion_at came from: "hook" | "title" | "screen".
 # Lives beside _completion_times (same lifetime); the probe tuple stays 12 wide.
 _completion_sources: Dict[str, str] = {}
+# Claude sessions whose completions the Telegram monitor decides from Claude
+# Code's hooks (#28); see claude_hook.py. The screen never pushes for those.
+_claude_hook_managed: Dict[str, bool] = {}
+_claude_hook_applied: Dict[str, float] = {}   # session -> last published stop_t taken over
+_completion_notes: Dict[str, str] = {}        # session -> note of a published "cap" completion
 # A spinner title that stopped moving is not a witness. _title_seen counts how
 # many consecutive probes saw the exact same title; _title_stale holds the title
 # string being ignored (until it changes); _title_since is when the current
@@ -461,6 +467,33 @@ def _pane_title(name: str) -> Optional[str]:
     except (subprocess.TimeoutExpired, OSError):
         return None
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
+
+
+def _apply_published_completion(name: str, state: SessionState, now: float) -> None:
+    """Take over a completion the monitor decided for a hook-managed Claude.
+
+    The hook-based decision (a Stop with nothing pending, after a grace) is
+    the only one that pushes for such a session; whatever the screen derived
+    stays on the card but is marked "screen". Costs tmux/ps calls, so only
+    asked when there is a completion or a published decision to look at.
+    """
+    pub = published_completions().get(name)
+    fresh = (isinstance(pub, dict) and isinstance(pub.get("stop_t"), (int, float))
+             and isinstance(pub.get("decided_at"), (int, float))
+             and 0 <= now - pub["decided_at"] < _FRESH_TTL)
+    if not fresh and name not in _completion_times:
+        _claude_hook_managed.pop(name, None)
+        return
+    pid = claude_hook_pid(name)
+    _claude_hook_managed[name] = pid is not None
+    if (pid is None or not fresh or pub.get("pid") != pid
+            or state == SessionState.WORKING
+            or pub["stop_t"] <= _claude_hook_applied.get(name, 0)):
+        return
+    _claude_hook_applied[name] = pub["stop_t"]
+    _completion_times[name] = pub["stop_t"]
+    _completion_sources[name] = "hook"
+    _completion_notes[name] = pub.get("note") or ""
 
 
 def _probe_session(name: str) -> tuple:
@@ -590,6 +623,9 @@ def _probe_session(name: str) -> tuple:
         del _completion_times[name]
         _completion_sources.pop(name, None)
 
+    if agent_of(name) == "claude":
+        _apply_published_completion(name, state, now)
+
     # Stall detection: track when WORKING state started
     if state == SessionState.WORKING:
         if name not in _working_since:
@@ -678,6 +714,10 @@ def _completion_body(entry: Dict[str, Any]) -> str:
         extras.append(f"ctx {context}%")
     if extras:
         lines.append(" · ".join(extras))
+    # A long pause the monitor announced anyway says what is still running.
+    note = _one_line(entry.get("completion_note") or "", 200)
+    if note:
+        lines.append(note)
 
     return "\n".join(lines) or "작업을 마쳤습니다"
 
@@ -814,6 +854,11 @@ def _push_completions(session_list: list) -> None:
                           else entry.get("state_source"))
                 if source not in ("hook", "title"):
                     continue
+            # A Claude whose completions the monitor decides from its hooks:
+            # the screen mistakes a pause for background tasks for an end.
+            if (entry.get("agent") == "claude" and entry.get("hook_managed")
+                    and entry.get("completion_source") != "hook"):
+                continue
             if _pushed_completions.get(name) == completed_at:
                 continue
             _pushed_completions[name] = completed_at
@@ -876,7 +921,8 @@ def _poll_sessions() -> Dict[str, Any]:
     # inherit the old one's title flags (a screen-only completion would then
     # read as title-observed and be pushed).
     live = set(sessions)
-    for d in (_title_working, _completion_sources, _title_since, _title_stale, _title_seen):
+    for d in (_title_working, _completion_sources, _title_since, _title_stale, _title_seen,
+              _claude_hook_managed, _claude_hook_applied, _completion_notes):
         for gone in [n for n in d if n not in live]:
             d.pop(gone, None)
 
@@ -974,6 +1020,9 @@ def _poll_sessions() -> Dict[str, Any]:
             # a screen-only one can fire mid-turn while the final answer streams.
             "completion_source": (_completion_sources.get(name)
                                   if _completion_times.get(name) else None),
+            "hook_managed": _claude_hook_managed.get(name, False),
+            "completion_note": (_completion_notes.get(name, "")
+                                if _completion_sources.get(name) == "hook" else ""),
         }
         session_list.append(entry)
 
