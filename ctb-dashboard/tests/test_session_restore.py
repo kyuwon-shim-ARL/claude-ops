@@ -232,3 +232,53 @@ def test_a_plain_named_session_that_trashed_a_worktree_comes_back(tmp_path, monk
     assert (wt / "src" / "draft.txt").read_text() == "unsaved idea"
     assert launched == [("claude_land", str(wt / "src"))]
     assert sr.peek(h) == []
+
+
+# --- Codex (user report 2026-11-24: Ctrl+Shift+Q brought Claude back, never Codex)
+
+def test_describe_reads_a_codex_worktree_out_of_the_name():
+    e = sr.describe("codex_land_wt_auction", path="/p/land/.claude/worktrees/auction")
+    assert e["project"] == "land" and e["worktree"] == "auction"
+    assert e["agent"] == "codex"
+    assert "agent" not in sr.describe("claude_ops", path="/p/ops")
+
+
+def test_a_codex_session_comes_back_in_place(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    d = tmp_path / "proj"
+    d.mkdir()
+    launched = []
+    monkeypatch.setattr(sr, "launch_session", lambda s, cwd: launched.append((s, str(cwd))))
+    sr.record(p, {"session": "codex_proposal", "path": str(d)})
+    out = sr.restore_last(p, live=set)
+    assert out["session"] == "codex_proposal" and out["status"] == "created"
+    assert launched == [("codex_proposal", str(d))]
+    assert sr.peek(p) == []
+
+
+def test_a_codex_worktree_whose_directory_is_gone_is_made_again_as_codex(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    calls = []
+    monkeypatch.setattr(sr, "create_session",
+                        lambda **kw: calls.append(kw) or {"status": "created", "path": "/x"})
+    sr.record(p, sr.describe("codex_land_wt_auction", path=str(tmp_path / "gone")))
+    out = sr.restore_last(p, live=set)
+    assert out["session"] == "codex_land_wt_auction"
+    assert calls == [{"project": "land", "worktree": "auction", "agent": "codex"}]
+
+
+def test_a_trashed_codex_worktree_moves_home_and_relaunches(tmp_path, monkeypatch):
+    p = str(tmp_path / "h.json")
+    trash = tmp_path / "trash" / "auction"
+    trash.mkdir(parents=True)
+    home = tmp_path / "wt" / "auction"
+    moved, launched = [], []
+    monkeypatch.setattr(sr, "_untrash", lambda t, o: moved.append((t, o)))
+    monkeypatch.setattr(sr, "launch_session", lambda s, cwd: launched.append((s, str(cwd))))
+    sr.record(p, {"session": "codex_land_wt_auction", "path": str(home),
+                  "project": "land", "worktree": "auction",
+                  "trashed_to": str(trash), "trashed_from": str(home)})
+    out = sr.restore_last(p, live=set)
+    assert out["status"] == "created"
+    assert moved == [(str(trash), str(home))]
+    assert launched == [("codex_land_wt_auction", str(home))]

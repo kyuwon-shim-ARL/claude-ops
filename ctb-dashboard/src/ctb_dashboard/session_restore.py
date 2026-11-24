@@ -3,8 +3,9 @@
 Every session the dashboard deletes -- from the trash or from Ctrl+Q -- is
 recorded first: its name, working directory, and how it was made. Restore
 pops the most recent one that is not already live and starts it again in
-the same directory; Claude resumes there with ``--continue`` when the
-directory has a transcript, so the conversation comes back with the pane.
+the same directory; Claude resumes there with ``--continue`` and Codex with
+``resume --last`` when the directory has a transcript, so the conversation
+comes back with the pane.
 One per call, newest first, the way a browser reopens closed tabs.
 
 A worktree that a forced delete parked in the trash (session_delete) comes
@@ -34,7 +35,7 @@ from .session_input import is_shell_session
 from .sessions import agent_of, get_session_path
 
 HISTORY_MAX = 20
-_WT_RE = re.compile(r"^claude_(?P<project>.+?)_wt_(?P<worktree>.+)$")
+_WT_RE = re.compile(r"^(?:claude|codex)_(?P<project>.+?)_wt_(?P<worktree>.+)$")
 
 
 def history_path(state_dir: str) -> str:
@@ -67,6 +68,8 @@ def describe(session: str, path: str | None = None) -> dict:
     shell = session.endswith("_sh") and is_shell_session(session)
     if shell:
         entry["shell"] = True
+    if agent_of(session) == "codex":
+        entry["agent"] = "codex"
     m = _WT_RE.match(session[:-len("_sh")] if shell else session)
     if m:
         entry["project"] = m.group("project")
@@ -94,35 +97,10 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
     """
     rows = _load(path)
     alive = live()
-    # Codex rows whose parked worktree is still on disk: they cannot be
-    # restored, but they are the only pointer to work that may be uncommitted,
-    # so they stay in the history (newest last, as recorded) and never block
-    # the older rows behind them.
-    parked: list[dict] = []
-    codex_error = None
-
-    def rest() -> list[dict]:
-        return rows + parked[::-1]
-
     while rows:
         entry = rows.pop()
         session = entry.get("session") or ""
         if session in alive:
-            continue
-        if agent_of(session) == "codex":
-            # Policy, not a missing launcher: launch_session can start Codex
-            # now, but restoring one would also need _WT_RE (claude_ only) and
-            # agent= passed through for worktree sessions.
-            trash = entry.get("trashed_to")
-            keep = bool(trash) and Path(trash).is_dir()
-            if keep:
-                parked.append(entry)
-            codex_error = codex_error or CreateError(
-                "restore_unsupported",
-                f"{session} 은(는) Codex 세션이라 복원할 수 없습니다 (아직 지원하지 않음). "
-                "Codex는 직접 다시 실행하세요."
-                + (f" 휴지통의 워크트리({trash})에 작업이 남아 있을 수 있습니다." if keep else ""),
-            )
             continue
         shell = bool(entry.get("shell"))
         launch = launch_shell_session if shell else launch_session
@@ -141,6 +119,8 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
                 kwargs = {"project": entry["project"], "worktree": entry["worktree"]}
                 if shell:
                     kwargs["shell"] = True
+                if agent_of(session) == "codex":
+                    kwargs["agent"] = "codex"
                 result = create_session(**kwargs)
                 out = {**entry, "status": result["status"], "path": result["path"]}
             else:
@@ -153,13 +133,11 @@ def restore_last(path: str, live: Callable[[], set]) -> dict | None:
             # Put it back: a failed restore must leave the session restorable
             # once whatever stood in the way is dealt with.
             rows.append(entry)
-            _save(path, rest())
+            _save(path, rows)
             raise
-        _save(path, rest())
+        _save(path, rows)
         return out
-    _save(path, rest())
-    if codex_error:
-        raise codex_error
+    _save(path, rows)
     return None
 
 
