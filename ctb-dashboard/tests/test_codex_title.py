@@ -257,3 +257,10 @@ def test_poll_prunes_title_state_of_vanished_sessions(monkeypatch):
             assert "codex_gone" not in d and "codex_b" in d
     finally:
         _clear_title_state()
+
+
+def test_a_codex_probe_carries_its_context_percent(probe):
+    # Live 2026-11-26: every codex_* entry had context_percent None -- the
+    # parser read the footer, but the probe returned before asking it.
+    entry = probe("working_statusline_no_cwd.txt", "⠸ text | proj")
+    assert entry[3] == 1                                # "Context 99% left"

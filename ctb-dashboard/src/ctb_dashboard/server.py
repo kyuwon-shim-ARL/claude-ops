@@ -676,8 +676,11 @@ def _probe_session(name: str) -> tuple:
 
     if agent_of(name) == "codex":
         # Everything below reads Claude Code's screen furniture or its
-        # per-project transcript; none of it exists for Codex (phase 1).
-        return (name, state.value, path, None, None, "", None, working_since,
+        # per-project transcript; none of it exists for Codex (phase 1) --
+        # except the context gauge, which Codex prints in its own footer.
+        context_percent = _state_analyzer.extract_context_percent(
+            _state_analyzer.get_screen_content(name, use_cache=True))
+        return (name, state.value, path, context_percent, None, "", None, working_since,
                 None, "", "", state_source)
 
     # Extract context percentage and last prompt from cached screen content
