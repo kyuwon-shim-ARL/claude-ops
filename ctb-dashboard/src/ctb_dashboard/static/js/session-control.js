@@ -374,6 +374,7 @@
        * strength even while its own session is working. */
       '#ctb-console .con-chip[data-busy]{opacity:.45}',
       '#ctb-console .con-chip>*{flex-shrink:0}',
+      '#ctb-console .con-keys,#ctb-console .con-keys-tools,#ctb-console .con-keys-nav{display:contents}',
       '#ctb-console .con-chip>.con-chip-name{flex-shrink:1;min-width:3.5em}',
       '#ctb-console .con-chip[data-busy][aria-current="true"]{opacity:1}',
       /* Marks where the rail switches between busy and not: a thin rule, with
@@ -513,9 +514,11 @@
       '#ctb-console .con-chip .ctb-slabel{display:none}',
       '#ctb-console .con-chip{max-width:62%}',
       '#ctb-console .con-chip[aria-current="true"]{max-width:78%}',
-      /* The walk keys stay on the desktop: on a 390px phone they left the box
-       * under 100px, and the rail above already steps between sessions. */
-      '#ctb-console .con-walk{display:none!important}',
+      /* Phone: the keys stack in two rows (tools over navigation) -- one row
+       * of seven left the box under 100px. */
+      '#ctb-console .con-keys{display:flex;flex-direction:column;gap:4px;flex-shrink:0}',
+      '#ctb-console .con-keys-tools,#ctb-console .con-keys-nav{display:flex;gap:4px;justify-content:flex-end}',
+      '#ctb-console .con-walk{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
       '#ctb-console .con-has-listen .con-mic,#ctb-console .con-has-listen .con-listen,#ctb-console .con-has-listen .con-clip{min-width:34px!important;width:34px}',
       '}',
       /* A key that changed the input box: the box line pulses once so the
@@ -1202,9 +1205,21 @@
 
     row.appendChild(input);
     row.appendChild(picker);
-    row.appendChild(clip);
-    row.appendChild(mic);
-    row.appendChild(listen);
+    /* The keys beside the box, in two groups: tools (files, mic, listen) and
+     * navigation (‹ › ⏎ >>o). One line on a desktop -- the groups are
+     * display:contents there -- and two stacked rows on a phone, so the walk
+     * keys fit without squeezing the box (2026-11-26). */
+    var keyCol = document.createElement('div');
+    keyCol.className = 'con-keys';
+    var tools = document.createElement('div');
+    tools.className = 'con-keys-tools';
+    var nav = document.createElement('div');
+    nav.className = 'con-keys-nav';
+    keyCol.appendChild(tools);
+    keyCol.appendChild(nav);
+    tools.appendChild(clip);
+    tools.appendChild(mic);
+    tools.appendChild(listen);
     /* ‹ › walk the rail one session at a time -- Ctrl/Cmd+[ and ] on a key.
      * 다음 (next) jumps to the most important idle one; these just step. */
     [[-1, 'prevSession', '이전 세션', '['], [1, 'nextSession', '다음 세션', ']']]
@@ -1219,12 +1234,13 @@
         b.style.display = 'inline-flex';
         b.style.alignItems = 'center';
         b.addEventListener('click', function () { walkSession(d[0], false); });
-        row.appendChild(b);
+        nav.appendChild(b);
       });
     /* Order ‹ › ⏎ >>o (2026-11-26): the usual loop is 다음 then Enter, so
      * Enter sits right beside 다음. */
-    row.appendChild(send);
-    row.appendChild(next);
+    nav.appendChild(send);
+    nav.appendChild(next);
+    row.appendChild(keyCol);
 
 
     /* The pause a selection causes was invisible: the tail simply stopped

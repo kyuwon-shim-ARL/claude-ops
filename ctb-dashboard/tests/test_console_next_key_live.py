@@ -332,18 +332,18 @@ def test_the_row_fits_a_phone_with_every_key_showing(five):
     five.wait_for_function(
         "() => getComputedStyle(document.querySelector('#ctb-console .con-mic')).display !== 'none'")
     boxes = five.evaluate(
-        "() => ['.con-clip', '.con-mic', '.con-send', '.con-next'].map(s => {"
+        "() => ['.con-clip', '.con-mic', '.con-walk-prev', '.con-walk-next', '.con-send', '.con-next'].map(s => {"
         "  const r = document.querySelector('#ctb-console ' + s).getBoundingClientRect();"
         "  return { s, left: r.left, right: r.right, top: r.top, w: r.width }; })")
     for b in boxes:
         assert b["w"] > 0, b
         assert b["left"] >= 0 and b["right"] <= 390, b
-    walk = five.evaluate(
-        "() => [...document.querySelectorAll('#ctb-console .con-walk')]"
-        ".map(e => getComputedStyle(e).display)")
-    assert walk == ["none", "none"], walk
-    tops = {round(b["top"]) for b in boxes}
-    assert len(tops) == 1, "the keys wrapped onto more than one line: %r" % boxes
+    # Two rows on a phone (2026-11-26): tools on top, ‹ › ⏎ >>o below.
+    tops = {b["s"]: round(b["top"]) for b in boxes}
+    assert tops[".con-clip"] == tops[".con-mic"] < tops[".con-send"], tops
+    assert tops[".con-walk-prev"] == tops[".con-walk-next"] == tops[".con-send"] == tops[".con-next"], tops
+    lefts = [b["left"] for b in boxes if b["s"] in (".con-walk-prev", ".con-walk-next", ".con-send", ".con-next")]
+    assert lefts == sorted(lefts), boxes
     width = five.eval_on_selector(BOX, "el => el.getBoundingClientRect().width")
     assert width >= 160, width
 
