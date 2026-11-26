@@ -93,13 +93,14 @@ def test_both_buttons_draw_the_same_icon(five):
 
 def test_it_sits_right_of_send_and_says_what_it_does(five):
     open_console(five, "claude_alpha")
-    # 전송, then the ‹ › walk keys (2026-11-26), then this one at the edge.
-    order = five.eval_on_selector(
-        SEND, "el => [el, el.nextElementSibling, el.nextElementSibling.nextElementSibling,"
-              " el.nextElementSibling.nextElementSibling.nextElementSibling]"
-              ".map(e => [...e.classList].find(c => ['con-send', 'con-walk-prev', 'con-walk-next', 'con-next'].includes(c)"
-              "))")
-    assert order == ["con-send", "con-walk-prev", "con-walk-next", "con-next"]
+    # ‹ › then 전송, then this one at the edge (2026-11-26): 다음 and Enter
+    # are the pair pressed in turn, so they sit side by side.
+    order = five.evaluate(
+        "() => [...document.querySelectorAll('#ctb-console .con-walk-prev, #ctb-console .con-walk-next,"
+        " #ctb-console .con-send, #ctb-console .con-next')]"
+        ".map(e => ['con-walk-prev', 'con-walk-next', 'con-send', 'con-next'].find(c => e.classList.contains(c)))")
+    assert order == ["con-walk-prev", "con-walk-next", "con-send", "con-next"]
+    assert five.eval_on_selector(SEND, "el => el.nextElementSibling.classList.contains('con-next')")
     same = five.evaluate(
         "() => { const a = document.querySelector('#ctb-console .con-rail-skip'),"
         "              b = document.querySelector('#ctb-console .con-next');"

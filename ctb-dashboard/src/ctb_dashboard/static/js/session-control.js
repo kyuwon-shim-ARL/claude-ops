@@ -1198,7 +1198,6 @@
     row.appendChild(clip);
     row.appendChild(mic);
     row.appendChild(listen);
-    row.appendChild(send);
     /* ‹ › walk the rail one session at a time -- Ctrl/Cmd+[ and ] on a key.
      * 다음 (next) jumps to the most important idle one; these just step. */
     [[-1, 'prevSession', '이전 세션', '['], [1, 'nextSession', '다음 세션', ']']]
@@ -1215,6 +1214,9 @@
         b.addEventListener('click', function () { walkSession(d[0], false); });
         row.appendChild(b);
       });
+    /* Order ‹ › ⏎ >>o (2026-11-26): the usual loop is 다음 then Enter, so
+     * Enter sits right beside 다음. */
+    row.appendChild(send);
     row.appendChild(next);
 
 
