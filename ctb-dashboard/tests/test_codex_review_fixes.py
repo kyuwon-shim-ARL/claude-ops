@@ -171,20 +171,20 @@ def test_focus_does_not_type_over_a_codex_running_under_a_claude_named_shell(mon
     assert tmux.started() == []
 
 
-# --- 6. restore cannot bring a codex session back (yet) ----------------------
+# --- 6. restore brings a codex session back as Codex ---------------------------
+# (It used to refuse; Codex restore landed 2026-11-24. The cases below pin the
+# new policy -- the full matrix is in test_session_restore.py.)
 
-def test_restore_refuses_a_codex_session_with_a_clear_message(tmp_path, monkeypatch):
+def test_restore_relaunches_a_codex_session_in_place(tmp_path, monkeypatch):
     p = str(tmp_path / "h.json")
     d = tmp_path / "proj"
     d.mkdir()
     launched = []
     monkeypatch.setattr(sr, "launch_session", lambda *a, **k: launched.append(a))
     sr.record(p, {"session": "codex_proj", "path": str(d)})
-    with pytest.raises(CreateError) as e:
-        sr.restore_last(p, live=set)
-    assert launched == []
-    assert "Codex" in e.value.message
-    # Refused once, not forever: it must not wedge the older entries behind it.
+    out = sr.restore_last(p, live=set)
+    assert out["session"] == "codex_proj"
+    assert launched == [("codex_proj", d)]
     assert sr.peek(p) == []
 
 
@@ -400,26 +400,31 @@ def test_a_codex_prompt_starting_with_a_bang_is_retried_while_stuck(monkeypatch)
     assert [k for k in keys if k[-1] == "Enter"].__len__() == si._ENTER_TRIES
 
 
-# A parked codex row waits; it does not block the older rows behind it.
+# A parked (trashed) codex worktree comes home and is relaunched, newest first.
 
-def test_a_parked_codex_row_does_not_block_an_older_claude_row(tmp_path, monkeypatch):
+def test_a_parked_codex_row_is_restored_before_an_older_claude_row(tmp_path, monkeypatch):
     p = str(tmp_path / "h.json")
-    old, new, parked = tmp_path / "old", tmp_path / "new", tmp_path / "parked"
-    for d in (old, new, parked):
+    old, parked = tmp_path / "old", tmp_path / "parked"
+    for d in (old, parked):
         d.mkdir()
-    launched = []
+    home = tmp_path / "home"
+    launched, moved = [], []
     monkeypatch.setattr(sr, "launch_session", lambda name, cwd: launched.append(name))
+    monkeypatch.setattr(sr, "_untrash", lambda t, o: moved.append((t, o)))
     sr.record(p, {"session": "claude_old", "path": str(old)})
-    sr.record(p, {"session": "codex_new", "path": str(new), "trashed_to": str(parked)})
+    sr.record(p, {"session": "codex_new", "path": str(home), "trashed_to": str(parked),
+                  "trashed_from": str(home)})
     out = sr.restore_last(p, live=set)
-    assert out["session"] == "claude_old" and launched == ["claude_old"]
-    assert [r["session"] for r in sr.peek(p)] == ["codex_new"]
+    assert out["session"] == "codex_new" and launched == ["codex_new"]
+    assert moved == [(str(parked), str(home))]
+    assert [r["session"] for r in sr.peek(p)] == ["claude_old"]
 
 
-def test_a_parked_codex_row_alone_raises_with_the_trash_path_and_stays(tmp_path, monkeypatch):
+def test_a_parked_codex_row_whose_home_is_taken_raises_and_stays(tmp_path, monkeypatch):
     p = str(tmp_path / "h.json")
     parked = tmp_path / "parked"
     parked.mkdir()
+    monkeypatch.setattr(sr, "launch_session", lambda *a: pytest.fail("must not launch"))
     sr.record(p, {"session": "codex_new", "path": str(tmp_path), "trashed_to": str(parked)})
     with pytest.raises(CreateError) as e:
         sr.restore_last(p, live=set)
@@ -427,11 +432,13 @@ def test_a_parked_codex_row_alone_raises_with_the_trash_path_and_stays(tmp_path,
     assert len(sr.peek(p)) == 1
 
 
-def test_a_codex_row_whose_trash_is_gone_is_dropped(tmp_path):
+def test_a_codex_row_whose_trash_is_gone_relaunches_in_its_directory(tmp_path, monkeypatch):
     p = str(tmp_path / "h.json")
+    launched = []
+    monkeypatch.setattr(sr, "launch_session", lambda name, cwd: launched.append((name, cwd)))
     sr.record(p, {"session": "codex_new", "path": str(tmp_path), "trashed_to": str(tmp_path / "gone")})
-    with pytest.raises(CreateError):
-        sr.restore_last(p, live=set)
+    out = sr.restore_last(p, live=set)
+    assert out["session"] == "codex_new" and launched == [("codex_new", tmp_path)]
     assert sr.peek(p) == []
 
 

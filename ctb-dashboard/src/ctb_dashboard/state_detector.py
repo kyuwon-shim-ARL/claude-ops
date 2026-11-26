@@ -395,6 +395,8 @@ class SessionStateAnalyzer:
         self._context_native_re = re.compile(
             r'Context left until auto-compact:\s*(\d+)%'
         )
+        # Codex footer: "Context 53% left · weekly 70% left · ..." (remaining)
+        self._context_codex_re = re.compile(r'(?<!\w)Context (\d{1,3})% left\b')
 
     def get_screen_content(self, session_name: str, use_cache: bool = True) -> Optional[str]:
         """
@@ -1088,6 +1090,14 @@ class SessionStateAnalyzer:
             if m:
                 remaining = int(m.group(1))
                 return min(100, max(0, 100 - remaining))
+
+        # Codex: its footer, also a remaining figure. A pane taller than its
+        # content pads the bottom with blank rows, so count only real lines.
+        filled = [ln for ln in lines if ln.strip()]
+        for line in reversed(filled[-15:]):
+            m = self._context_codex_re.search(line)
+            if m:
+                return min(100, max(0, 100 - int(m.group(1))))
 
         return None
 

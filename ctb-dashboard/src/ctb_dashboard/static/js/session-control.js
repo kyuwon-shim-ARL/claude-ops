@@ -373,6 +373,8 @@
        * machine is doing. The chip you are actually looking at stays full
        * strength even while its own session is working. */
       '#ctb-console .con-chip[data-busy]{opacity:.45}',
+      '#ctb-console .con-chip>*{flex-shrink:0}',
+      '#ctb-console .con-chip>.con-chip-name{flex-shrink:1;min-width:3.5em}',
       '#ctb-console .con-chip[data-busy][aria-current="true"]{opacity:1}',
       /* Marks where the rail switches between busy and not: a thin rule, with
        * a chip count on the side that needs a look. Decoration only -- it
@@ -506,6 +508,11 @@
       /* Six keys beside the box would leave it under 130px on a 390px phone;
        * the three small ones give a little, and the gaps close up. */
       '#ctb-console .con-inrow{gap:4px!important}',
+      /* Rail chips: the dot already says the state, so the word goes; the
+       * open session's chip may grow, so the one you are on reads in full. */
+      '#ctb-console .con-chip .ctb-slabel{display:none}',
+      '#ctb-console .con-chip{max-width:62%}',
+      '#ctb-console .con-chip[aria-current="true"]{max-width:78%}',
       /* The walk keys stay on the desktop: on a 390px phone they left the box
        * under 100px, and the rail above already steps between sessions. */
       '#ctb-console .con-walk{display:none!important}',
@@ -2606,6 +2613,10 @@
     if (ctxTitleWord) chip.title += ' · ' + ctxTitleWord;
 
     var text = document.createElement('span');
+    /* The name is the last thing on the chip to give way: every other part
+     * keeps its size (flex-shrink:0 below) and the name keeps at least a few
+     * letters. On a phone it was the part squeezed to nothing (2026-11-26). */
+    text.className = 'con-chip-name';
     text.style.cssText = 'min-width:0;white-space:nowrap;overflow:hidden;' +
       'text-overflow:ellipsis;';
     text.textContent = item.branch ? item.label + ' ⎇' + item.branch : item.label;
@@ -7337,11 +7348,11 @@
         }
         if (r.status === 200) {
           state.sentAt = Date.now();
-          /* Only the sent text's draft: what was typed since is a new one. */
-          if (state.drafts[sent] === text) {
-            delete state.drafts[sent];
-            saveDrafts();
-          }
+          /* Only the sent text's draft: what was typed since is a new one.
+           * Saved either way -- saveDrafts is also what purges a shell
+           * session's stored draft, and a send is when that must happen. */
+          if (state.drafts[sent] === text) delete state.drafts[sent];
+          saveDrafts();
           // confirmed:false means tmux accepted it but the pane did not change.
           // Say so instead of implying it landed.
           /* The text reached the session's box but would not leave it. Said

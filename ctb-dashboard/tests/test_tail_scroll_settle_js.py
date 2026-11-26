@@ -203,7 +203,9 @@ def test_the_only_q1_session_open_goes_nowhere():
 def test_brackets_are_bound_and_backquote_is_gone():
     js = CONSOLE_JS.read_text()
     assert "'BracketLeft'" in js and "'BracketRight'" in js
-    assert "stepSession(dir, e.shiftKey)" in js
+    # The bracket handler and the ‹ › keys share walkSession (2026-11-26).
+    assert "walkSession(dir, e.shiftKey)" in js
+    assert "stepSession(dir, urgentOnly)" in js
     assert "Backquote" not in js and "e.key !== '`'" not in js
 
 
