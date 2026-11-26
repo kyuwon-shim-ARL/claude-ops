@@ -273,6 +273,9 @@
     up: 'M12 19V5M5 12l7-7 7 7',
     down: 'M12 5v14M5 12l7 7 7-7',
     left: 'M19 12H5M12 5l-7 7 7 7',
+    /* Shaftless, like `next`: a walk between sessions, not an arrow key. */
+    prevSession: 'M14.5 6l-6 6 6 6',
+    nextSession: 'M9.5 6l6 6-6 6',
     right: 'M5 12h14M12 5l7 7-7 7',
     first: 'M5 5v14M20 12H9M14 7l-5 5 5 5',
     backspace: 'M8 5h12v14H8L3 12zM11 9l5 6M16 9l-5 6',
@@ -503,6 +506,9 @@
       /* Six keys beside the box would leave it under 130px on a 390px phone;
        * the three small ones give a little, and the gaps close up. */
       '#ctb-console .con-inrow{gap:4px!important}',
+      /* The walk keys stay on the desktop: on a 390px phone they left the box
+       * under 100px, and the rail above already steps between sessions. */
+      '#ctb-console .con-walk{display:none!important}',
       '#ctb-console .con-has-listen .con-mic,#ctb-console .con-has-listen .con-listen,#ctb-console .con-has-listen .con-clip{min-width:34px!important;width:34px}',
       '}',
       /* A key that changed the input box: the box line pulses once so the
@@ -1101,11 +1107,9 @@
     /* The word on a desktop, the arrow alone on a phone: with the mic beside
      * it the row was three controls wide and the box had shrunk to a slot.
      * Both keys are 40px on a phone, so the box keeps most of its width. */
+    /* Icon only, everywhere (2026-11-26): the words took the room the
+     * session walk keys below needed. */
     send.appendChild(icon('enter', 16));
-    var sendLabel = document.createElement('span');
-    sendLabel.className = 'con-key-label';
-    sendLabel.textContent = '전송';
-    send.appendChild(sendLabel);
     send.setAttribute('aria-label', '프롬프트 전송');
     send.title = '전송 (Enter)';
     styleBtn(send, 'primary');
@@ -1124,10 +1128,6 @@
      * it. Hidden in the VSCode webview with the clip, whose console is read-
      * only; railSkip stays there, since walking the rail still works. */
     var next = makeJumpKey(16);
-    var nextLabel = document.createElement('span');
-    nextLabel.className = 'con-key-label';
-    nextLabel.textContent = '다음';
-    next.appendChild(nextLabel);
     styleBtn(next, '');
     next.classList.add('con-next');   /* after styleBtn -- it rewrites className */
     next.style.display = IS_VSCODE ? 'none' : 'inline-flex';
@@ -1199,6 +1199,22 @@
     row.appendChild(mic);
     row.appendChild(listen);
     row.appendChild(send);
+    /* ‹ › walk the rail one session at a time -- Ctrl/Cmd+[ and ] on a key.
+     * 다음 (next) jumps to the most important idle one; these just step. */
+    [[-1, 'prevSession', '이전 세션', '['], [1, 'nextSession', '다음 세션', ']']]
+      .forEach(function (d) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.appendChild(icon(d[1], 16));
+        b.title = d[2] + ' (' + (IS_MAC ? '⌘' : 'Ctrl') + '+' + d[3] + ')';
+        b.setAttribute('aria-label', d[2]);
+        styleBtn(b, '');
+        b.classList.add('con-walk', d[0] < 0 ? 'con-walk-prev' : 'con-walk-next');
+        b.style.display = 'inline-flex';
+        b.style.alignItems = 'center';
+        b.addEventListener('click', function () { walkSession(d[0], false); });
+        row.appendChild(b);
+      });
     row.appendChild(next);
 
 
@@ -3544,7 +3560,12 @@
     if (!dir) return;
     if (!accelHeld(e)) return;
     e.preventDefault();
-    var item = stepSession(dir, e.shiftKey);
+    walkSession(dir, e.shiftKey);
+  });
+
+  /* One step along the rail: the bracket keys and the input row's ‹ ›. */
+  function walkSession(dir, urgentOnly) {
+    var item = stepSession(dir, urgentOnly);
     if (!item || (hintOrder && !inCatalog(item.name))) return;
     if (item.name === state.session) return;
     /* Closed console in the VSCode webview: the same rule the digits follow --
@@ -3552,7 +3573,7 @@
     if (!state.session && IS_VSCODE && window.ctbFocusSession
         && window.ctbFocusSession(item.name)) return;
     show(item.name, true);
-  });
+  }
 
   /* Sessions this console has just sent something to, by name, each holding
    * the timer that lets it go.
@@ -7283,6 +7304,21 @@
      * that is no longer the same text. */
     state.sent = { session: sent, text: text };
     markJustSent(sent);
+    /* The box empties now, not when the answer lands: typing straight after
+     * Enter used to land behind the sent text and be wiped with it when the
+     * send returned (2026-11-26). The draft stays until the send is
+     * confirmed, so a refusal can still put the text back. */
+    el.input.value = '';
+    /* A send that did not go in hands its text back -- ahead of anything
+     * typed since, on its own line, in whichever session it was for. */
+    var giveBack = function () {
+      var cur = state.session === sent ? el.input.value
+        : (state.drafts[sent] !== text ? state.drafts[sent] || '' : '');
+      var back = cur ? text + '\n' + cur : text;
+      if (state.session === sent) el.input.value = back;
+      state.drafts[sent] = back;
+      saveDrafts();
+    };
 
     post('/prompt', shell ? { text: text, shell: true } : { text: text })
       .then(function (res) {
@@ -7293,12 +7329,17 @@
       .then(function (r) {
         /* Refused, whatever the reason: nothing went in, so the session is
          * as idle as it reads. A bash resend below marks it again. */
-        if (r.status !== 200) clearJustSent(sent);
+        if (r.status !== 200) {
+          clearJustSent(sent);
+          giveBack();
+        }
         if (r.status === 200) {
           state.sentAt = Date.now();
-          delete state.drafts[sent];
-          saveDrafts();
-          if (state.session === sent) el.input.value = '';
+          /* Only the sent text's draft: what was typed since is a new one. */
+          if (state.drafts[sent] === text) {
+            delete state.drafts[sent];
+            saveDrafts();
+          }
           // confirmed:false means tmux accepted it but the pane did not change.
           // Say so instead of implying it landed.
           /* The text reached the session's box but would not leave it. Said
@@ -7353,6 +7394,7 @@
       })
       .catch(function () {
         clearJustSent(sent);
+        giveBack();
         say('네트워크 오류', 'var(--con-err)');
       })
       .then(function () {

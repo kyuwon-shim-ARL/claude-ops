@@ -156,6 +156,9 @@ def open_board(theme=None, init=None, touch=False, mic=False):
         # Set to a list to hold /brief answers: each request lands there as a
         # route, to be fulfilled by the test when it wants the answer to arrive.
         page.ctb_hold_briefs = None
+        # Set to a list to hold /prompt answers the same way: the test
+        # releases each one with route.fulfill when it wants the send to land.
+        page.ctb_hold_prompts = None
         page.ctb_stream = STREAM
         page.ctb_hung = []
         page.ctb_pin_reads_to_fail = PIN_READS_TO_FAIL
@@ -299,6 +302,10 @@ def open_board(theme=None, init=None, touch=False, mic=False):
                     page.ctb_hung.append(r)
                     return None
                 return r.abort()
+            if (path.startswith("/api/sessions/") and path.endswith("/prompt")
+                    and page.ctb_hold_prompts is not None):
+                page.ctb_hold_prompts.append(r)
+                return None
             if path.startswith("/api/sessions/") and path.endswith("/key"):
                 # What key the console actually asked tmux for. "a request was
                 # made" is not the assertion worth making about a key.

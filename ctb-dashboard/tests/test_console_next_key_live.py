@@ -93,8 +93,13 @@ def test_both_buttons_draw_the_same_icon(five):
 
 def test_it_sits_right_of_send_and_says_what_it_does(five):
     open_console(five, "claude_alpha")
-    assert five.eval_on_selector(SEND, "el => el.nextElementSibling.classList.contains('con-next')")
-    assert five.eval_on_selector(NEXT, "el => el.querySelector('.con-key-label').textContent") == "다음"
+    # 전송, then the ‹ › walk keys (2026-11-26), then this one at the edge.
+    order = five.eval_on_selector(
+        SEND, "el => [el, el.nextElementSibling, el.nextElementSibling.nextElementSibling,"
+              " el.nextElementSibling.nextElementSibling.nextElementSibling]"
+              ".map(e => [...e.classList].find(c => ['con-send', 'con-walk-prev', 'con-walk-next', 'con-next'].includes(c)"
+              "))")
+    assert order == ["con-send", "con-walk-prev", "con-walk-next", "con-next"]
     same = five.evaluate(
         "() => { const a = document.querySelector('#ctb-console .con-rail-skip'),"
         "              b = document.querySelector('#ctb-console .con-next');"
@@ -332,6 +337,10 @@ def test_the_row_fits_a_phone_with_every_key_showing(five):
     for b in boxes:
         assert b["w"] > 0, b
         assert b["left"] >= 0 and b["right"] <= 390, b
+    walk = five.evaluate(
+        "() => [...document.querySelectorAll('#ctb-console .con-walk')]"
+        ".map(e => getComputedStyle(e).display)")
+    assert walk == ["none", "none"], walk
     tops = {round(b["top"]) for b in boxes}
     assert len(tops) == 1, "the keys wrapped onto more than one line: %r" % boxes
     width = five.eval_on_selector(BOX, "el => el.getBoundingClientRect().width")
