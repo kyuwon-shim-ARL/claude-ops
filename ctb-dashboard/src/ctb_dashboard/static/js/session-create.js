@@ -221,8 +221,14 @@
     el.list.setAttribute('role', 'listbox');
     el.list.style.cssText = 'margin-top:8px;max-height:190px;overflow:auto;' +
       'border:1px solid rgba(255,255,255,0.08);border-radius:12px;';
+    /* What Enter will do next, in words: picking and starting are two
+     * presses of the same key, and without this the second one was a guess. */
+    el.hint = document.createElement('div');
+    el.hint.id = 'new-session-hint';
+    el.hint.style.cssText = 'margin-top:6px;font-size:11px;color:#8b85a0;';
     el.existingPane.appendChild(el.search);
     el.existingPane.appendChild(el.list);
+    el.existingPane.appendChild(el.hint);
 
     /* new-project pane */
     el.newPane = document.createElement('div');
@@ -517,10 +523,32 @@
       ? !!item.codex_session_exists : !!item.session_exists;
   }
 
+  /* The box holding exactly the pick is a display, not a search: the whole
+   * list stays up so the arrows can still reach another project. */
+  function query() {
+    var v = el.search ? el.search.value : '';
+    return state.project && v === state.project ? '' : v;
+  }
+
+  function renderHint() {
+    if (!el.hint) return;
+    var at = state.filtered[state.cursor];
+    if (at && at.name !== state.project) {
+      el.hint.textContent = 'Enter: ' + at.name + ' \uc120\ud0dd \u00b7 \u2191\u2193 \uc774\ub3d9'
+        + (state.project ? ' \u00b7 \ud604\uc7ac \u2713 ' + state.project : '');
+    } else if (state.project) {
+      el.hint.textContent = '\u2713 ' + state.project
+        + ' \u2014 Enter: \uc2dc\uc791 \u00b7 \u2191\u2193: \ub2e4\ub978 \ud504\ub85c\uc81d\ud2b8 \u00b7 \uc785\ub825: \ub2e4\uc2dc \uac80\uc0c9';
+    } else {
+      el.hint.textContent = '\u2191\u2193 \uc774\ub3d9 \u00b7 Enter \uc120\ud0dd \u00b7 \ud55c \ubc88 \ub354 Enter \uc2dc\uc791';
+    }
+  }
+
   function renderProjectList() {
-    var items = filterProjects(state.projects, el.search.value);
+    var items = filterProjects(state.projects, query());
     state.filtered = items;
     if (state.cursor >= items.length) state.cursor = 0;
+    renderHint();
     el.list.textContent = '';
     if (!items.length) {
       var empty = document.createElement('div');
@@ -546,9 +574,17 @@
         'text-align:left;padding:8px 11px;border:0;' +
         'border-bottom:1px solid rgba(255,255,255,0.05);color:inherit;cursor:pointer;' +
         "font-family:'JetBrains Mono',monospace;font-size:12px;" +
-        'background:' + (chosen ? 'rgba(129,140,248,0.18)'
-                                : (at ? 'rgba(255,255,255,0.07)' : 'transparent')) + ';' +
-        (at ? 'box-shadow:inset 2px 0 0 #a5b4fc;' : '');
+        'background:' + (chosen ? 'rgba(129,140,248,0.34)'
+                                : (at ? 'rgba(255,255,255,0.10)' : 'transparent')) + ';' +
+        (chosen ? 'font-weight:600;color:#e0e7ff;' : '') +
+        (at ? 'box-shadow:inset 3px 0 0 #a5b4fc;' : '');
+
+      /* The pick carries a check, not just a tint: a tint next to the
+       * cursor's tint was the "which one is selected?" report. */
+      var mark = document.createElement('span');
+      mark.textContent = chosen ? '\u2713' : '';
+      mark.style.cssText = 'flex-shrink:0;width:12px;color:#a5b4fc;';
+      row.appendChild(mark);
 
       var nm = document.createElement('span');
       nm.textContent = p.name;
@@ -558,9 +594,14 @@
       if (!p.is_git) row.appendChild(tag('no-git', '#8b85a0'));
       if (liveFor(p)) row.appendChild(tag('세션 있음', '#34d399'));
 
+      /* The caret goes back to the box, so the next Enter starts the
+       * session instead of clicking this row again. */
+      row.addEventListener('mousedown', function (e) { e.preventDefault(); });
       row.addEventListener('click', function () {
         state.cursor = i;
         selectProject(p);
+        el.search.focus();
+        el.search.select();
       });
       el.list.appendChild(row);
       if (at) {
@@ -625,6 +666,13 @@
     /* Reset any worktree mode — section may be hidden for non-git projects and
      * a stale 'new'/'existing' would produce a payload the UI isn't showing. */
     if (state.wtMode !== 'none') setWtMode('none');
+    /* The box shows the pick, selected so the next keystroke searches again.
+     * The list is re-filtered to it; the cursor follows the pick. */
+    el.search.value = p.name;
+    var hit = state.projects
+      .map(function (q) { return q.name; }).indexOf(p.name);
+    state.cursor = hit >= 0 ? hit : 0;
+    try { el.search.setSelectionRange(0, p.name.length); } catch (e) { /* hidden */ }
     renderProjectList();
     renderWtSection();
     renderPreview();
@@ -683,7 +731,7 @@
         state.root = d.root || '';
         state.projects = d.projects || [];
         if (state.project) {
-          var hit = filterProjects(state.projects, el.search.value)
+          var hit = filterProjects(state.projects, query())
             .map(function (p) { return p.name; }).indexOf(state.project);
           if (hit >= 0) state.cursor = hit;
         }
@@ -820,6 +868,9 @@
       ? el.modeBtns[state.mode] || el.modeBtns.existing
       : (state.mode === 'new' ? el.newName : el.search);
     if (target && target.focus) target.focus();
+    /* A pick from last time is still in the box: selected, so typing
+     * starts a new search and Enter takes the pick again. */
+    if (target === el.search && el.search.select) el.search.select();
   }
 
   function hide() {
