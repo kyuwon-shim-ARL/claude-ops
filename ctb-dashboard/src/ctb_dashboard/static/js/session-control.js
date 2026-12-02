@@ -5454,6 +5454,157 @@
     }
   }
 
+  /* --- display math ------------------------------------------------------ */
+
+  /* Codex prints a display block's TeX source verbatim, so the screen can be
+   * typeset. Claude Code's markdown renderer eats the backslash before ASCII
+   * punctuation and prints JSON `[`/`]` lines that look like delimiters, so
+   * on Claude the screen only NOMINATES candidates: the TeX comes from the
+   * transcript (/math) and is used only when its `shown` form equals what the
+   * screen displays. No inline math: `$` and `\(` are everywhere in shell
+   * output. The raw lines are never touched; the typeset block is a sibling
+   * with no data-line. */
+  var MATH_MAX_BODY = 20;
+  var MATH_OPEN_RE = /^\s*(?:[•●⏺]\s+)?(\\\[|\$\$|\[)\s*$/;
+  var MATH_CLOSE = { '\\[': '\\]', '$$': '$$', '[': ']' };
+
+  function findMathBlocks(lines, codex, cols) {
+    var allowed = codex ? { '\\[': 1, '$$': 1 } : { '$$': 1, '[': 1 };
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      var m = MATH_OPEN_RE.exec(lines[i]);
+      if (!m || !allowed[m[1]]) continue;
+      var close = MATH_CLOSE[m[1]];
+      var end = -1;
+      for (var j = i + 2; j <= i + 1 + MATH_MAX_BODY && j < lines.length; j++) {
+        if (lines[j].replace(/^\s+|\s+$/g, '') === close) { end = j; break; }
+      }
+      if (end < 0) continue;
+      var body = lines.slice(i + 1, end);
+      /* A hard-wrapped Codex line may be cut mid-token: typesetting it would
+       * show wrong numbers with no sign anything was lost. */
+      if (codex && cols > 0 && body.some(function (l) { return displayWidth(l) >= cols - 1; })) {
+        continue;
+      }
+      var indent = Infinity;
+      body.forEach(function (l) {
+        if (!/\S/.test(l)) return;
+        indent = Math.min(indent, /^\s*/.exec(l)[0].length);
+      });
+      if (indent === Infinity) indent = 0;
+      out.push({
+        start: i, end: end,
+        body: body.map(function (l) { return l.slice(indent); }).join('\n'),
+      });
+      i = end;
+    }
+    return out;
+  }
+
+  function mathNorm(t) { return String(t).replace(/\s+/g, ' ').replace(/^ | $/g, ''); }
+
+  /* The transcript block whose displayed form is this screen body, or null. */
+  function matchClaudeMath(body, blocks) {
+    var want = mathNorm(body);
+    for (var i = 0; i < blocks.length; i++) {
+      if (mathNorm(blocks[i].shown) === want) return blocks[i].tex;
+    }
+    return null;
+  }
+
+  var KATEX_DIR = '/static/vendor/katex/';
+  var katexWaiting = null;
+  var katexFailed = false;
+
+  function loadKatex(cb) {
+    if (window.katex) { cb(); return; }
+    if (katexFailed) return;
+    if (katexWaiting) { katexWaiting.push(cb); return; }
+    katexWaiting = [cb];
+    var link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = KATEX_DIR + 'katex.min.css';
+    document.head.appendChild(link);
+    var script = document.createElement('script');
+    script.src = KATEX_DIR + 'katex.min.js';
+    script.onload = function () {
+      var waiting = katexWaiting || [];
+      katexWaiting = null;
+      waiting.forEach(function (f) { f(); });
+    };
+    script.onerror = function () { katexFailed = true; katexWaiting = null; };
+    document.head.appendChild(script);
+  }
+
+  var MATH_REFETCH_MS = 15000;
+  var mathCache = { session: null, sig: '', blocks: [], at: 0, busy: false };
+
+  /* Transcript blocks for this session. Fetched when the candidates change;
+   * a candidate that matched nothing is retried now and then, since the
+   * transcript can lag the screen by a moment. */
+  function claudeMathBlocks(name, cands) {
+    var sig = cands.map(function (c) { return mathNorm(c.body); }).join('\u0001');
+    var c = mathCache;
+    var same = c.session === name && c.sig === sig;
+    var unmatched = cands.some(function (k) { return matchClaudeMath(k.body, c.blocks) === null; });
+    var stale = unmatched && Date.now() - c.at > MATH_REFETCH_MS;
+    if ((!same || stale) && !c.busy) {
+      c.busy = true;
+      getJSON('/api/sessions/' + encodeURIComponent(name) + '/math').then(function (data) {
+        mathCache = {
+          session: name, sig: sig, at: Date.now(), busy: false,
+          blocks: data && Array.isArray(data.blocks) ? data.blocks : [],
+        };
+        if (state.session === name) paintMath();
+      }, function () {
+        mathCache = { session: name, sig: sig, blocks: [], at: Date.now(), busy: false };
+      });
+    }
+    return c.session === name ? c.blocks : [];
+  }
+
+  function mathItems() {
+    var name = state.session;
+    var codex = isCodexSession(name);
+    var cands = findMathBlocks(state.lines || [], codex, state.cols);
+    if (!cands.length) return [];
+    if (codex) return cands.map(function (b) { return { end: b.end, tex: b.body }; });
+    var blocks = claudeMathBlocks(name, cands);
+    var items = [];
+    cands.forEach(function (b) {
+      var tex = matchClaudeMath(b.body, blocks);
+      if (tex !== null) items.push({ end: b.end, tex: tex });
+    });
+    return items;
+  }
+
+  function paintMath() {
+    if (!el.tail) return;
+    var old = el.tail.querySelectorAll('[data-math]');
+    for (var k = 0; k < old.length; k++) old[k].parentNode.removeChild(old[k]);
+    var items = mathItems();
+    if (!items.length) return;
+    if (!window.katex) { loadKatex(paintMath); return; }
+    var nodes = el.tail.querySelectorAll('[data-line]');
+    var added = false;
+    items.forEach(function (it) {
+      var host = nodes[it.end];
+      if (!host) return;
+      var d = document.createElement('div');
+      d.setAttribute('data-math', '');
+      d.style.cssText = 'text-align:center;overflow-x:auto;margin:4px 0;padding:2px 3px;color:inherit;';
+      var ok = true;
+      try {
+        window.katex.render(it.tex, d, { displayMode: true, throwOnError: false, output: 'html' });
+        if (d.querySelector('.katex-error')) ok = false;
+      } catch (e) { ok = false; }
+      if (!ok) return;
+      host.parentNode.insertBefore(d, host.nextSibling);
+      added = true;
+    });
+    if (added && state.pinned) el.tail.scrollTop = el.tail.scrollHeight;
+  }
+
   function renderTail(text) {
     var lines = text.split('\n');
     state.lines = lines;
@@ -5500,6 +5651,7 @@
       frag.appendChild(div);
     });
     el.tail.appendChild(frag);
+    paintMath();
     paintPending();
     paintLanded();
     if (findOpen()) runFind(fnd.q, fnd.at);
@@ -7722,8 +7874,10 @@
 
   function flashPending() {
     if (!el.tail || !state.pending) return;
+    /* data-line rows only: a typeset math block sits between them. */
+    var rows = el.tail.querySelectorAll('[data-line]');
     for (var i = state.pending.index; i <= state.pending.end; i++) {
-      var node = el.tail.children[i];
+      var node = rows[i];
       if (!node) continue;
       node.classList.remove('con-flash');
       void node.offsetWidth;   /* restart the animation if it is still running */
@@ -8156,6 +8310,9 @@
     _neighbourAfterClose: neighbourAfterClose,
     _closeStep: closeStep,
     _linkifyLines: linkifyLines,
+    _findMathBlocks: findMathBlocks,
+    _matchClaudeMath: matchClaudeMath,
+    _renderTail: renderTail,
     _whenSettled: whenSettled,
     _renderStrip: renderStrip,
     _syncSurfaces: syncSurfaces,

@@ -38,6 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
+from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
 from .codex_state import HookState, combine, hook_state_path, read_hook_state, title_state
@@ -1675,6 +1676,17 @@ async def get_session_log(name: str, lines: int = 50, fit: int = 0, since: str =
         }
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="tmux timeout")
+
+
+@app.get("/api/sessions/{name}/math")
+async def get_session_math(name: str):
+    """Display-math TeX of a Claude session, from its transcript. The pane
+    text is lossy (markdown escapes eaten), so the console renders from this."""
+    if not _SESSION_NAME_RE.match(name):
+        raise HTTPException(status_code=422, detail="Invalid session name")
+    loop = asyncio.get_event_loop()
+    cwd = await loop.run_in_executor(None, get_session_path, name)
+    return await loop.run_in_executor(None, _read_math_blocks, cwd)
 
 
 class PromptRequest(BaseModel):
