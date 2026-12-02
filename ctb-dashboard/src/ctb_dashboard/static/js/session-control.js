@@ -132,6 +132,11 @@
       display: function (mac) {
         return 'N (보드에서) / ' + (mac ? 'Cmd' : 'Ctrl') + '+N (PWA/VSCode)';
       } },
+    { id: 'queue-toggle', group: '기타',
+      desc: '처리 순서 펼치기/접기',
+      /* Cmd+` cycles a Mac's windows before the page sees it, so the Mac
+       * label names Option, which the handler accepts too. */
+      display: function (mac) { return (mac ? 'Option' : 'Ctrl') + '+`'; } },
     { id: 'help-panel', group: '기타',
       desc: '단축키 도움말 열기/닫기',
       keys: { key: '?' } },
@@ -2909,7 +2914,8 @@
     var names = queueNames();
     el.qCount.textContent = names.length ? String(names.length) : '';
     el.qToggle.setAttribute('aria-expanded', cq.open ? 'true' : 'false');
-    el.qToggle.title = '처리 순서 ' + names.length + '개 — ' + (cq.open ? '접기' : '펼치기');
+    el.qToggle.title = '처리 순서 ' + names.length + '개 — ' + (cq.open ? '접기' : '펼치기')
+      + ' (' + keysLabel(SHORTCUT_BY_ID['queue-toggle']) + ')';
     var follow = state.pinned;
     var wasOpen = el.queue.style.display === 'flex';
     if (!cq.open) {
@@ -2991,6 +2997,20 @@
     add.disabled = !state.session || already || !canWrite;
     add.title = already ? '이미 처리 순서에 있습니다' : '지금 보고 있는 세션을 맨 뒤에 추가';
     el.queue.appendChild(add);
+    /* A session just made is usually the one to deal with next, so it can go
+     * straight to the front -- and one already queued further down is lifted
+     * there. Only the one already first has nowhere to go. */
+    var first = document.createElement('button');
+    first.type = 'button';
+    first.className = 'con-qadd';
+    first.setAttribute('data-queue-add-first', '');
+    first.textContent = '+ \ucd5c\uc6b0\uc120';
+    var isFirst = !!(state.session && names[0] === state.session);
+    first.disabled = !state.session || isFirst || !canWrite;
+    first.title = isFirst ? '\uc774\ubbf8 \ub9e8 \uc55e\uc785\ub2c8\ub2e4'
+      : (already ? '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc73c\ub85c \uc62c\ub9ac\uae30'
+                 : '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc5d0 \ucd94\uac00');
+    el.queue.appendChild(first);
     /* Closed sessions keep their place so a restore puts them back, which
      * also means nothing ever clears them; this does, on request. */
     if (dead) {
@@ -3237,6 +3257,14 @@
       if (e.target.closest('[data-queue-add]')) {
         e.stopPropagation();
         if (state.session) queueWrite(window.ctbQueueInsert, [state.session, null]);
+        return;
+      }
+      if (e.target.closest('[data-queue-add-first]')) {
+        e.stopPropagation();
+        var head = queueNames()[0] || null;
+        if (state.session && head !== state.session) {
+          queueWrite(window.ctbQueueInsert, [state.session, head]);
+        }
         return;
       }
       var row = e.target.closest('[data-queue-open]');
@@ -3742,6 +3770,18 @@
     if (!accelHeld(e)) return;
     e.preventDefault();
     jumpToFirstIdle();
+  });
+
+  /* Ctrl+` -- the 처리 순서 panel, open and shut, which is toggled often
+   * enough to want a key. On `code`: Option+` on a Mac is a dead key whose
+   * `key` is 'Dead', and a Korean layout may report something else. */
+  document.addEventListener('keydown', function (e) {
+    if (!state.session || keysTaken()) return;
+    if (e.code !== 'Backquote' && e.key !== '`') return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (!accelHeld(e) || e.shiftKey) return;
+    e.preventDefault();
+    toggleQueue();
   });
 
   /* Ctrl/Cmd+; and Ctrl/Cmd+' -- the "이전 요청" and "끝으로" pills, from the

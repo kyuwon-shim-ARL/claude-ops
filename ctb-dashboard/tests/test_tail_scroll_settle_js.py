@@ -206,7 +206,12 @@ def test_brackets_are_bound_and_backquote_is_gone():
     # The bracket handler and the ‹ › keys share walkSession (2026-11-26).
     assert "walkSession(dir, e.shiftKey)" in js
     assert "stepSession(dir, urgentOnly)" in js
-    assert "Backquote" not in js and "e.key !== '`'" not in js
+    # Ctrl+` no longer walks sessions; it was later given to the 처리 순서
+    # panel. Its handler may toggle the queue and must not walk.
+    i = js.index("e.code !== 'Backquote'")
+    handler = js[i:js.index("});", i)]
+    assert "toggleQueue()" in handler
+    assert "walkSession" not in handler and "stepSession" not in handler
 
 
 def test_a_finger_whose_touchend_never_arrives_releases_on_its_own():

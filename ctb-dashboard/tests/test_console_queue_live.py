@@ -111,6 +111,20 @@ def test_tapping_a_row_opens_that_session(board):
         "#ctb-console-queue [data-queue-open='claude_beta']", "aria-current") == "true"
 
 
+def test_ctrl_backquote_toggles_the_panel(board):
+    open_console(board)
+    before = panel_shown(board)
+    board.keyboard.press("Control+Backquote")
+    board.wait_for_function(
+        "want => { const p = document.getElementById('ctb-console-queue');"
+        " return !!p && (getComputedStyle(p).display !== 'none') === want; }", arg=not before)
+    board.keyboard.press("Control+Backquote")
+    board.wait_for_function(
+        "want => { const p = document.getElementById('ctb-console-queue');"
+        " return !!p && (getComputedStyle(p).display !== 'none') === want; }", arg=before)
+    assert "Ctrl+`" in board.get_attribute(TOGGLE, "title")
+
+
 def test_add_current_session_appends_it(board):
     open_console(board, "claude_one")
     board.click(TOGGLE)
@@ -130,6 +144,31 @@ def test_add_is_disabled_for_a_session_already_queued(board):
     open_console(board, "claude_two")
     board.click(TOGGLE)
     assert board.is_disabled("#ctb-console-queue [data-queue-add]")
+
+
+def test_add_first_puts_current_session_at_the_front(board):
+    open_console(board, "claude_one")
+    board.click(TOGGLE)
+    board.click("#ctb-console-queue [data-queue-add-first]")
+    assert last_write(board)["queue"] == ["claude_one", "claude_two", "claude_gone", "claude_beta"]
+    board.wait_for_function(
+        "() => document.querySelectorAll('#ctb-console-queue [data-queue-open]').length === 3")
+    assert rows(board)[0] == "1:claude_one"
+    assert board.is_disabled("#ctb-console-queue [data-queue-add-first]")
+
+
+def test_add_first_lifts_an_already_queued_session(board):
+    open_console(board, "claude_beta")
+    board.click(TOGGLE)
+    assert board.is_disabled("#ctb-console-queue [data-queue-add]")
+    board.click("#ctb-console-queue [data-queue-add-first]")
+    assert last_write(board)["queue"] == ["claude_beta", "claude_two", "claude_gone"]
+
+
+def test_add_first_is_disabled_for_the_session_already_first(board):
+    open_console(board, "claude_two")
+    board.click(TOGGLE)
+    assert board.is_disabled("#ctb-console-queue [data-queue-add-first]")
 
 
 def test_the_cross_removes(board):
