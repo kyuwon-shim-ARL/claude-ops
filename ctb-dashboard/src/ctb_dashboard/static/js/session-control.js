@@ -4391,6 +4391,21 @@
       'flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
     text.textContent = item.branch
       ? item.label + ' \u2387' + item.branch : item.label;
+    /* The label strips claude_ and codex_ alike, so claude_main and
+     * codex_main both read "main". Claude stays unmarked, as on the board
+     * card; only Codex is tagged -- before the name, where truncation
+     * cannot cut it off. */
+    if (isCodexSession(item.name)) {
+      var tag = document.createElement('span');
+      tag.setAttribute('data-agent-tag', '');
+      tag.setAttribute('aria-hidden', 'true');
+      tag.textContent = 'codex';
+      tag.style.cssText =
+        'font-size:10px;font-weight:600;color:#10b981;flex-shrink:0;' +
+        'border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.10);' +
+        'padding:0 6px;border-radius:99px;';
+      row.appendChild(tag);
+    }
     row.appendChild(text);
 
     if (item.name === state.session) {
@@ -4454,6 +4469,7 @@
    * old label at a comma loses whatever else was in it. */
   function paintRowWho(row, item) {
     var who = item.branch ? item.label + ' \uc6cc\ud06c\ud2b8\ub9ac ' + item.branch : item.label;
+    if (isCodexSession(item.name)) who += ' codex';
     if (item.name === state.session) who += ', \ud604\uc7ac \uc5f4\ub9b0 \uc138\uc158';
     row.setAttribute('data-who', who);
   }
