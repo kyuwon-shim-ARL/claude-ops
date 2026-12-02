@@ -4923,6 +4923,139 @@
     return out;
   }
 
+  /* Rejoining what a table cell broke.
+   *
+   * Codex draws a markdown table as padded columns and wraps a long cell
+   * inside its own column: the address stops at the cell's right edge and
+   * resumes on the next row at the cell's LEFT edge -- in the middle of the
+   * pane, after the blank of the column before it. None of the rejoin above
+   * applies: the row is not full and there is no gutter. Measured on a live
+   * Codex pane: 6 of its 13 links were cut this way, and the half that does
+   * match linked a different page (…/open without its ?id=).
+   *
+   * The signature, all of it required:
+   *   - the address is the last thing in its cell: two spaces or the end of
+   *     the row follow it;
+   *   - the next row has address characters starting at exactly the display
+   *     column where this cell starts, and a column gap (two spaces) right
+   *     before them -- so the text is the same cell, not a word that happens
+   *     to sit nearby;
+   *   - the first half ends where an address cannot end: a bare scheme, or
+   *     ? = & #; or / - _ with an id-like rest (a digit or a separator in it).
+   *     A complete address at the end of a cell, followed by an ordinary word
+   *     on the next row, is the shape this has to refuse, and it ends in a
+   *     letter or a plain path.
+   * -> pieces [{line, start, end}] and the joined text, or null. */
+  var CELL_URL_RE = new RegExp('https?://[' + URL_CHARS + ']*', 'g');
+  var CELL_REST_RE = new RegExp('^[' + URL_CHARS + ']+');
+  var HAS_HOST_RE = new RegExp('^https?://[' + URL_CHARS + ']*[A-Za-z0-9]');
+
+  /* String index at display column `col`, or -1 when the row is shorter or
+   * the column falls inside a wide character. */
+  function indexAtCol(line, col) {
+    var w = 0;
+    for (var i = 0; i < line.length; i++) {
+      if (w === col) return i;
+      if (w > col) return -1;
+      var cp = line.codePointAt(i);
+      var step = cp > 0xffff ? 2 : 1;
+      if (!inRanges(cp, ZERO)) w += inRanges(cp, WIDE) ? 2 : 1;
+      i += step - 1;
+    }
+    return w === col ? line.length : -1;
+  }
+
+  /* Display column where the cell holding index `idx` starts: just after the
+   * last column gap before it, or after the row's indent. -1 at column 0 --
+   * a row with no gap and no indent is not a table. */
+  function cellColumn(line, idx) {
+    var before = line.slice(0, idx);
+    var gap = /\s{2,}/g;
+    var at = -1;
+    var g;
+    while ((g = gap.exec(before)) !== null) at = g.index + g[0].length;
+    if (at === -1) at = /^\s*/.exec(before)[0].length;
+    return at > 0 ? displayWidth(line.slice(0, at)) : -1;
+  }
+
+  function endsCell(line, end) {
+    return /^(?:\s{2,}|\s*$)/.test(line.slice(end));
+  }
+
+  function looksCut(head, rest) {
+    if (/^https?:\/\/$/.test(head)) return rest.indexOf('.') !== -1;
+    var last = head.charAt(head.length - 1);
+    if ('?=&#'.indexOf(last) !== -1) return true;
+    if ('/-_'.indexOf(last) !== -1) return /[0-9\/=?&#%.]/.test(rest);
+    return false;
+  }
+
+  /* Whether a table's column starts at display column `col` near row `row`.
+   * The cell rule alone also fits ordinary indented output -- a count
+   * listing ('  200 https://…' over '  === https://…'), a folded transcript
+   * ('+96 lines' under a cut link) -- and on live panes every one of its
+   * wrong joins was that shape. What a Codex table has and those do not is
+   * its rule: a line of ─ or ━ broken into one segment per column. So the
+   * nearest such rule above or below must have a segment starting at the
+   * cell (or one column before it: a header is padded by one). */
+  var SEG_RULE_RE = /^[\s\u2500-\u257f]+$/;
+  var SEG_RUN_RE = /[\u2500-\u257f]+/g;
+
+  function ruleStarts(line) {
+    if (!SEG_RULE_RE.test(line)) return null;
+    var starts = [];
+    var r;
+    SEG_RUN_RE.lastIndex = 0;
+    while ((r = SEG_RUN_RE.exec(line)) !== null) starts.push(displayWidth(line.slice(0, r.index)));
+    return starts.length >= 2 ? starts : null;
+  }
+
+  function isTableColumn(lines, row, col) {
+    function near(from, step, limit) {
+      for (var r = from, n = 0; r >= 0 && r < lines.length && n < limit; r += step, n++) {
+        var starts = ruleStarts(lines[r]);
+        if (starts) return starts.indexOf(col) !== -1 || starts.indexOf(col - 1) !== -1;
+      }
+      return false;
+    }
+    return near(row - 1, -1, 200) || near(row + 1, 1, 40);
+  }
+
+  function joinCell(lines, i, start, text) {
+    var col = cellColumn(lines[i], start);
+    if (col < 0) return null;
+    var pieces = [{ line: i, start: start, end: start + text.length }];
+    var full = text;
+    var row = i;
+    while (row + 1 < lines.length && endsCell(lines[row], pieces[pieces.length - 1].end)) {
+      var next = lines[row + 1];
+      var at = indexAtCol(next, col);
+      if (at < 2 || next.slice(at - 2, at) !== '  ') break;
+      var rest = CELL_REST_RE.exec(next.slice(at));
+      if (!rest) break;
+      if (CUT_RE.test(next.slice(at + rest[0].length, at + rest[0].length + 2))) break;
+      if (!looksCut(full, rest[0])) break;
+      row += 1;
+      pieces.push({ line: row, start: at, end: at + rest[0].length });
+      full += rest[0];
+    }
+    if (pieces.length < 2 || !isTableColumn(lines, i, col)) return null;
+    return { pieces: pieces, full: full };
+  }
+
+  /* Trim the prose punctuation off the tail, giving back whatever rows that
+   * empties -- a row holding nothing but a full stop is text. -> the url. */
+  function trimPieces(pieces, full) {
+    var drop = full.length - trimUrl(full).length;
+    while (drop > 0 && pieces.length) {
+      var last = pieces[pieces.length - 1];
+      var span = last.end - last.start;
+      if (drop >= span) { pieces.pop(); drop -= span; }
+      else { last.end -= drop; drop = 0; }
+    }
+    return trimUrl(full);
+  }
+
   /* Rejoining what tmux broke.
    *
    * A pane has no soft wrap: a line longer than the pane is stored as two
@@ -4952,11 +5085,33 @@
     var marks = lines.map(function () { return []; });
     var width = cols > 0 ? cols : 0;   /* 0 = unknown: join nothing */
 
+    /* Table cells first; what they claim, the pass below leaves alone. */
+    for (var t = 0; t < lines.length; t++) {
+      CELL_URL_RE.lastIndex = 0;
+      var cm;
+      while ((cm = CELL_URL_RE.exec(lines[t])) !== null) {
+        var joined = joinCell(lines, t, cm.index, cm[0]);
+        if (!joined) continue;
+        var curl = trimPieces(joined.pieces, joined.full);
+        if (!HAS_HOST_RE.test(curl) || !joined.pieces.length) continue;
+        joined.pieces.forEach(function (pc) {
+          marks[pc.line].push({ start: pc.start, end: pc.end, url: curl });
+        });
+      }
+    }
+
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       URL_RE.lastIndex = 0;
       var m;
       while ((m = URL_RE.exec(line)) !== null) {
+        var claimed = marks[i].some(function (mk) {
+          return m.index >= mk.start && m.index < mk.end;
+        });
+        if (claimed) {
+          URL_RE.lastIndex = m.index + m[0].length;
+          continue;
+        }
         /* A letter or digit right after the match means the address did not
          * end there -- the whitelist simply cannot spell the next character.
          * A Korean path (…/가나) would otherwise link as …/ : a different
@@ -5001,17 +5156,7 @@
           continue;
         }
 
-        /* Trim the prose punctuation off the tail, giving back whatever rows
-         * that empties -- a row holding nothing but a full stop is text. */
-        var drop = full.length - trimUrl(full).length;
-        while (drop > 0 && pieces.length) {
-          var last = pieces[pieces.length - 1];
-          var span = last.end - last.start;
-          if (drop >= span) { pieces.pop(); drop -= span; }
-          else { last.end -= drop; drop = 0; }
-        }
-
-        var url = trimUrl(full);
+        var url = trimPieces(pieces, full);
         if (url && pieces.length) {
           pieces.forEach(function (pc) {
             marks[pc.line].push({ start: pc.start, end: pc.end, url: url });
