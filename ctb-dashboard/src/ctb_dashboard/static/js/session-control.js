@@ -4238,7 +4238,14 @@
       /* 16px keeps iOS from zooming the page in on focus. */
       'font-size:16px', "font-family:'JetBrains Mono',monospace",
     ].join(';');
-    input.addEventListener('input', function () { searchNote(''); renderResults(); });
+    /* A new query re-ranks the list, so the selection goes to its new top.
+     * Holding the old name here left the highlight on whatever the previous
+     * letter had ranked first, wherever it had sunk to. */
+    input.addEventListener('input', function () {
+      searchNote('');
+      search.sel = null;
+      renderResults();
+    });
     input.addEventListener('keydown', onSearchKey);
 
     var list = document.createElement('div');
