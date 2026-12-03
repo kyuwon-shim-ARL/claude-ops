@@ -38,6 +38,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
+from .ansi_style import parse_capture
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
@@ -1654,7 +1655,9 @@ async def get_session_log(name: str, lines: int = 50, fit: int = 0, since: str =
             # -J joins pane-width-wrapped lines back into their original form.
             # Without it, a copied block inherits artificial line breaks at
             # whatever width the tmux pane happened to be.
-            ["tmux", "capture-pane", "-t", name, "-p", "-J", f"-S-{lines}"],
+            # -e keeps the agents' own styling; parse_capture() derives the
+            # plain text (identical to a plain capture) and the style runs.
+            ["tmux", "capture-pane", "-t", name, "-p", "-J", "-e", f"-S-{lines}"],
             capture_output=True, text=True, timeout=5,
         )
         if result.returncode != 0:
@@ -1664,15 +1667,21 @@ async def get_session_log(name: str, lines: int = 50, fit: int = 0, since: str =
         # every two seconds and most polls find the pane unchanged; with
         # `since` set to the last fingerprint it gets a short answer and
         # skips the repaint instead of rebuilding forty lines for nothing.
+        # Over the escape-coded capture, so a pane whose text is unchanged
+        # but whose styling moved (dim to bright, a colour change) is still a
+        # change: the client paints styles now. Taken before parsing, so an
+        # unchanged pane costs no parse.
         digest = hashlib.sha1(
             f"{ghost}\n{result.stdout}".encode("utf-8", "surrogateescape")
         ).hexdigest()[:16]
         if since and since == digest:
             return {"session": name, "unchanged": True, "hash": digest}
+        plain, styles, palette = parse_capture(result.stdout)
         return {
-            "session": name, "log": result.stdout, "cols": _pane_cols(name),
+            "session": name, "log": plain, "cols": _pane_cols(name),
             # Ghost or typed: the client cannot tell from the plain capture.
             "ghost": ghost, "hash": digest,
+            "styles": styles, "palette": palette,
         }
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="tmux timeout")

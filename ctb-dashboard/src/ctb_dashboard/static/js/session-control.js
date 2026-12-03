@@ -193,6 +193,13 @@
        * about 2:1 against a white key, which is why every theme names its
        * own. */
       q1: '#fb7185', q2: '#f0a500', q3: '#60a5fa', q4: '#a8a2bd',
+      /* The agents' own text colours, reduced to hue names by the server and
+       * re-inked here: both agents paint for a dark terminal, so raw colours
+       * are unreadable on paper. Each is held to 4.5:1 on the well and on the
+       * code wash (tests/test_ansi_style.py computes it from these values). */
+      'ansi-red': '#f87171', 'ansi-amber': '#fbbf24', 'ansi-green': '#4ade80',
+      'ansi-cyan': '#2dd4bf', 'ansi-blue': '#6ea8fe', 'ansi-purple': '#c4a5ff',
+      'ansi-code': '#141c2e', 'ansi-rev': '#334155',
     },
     light: {
       scheme: 'light',
@@ -216,6 +223,9 @@
       'scroll-thumb-hover': 'rgba(17,24,39,0.38)',
       /* Ink weights, in the same family as this theme's status colours. */
       q1: '#be123c', q2: '#92400e', q3: '#1d4ed8', q4: '#57534e',
+      'ansi-red': '#b91c1c', 'ansi-amber': '#92400e', 'ansi-green': '#166534',
+      'ansi-cyan': '#0e7490', 'ansi-blue': '#1d4ed8', 'ansi-purple': '#7e22ce',
+      'ansi-code': '#eceff4', 'ansi-rev': '#cbd5e1',
     },
     /* 양피지: the board's vellum tile is the sheet itself; the well is a
      * lighter sheet laid on it, ink for text, keys are small vellum cards
@@ -238,6 +248,9 @@
       /* Map pigments, like the status colours above: seal red, ochre, ink
        * green, and the sheet's own brown for the quiet one. */
       q1: '#a2332b', q2: '#7c4408', q3: '#2f5648', q4: '#6b5a45',
+      'ansi-red': '#a2332b', 'ansi-amber': '#7c4408', 'ansi-green': '#2f6f50',
+      'ansi-cyan': '#1d6a73', 'ansi-blue': '#2c4a7c', 'ansi-purple': '#6b3f7c',
+      'ansi-code': '#efe6d3', 'ansi-rev': '#d8c9a8',
     },
   };
 
@@ -540,6 +553,23 @@
        * so the eye finds it among the rows the jump just brought in. */
       '@keyframes con-landed{0%,35%{background:rgba(129,140,248,0.38);box-shadow:inset 3px 0 0 var(--con-accent,rgb(129,140,248))}'
         + '100%{background:transparent;box-shadow:inset 3px 0 0 transparent}}',
+      /* The agents' own styling (see paintParts). Dim first so a colour
+       * that comes with it wins; reverse last so its text stays legible. */
+      '#ctb-console .ca-d{color:var(--con-muted)}',
+      '#ctb-console .ca-b{font-weight:700}',
+      '#ctb-console .ca-i{font-style:italic}',
+      '#ctb-console .ca-u{text-decoration:underline}',
+      '#ctb-console .ca-s{text-decoration:line-through}',
+      '#ctb-console .ca-u.ca-s{text-decoration:underline line-through}',
+      '#ctb-console .ca-red{color:var(--con-ansi-red)}',
+      '#ctb-console .ca-amber{color:var(--con-ansi-amber)}',
+      '#ctb-console .ca-green{color:var(--con-ansi-green)}',
+      '#ctb-console .ca-cyan{color:var(--con-ansi-cyan)}',
+      '#ctb-console .ca-blue{color:var(--con-ansi-blue)}',
+      '#ctb-console .ca-purple{color:var(--con-ansi-purple)}',
+      '#ctb-console .ca-muted{color:var(--con-muted)}',
+      '#ctb-console .ca-code{background:var(--con-ansi-code);border-radius:2px}',
+      '#ctb-console .ca-rev{background:var(--con-ansi-rev);color:var(--con-text);border-radius:2px}',
       '#ctb-console .con-landed{animation:con-landed ' + LANDED_MS + 'ms ease-out both}',
       '@media(prefers-reduced-motion:reduce){#ctb-console .con-landed{animation:none;background:rgba(129,140,248,0.25)}}',
       /* State, told the same way on both surfaces -- the rail at the top of
@@ -5612,13 +5642,81 @@
     if (added && state.pinned) el.tail.scrollTop = el.tail.scrollHeight;
   }
 
-  function renderTail(text) {
+  /* Class names for each palette entry, once per paint. Inside a link the
+   * colour (and the dimming that is a colour) is left to the link. */
+  function styleClasses(palette) {
+    var all = [], inLink = [];
+    (palette || []).forEach(function (p) {
+      var base = [];
+      if (p.b) base.push('ca-b');
+      if (p.i) base.push('ca-i');
+      if (p.u) base.push('ca-u');
+      if (p.s) base.push('ca-s');
+      inLink.push(base.join(' '));
+      var all1 = base.slice();
+      if (p.d) all1.unshift('ca-d');
+      if (p.fg) all1.push('ca-' + p.fg);
+      if (p.bg) all1.push('ca-' + p.bg);
+      if (p.rev) all1.push('ca-rev');
+      all.push(all1.join(' '));
+    });
+    return { all: all, link: inLink };
+  }
+
+  /* Fill `host` with one line's text, cut at every link and every style
+   * boundary. The nodes still concatenate to exactly `line`, which is what
+   * markRange and the selection copy rely on. A link is one <a> holding
+   * its styled pieces; a plain stretch is text or a <span class=ca-...>. */
+  function paintParts(host, line, parts, runs, cls) {
+    var ri = 0, base = 0;
+    parts.forEach(function (part) {
+      var end = base + part.text.length;
+      var box = host, names = cls.all;
+      if (part.url) {
+        box = document.createElement('a');
+        box.href = part.url;
+        box.target = '_blank';
+        box.rel = 'noopener noreferrer';
+        box.setAttribute('data-tail-link', '');
+        box.style.cssText =
+          'color:var(--con-link);text-decoration:underline;text-underline-offset:2px;' +
+          'cursor:pointer;word-break:break-all;';
+        names = cls.link;
+      }
+      var cur = base;
+      while (cur < end) {
+        while (ri < runs.length && runs[ri][1] <= cur) ri++;
+        var styled = ri < runs.length && runs[ri][0] <= cur;
+        var stop = styled ? Math.min(end, runs[ri][1])
+          : Math.min(end, ri < runs.length ? runs[ri][0] : end);
+        var chunk = line.slice(cur, stop);
+        var name = styled ? names[runs[ri][2]] : '';
+        if (name) {
+          var span = document.createElement('span');
+          span.className = name;
+          span.textContent = chunk;
+          box.appendChild(span);
+        } else {
+          box.appendChild(document.createTextNode(chunk));
+        }
+        cur = stop;
+      }
+      if (part.url) host.appendChild(box);
+      base = end;
+    });
+  }
+
+  /* sty: the log response's {styles, palette}, when the server sent them.
+   * Absent (an older server, the cached last-seen pane), the pane is plain. */
+  function renderTail(text, sty) {
     var lines = text.split('\n');
     state.lines = lines;
     state.pending = findPendingInput(lines);
     el.tail.textContent = '';
     var frag = document.createDocumentFragment();
     var segments = linkifyLines(lines, state.cols);
+    var styles = (sty && sty.styles) || {};
+    var cls = styleClasses(sty && sty.palette);
     var pend = state.pending;
     lines.forEach(function (line, i) {
       var div = document.createElement('div');
@@ -5635,25 +5733,11 @@
         div.appendChild(host);
       }
       var parts = segments[i];
-      if (parts.length === 1 && !parts[0].url) {
+      var runs = styles[i];
+      if (!runs && parts.length === 1 && !parts[0].url) {
         host.textContent = line;
       } else {
-        parts.forEach(function (part) {
-          if (!part.url) {
-            host.appendChild(document.createTextNode(part.text));
-            return;
-          }
-          var a = document.createElement('a');
-          a.href = part.url;
-          a.textContent = part.text;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.setAttribute('data-tail-link', '');
-          a.style.cssText =
-            'color:var(--con-link);text-decoration:underline;text-underline-offset:2px;' +
-            'cursor:pointer;word-break:break-all;';
-          host.appendChild(a);
-        });
+        paintParts(host, line, parts, runs || [], cls);
       }
       frag.appendChild(div);
     });
@@ -5920,7 +6004,7 @@
         }
         state.skipped = 0;
         var fromBottom = el.tail.scrollHeight - el.tail.scrollTop;
-        renderTail(data.log || '');
+        renderTail(data.log || '', data);
         el.tail.scrollTop = atBottom ? el.tail.scrollHeight : el.tail.scrollHeight - fromBottom;
         if (atBottom) state.pinned = true;
         updateEndPill();
@@ -6033,7 +6117,7 @@
            * used above in this same callback, and calling it then threw
            * "held is not a function" -- every scroll-up grow died there. */
           var hit = findOpen() && fnd.hits[fnd.at] ? fnd.hits[fnd.at] : null;
-          renderTail(data.log || '');
+          renderTail(data.log || '', data);
           rememberTail(name, data);
           el.tail.scrollTop = el.tail.scrollHeight - fromBottom;
           updateEndPill();
@@ -8320,6 +8404,7 @@
     _findMathBlocks: findMathBlocks,
     _matchClaudeMath: matchClaudeMath,
     _renderTail: renderTail,
+    _themes: THEMES,
     _whenSettled: whenSettled,
     _renderStrip: renderStrip,
     _syncSurfaces: syncSurfaces,
