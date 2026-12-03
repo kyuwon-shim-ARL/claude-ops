@@ -29,6 +29,7 @@ import bleach as _bleach
 import filelock as _filelock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -39,6 +40,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
 from .ansi_style import parse_capture
+from . import answer_source as _answer_source
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
@@ -1636,6 +1638,26 @@ def _pane_cols(name: str) -> int:
         return 0
     _PANE_COLS[name] = (cols, time.monotonic())
     return cols
+
+
+@app.get("/api/sessions/{name}/answer")
+async def get_session_answer(name: str):
+    """The agent's last answer as markdown + sanitized html, from its transcript."""
+    if not _SESSION_NAME_RE.match(name):
+        raise HTTPException(status_code=422, detail="Invalid session name")
+    agent = _answer_source.agent_of(name)
+    if agent is None:
+        return JSONResponse({"error": "Claude/Codex 세션이 아닙니다"}, status_code=409)
+
+    def work():
+        ans = _answer_source.get_answer(name, agent)
+        return {"agent": ans.agent, "markdown": ans.markdown,
+                "html": _answer_source.render_html(ans.markdown),
+                "streaming": ans.streaming, "source": ans.source}
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, work)
+    except _answer_source.AnswerError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status)
 
 
 @app.get("/api/sessions/{name}/log")

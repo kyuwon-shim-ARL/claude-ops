@@ -287,6 +287,7 @@
   var ICONS = {
     search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.4-4.4',
     copy: 'M9 9h10v11H9zM5 15V4h10',
+    answer: 'M5 4h14v16H5zM9 9h6M9 13h6',
     close: 'M6 6l12 12M18 6L6 18',
     up: 'M12 19V5M5 12l7-7 7 7',
     down: 'M12 5v14M5 12l7 7 7-7',
@@ -857,6 +858,16 @@
     styleBtn(copy, 'icon');
     copy.addEventListener('click', copyTail);
 
+    /* The agent's own last answer, with its formatting -- a table pastes into
+     * Docs or Notion as a table. Shell sessions have no answer (paintAnswerBtn). */
+    var answerBtn = document.createElement('button');
+    answerBtn.type = 'button';
+    answerBtn.appendChild(icon('answer'));
+    answerBtn.title = '\ub9c8\uc9c0\ub9c9 \ub2f5\ubcc0 \ubcf5\uc0ac';
+    answerBtn.setAttribute('aria-label', '\ub9c8\uc9c0\ub9c9 \ub2f5\ubcc0 \ubcf5\uc0ac');
+    styleBtn(answerBtn, 'icon');
+    answerBtn.addEventListener('click', copyAnswer);
+
     /* No glyph of its own in ICONS -- the mark that means "help" everywhere
      * already is the character itself, so a plain "?" is drawn rather than
      * adding an SVG path just for this one button. */
@@ -892,6 +903,7 @@
     headTools2.style.cssText = headTools.style.cssText;
     headTools2.appendChild(findText);
     headTools2.appendChild(copy);
+    headTools2.appendChild(answerBtn);
     headTools2.appendChild(helpBtn);
 
     var headMore = document.createElement('button');
@@ -1533,7 +1545,7 @@
            root: root, strip: strip, railHome: railHome, railSkip: railSkip, title: title, status: status, tail: tail, mic: mic,
            frozen: frozen, input: input,
            send: send, next: next, silent: silent, quad: quad, quadNum: quadNum,
-           headTools: headTools, headTools2: headTools2, headMore: headMore, headBreak: headBreak,
+           headTools: headTools, headTools2: headTools2, answerBtn: answerBtn, headMore: headMore, headBreak: headBreak,
            queue: queuePanel, qToggle: qToggle, qCount: qCount };
 
     /* The keyboard shrinks the visual viewport, and iOS does not always fire a
@@ -4782,6 +4794,108 @@
   function copyTail() {
     copyText(state.lines ? cleanLines(state.lines.slice()) : '',
              '\ud654\uba74 \ub0b4\uc6a9 \ubcf5\uc0ac\ub428');
+  }
+
+  /* --- last answer, with formatting ---------------------------------------- */
+
+  /* A tap whose copy could not complete (no ClipboardItem and the copy event
+   * refused without a fresh gesture) keeps what it fetched, so the next tap
+   * can copy with no await in between. */
+  var ANSWER_TTL_MS = 30000;
+  var answerCache = null;
+
+  function answerCached() {
+    if (answerCache && answerCache.session === state.session &&
+        Date.now() - answerCache.at < ANSWER_TTL_MS) return answerCache;
+    answerCache = null;
+    return null;
+  }
+
+  function paintAnswerBtn(name) {
+    if (el.answerBtn) el.answerBtn.style.display = isShellSession(name) ? 'none' : '';
+  }
+
+  function answerDone(a) {
+    answerCache = null;
+    var tables = (a.html.match(/<table[\s>]/g) || []).length;
+    setStatus(a.streaming
+      ? '\uc791\uc131 \uc911\uc778 \ub2f5\ubcc0 \u2014 \uc9c0\uae08\uae4c\uc9c0 \ub0b4\uc6a9 \ubcf5\uc0ac\ub428'
+      : '\ubcf5\uc0ac\ub428' + (tables ? ' (\ud45c ' + tables + '\uac1c)' : ''), 'var(--con-ok)');
+  }
+
+  function answerRetry(a) {
+    answerCache = { session: state.session, at: Date.now(), a: a };
+    setStatus('\ub2f5\ubcc0\uc744 \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2e4 \u2014 \ud55c \ubc88 \ub354 \ub20c\ub7ec \ubcf5\uc0ac\ud558\uc138\uc694', 'var(--con-warn)');
+  }
+
+  /* A one-shot copy event: the clipboard is filled from the event, so the
+   * HTML is never inserted into the page. */
+  function copyViaEvent(a) {
+    function onCopy(e) {
+      if (!e.clipboardData) return;
+      e.clipboardData.setData('text/html', a.html);
+      e.clipboardData.setData('text/plain', a.markdown);
+      e.preventDefault();
+    }
+    document.addEventListener('copy', onCopy);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+    document.removeEventListener('copy', onCopy);
+    return ok;
+  }
+
+  function fetchAnswer(session) {
+    return fetch('/api/sessions/' + encodeURIComponent(session) + '/answer', { cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok || j.error) throw new Error(j.error || '\ub2f5\ubcc0\uc744 \ubd88\ub7ec\uc624\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4');
+          return j;
+        });
+      });
+  }
+
+  function answerFail(err) {
+    setStatus(err && err.message ? err.message : '\ub2f5\ubcc0\uc744 \ubd88\ub7ec\uc624\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4', 'var(--con-warn)');
+  }
+
+  function copyAnswer() {
+    var session = state.session;
+    if (!session) return;
+    var useItem = !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write);
+    var cached = answerCached();
+    if (cached) {
+      var a = cached.a;
+      if (useItem) {
+        navigator.clipboard.write([new window.ClipboardItem({
+          'text/html': new Blob([a.html], { type: 'text/html' }),
+          'text/plain': new Blob([a.markdown], { type: 'text/plain' }),
+        })]).then(function () { answerDone(a); }, function () { answerRetry(a); });
+      } else if (copyViaEvent(a)) {
+        answerDone(a);
+      } else {
+        answerRetry(a);
+      }
+      return;
+    }
+    var fetched = fetchAnswer(session);
+    if (useItem) {
+      /* write() goes out inside the click, before the fetch has answered:
+       * iOS Safari ties the clipboard to the gesture, and the blobs are
+       * promises of the answer. */
+      var item = new window.ClipboardItem({
+        'text/html': fetched.then(function (a) { return new Blob([a.html], { type: 'text/html' }); }),
+        'text/plain': fetched.then(function (a) { return new Blob([a.markdown], { type: 'text/plain' }); }),
+      });
+      navigator.clipboard.write([item]).then(
+        function () { fetched.then(answerDone); },
+        function (err) { fetched.then(answerRetry, function () { answerFail(err); }); }
+      );
+      fetched.catch(answerFail);
+      return;
+    }
+    fetched.then(function (a) {
+      if (copyViaEvent(a)) answerDone(a); else answerRetry(a);
+    }, answerFail);
   }
 
   function legacyCopy(text) {
@@ -8222,6 +8336,7 @@
     /* The one visible sign that a send here goes to bash, not Claude --
      * everything else about the box (Enter to send, Shift+Enter for a
      * newline) is unchanged. */
+    paintAnswerBtn(name);
     el.input.placeholder = isShellSession(name)
       ? 'bash 명령 · Claude로 가지 않음 (Enter 전송)'
       : '지시 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
@@ -8384,6 +8499,9 @@
     _state: state,
     _openFromQuery: openFromQuery,
     _cleanLines: cleanLines,
+    _copyAnswer: copyAnswer,
+    _answerCache: function () { return answerCache; },
+    _paintAnswerBtn: paintAnswerBtn,
     _uploadProgressText: uploadProgressText,
     _splitLinks: splitLinks,
     _findPendingInput: findPendingInput,
