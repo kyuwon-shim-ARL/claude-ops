@@ -19,7 +19,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from .answer_source import AnswerError, _rows, codex_rollout, tail_lines
+from .answer_source import AnswerError, _rows, codex_rollouts
 
 PLUGIN_ROOT = os.path.expanduser(
     "~/.codex/plugins/cache/openai-curated-remote/visualize")
@@ -27,7 +27,9 @@ CACHE_DIR = os.path.expanduser(
     os.environ.get("CTB_VIS_CACHE", "~/.cache/ctb-dashboard/vis"))
 RENDER_TIMEOUT_S = 10
 
-_REF = re.compile(r'visualize\s*(\{[^{}\n]*\})')
+# Codex writes \ue200visualize\ue202{...}\ue201 (private-use markers); a hand-typed
+# reference may have plain whitespace instead.
+_REF = re.compile(r'visualize[\s\ue200-\ue2ff]*(\{[^{}\n]*\})')
 _ID = re.compile(r"^[0-9a-f]{12}$")
 
 
@@ -74,12 +76,42 @@ def refs_from_lines(lines) -> List[dict]:
                     continue
                 out.append({"id": ref_id(path), "path": path,
                             "title": str(spec.get("title") or ""),
-                            "mode": str(spec.get("mode") or "")})
+                            "mode": str(spec.get("mode") or ""),
+                            "_ts": str(r.get("timestamp") or "")})
+    return out
+
+
+def _lines_naming_visualize(path: str) -> List[str]:
+    """Whole-file scan, parsing only lines that mention `visualize`.
+
+    Not the answer reader's 8MB tail: a busy session writes that in a few
+    hours, and a picture still on screen can be older. A byte test per line
+    keeps a 30MB rollout to tens of milliseconds.
+    """
+    out: List[str] = []
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if b"visualize" in raw:
+                    out.append(raw.decode("utf-8", "replace"))
+    except OSError:
+        pass
     return out
 
 
 def list_visualizations(name: str) -> List[dict]:
-    return refs_from_lines(tail_lines(codex_rollout(name)))
+    """References from every rollout the session's Codex holds, in time order.
+
+    The main thread's rollout is not always the newest-modified one (its
+    sub-agents write their own), so all of them are read and merged.
+    """
+    refs: List[dict] = []
+    for path in codex_rollouts(name):
+        refs.extend(refs_from_lines(_lines_naming_visualize(path)))
+    refs.sort(key=lambda r: r["_ts"])   # stable: same-time refs keep file order
+    for r in refs:
+        del r["_ts"]
+    return refs
 
 
 def render(name: str, vid: str) -> str:

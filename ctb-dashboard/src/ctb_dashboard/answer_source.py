@@ -279,8 +279,13 @@ def claude_transcript(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
     raise AnswerError(404, "이 세션의 Claude 기록(훅)을 찾지 못했습니다 — 답변 위치를 알 수 없어 복사하지 않습니다")
 
 
-def codex_rollout(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
-                  proc_root: str = "/proc") -> str:
+def codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
+                   proc_root: str = "/proc") -> List[str]:
+    """Every rollout the session's Codex process holds open, oldest-modified first.
+
+    One process keeps several open -- its main thread and its sub-agents' --
+    so the newest one is not always the conversation on screen.
+    """
     _, pane_pid = pane_of(name, tmux)
     for pid in descendants(pane_pid, proc_root):
         if _comm(pid, proc_root) != "codex":
@@ -296,11 +301,16 @@ def codex_rollout(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
                 target = os.readlink(f"{fd_dir}/{fd}")
             except OSError:
                 continue
-            if _ROLLOUT.search(target) and os.path.exists(target):
+            if _ROLLOUT.search(target) and os.path.exists(target) and target not in found:
                 found.append(target)
         if found:
-            return max(found, key=os.path.getmtime)
+            return sorted(found, key=os.path.getmtime)
     raise AnswerError(404, "이 세션의 Codex 기록 파일을 찾지 못했습니다")
+
+
+def codex_rollout(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
+                  proc_root: str = "/proc") -> str:
+    return codex_rollouts(name, tmux=tmux, proc_root=proc_root)[-1]
 
 
 def agent_of(name: str) -> Optional[str]:

@@ -17,8 +17,8 @@ from ctb_dashboard import answer_source, visualize
 client = TestClient(srv.app)
 
 
-def _msg(text, role="assistant", typ="response_item"):
-    return json.dumps({"type": typ, "payload": {
+def _msg(text, role="assistant", typ="response_item", ts=None):
+    return json.dumps({"type": typ, **({"timestamp": ts} if ts else {}), "payload": {
         "type": "message", "role": role,
         "content": [{"type": "output_text", "text": text}]}})
 
@@ -45,7 +45,7 @@ def env(tmp_path, monkeypatch):
     ]
     rollout.write_text("\n".join(rows) + "\n")
     monkeypatch.setattr(answer_source, "codex_rollout", lambda name, **k: str(rollout))
-    monkeypatch.setattr(visualize, "codex_rollout", lambda name, **k: str(rollout))
+    monkeypatch.setattr(visualize, "codex_rollouts", lambda name, **k: [str(rollout)])
     monkeypatch.setattr(visualize, "CACHE_DIR", str(tmp_path / "cache"))
     stub = tmp_path / "render.py"
     stub.write_text(
@@ -147,3 +147,63 @@ def test_locator_picks_the_highest_version(tmp_path, monkeypatch):
     assert "/1.0.131/" in visualize.find_render_script()
     monkeypatch.setattr(visualize, "PLUGIN_ROOT", str(tmp_path / "nope"))
     assert visualize.find_render_script() is None
+
+
+def test_refs_are_read_from_every_rollout_the_codex_process_holds(env, monkeypatch):
+    """One Codex process keeps several rollouts open (the main thread and its
+    sub-agents'). The newest-modified one is often a sub-agent's, with no
+    reference in it; the main thread's references must still be found, and
+    all of them come back in time order across files."""
+    main = env["tmp"] / "main.jsonl"
+    main.write_text(_msg('visualize{"path":"%s"}' % env["frag"], ts="2026-12-08T09:00:00Z") + "\n"
+                    + _msg('visualize{"path":"%s"}' % env["frag2"], ts="2026-12-08T11:00:00Z") + "\n")
+    sub = env["tmp"] / "sub.jsonl"
+    sub.write_text(_msg('visualize{"path":"%s"}' % env["frag2"], ts="2026-12-08T10:00:00Z") + "\n"
+                   + _msg("sub-agent work, no picture", ts="2026-12-08T12:00:00Z") + "\n")
+    monkeypatch.setattr(visualize, "codex_rollouts", lambda name, **k: [str(main), str(sub)])
+    items = client.get("/api/sessions/codex_x/visualizations").json()
+    assert [i["path"] for i in items] == [str(env["frag"]), str(env["frag2"]), str(env["frag2"])]
+
+
+def test_codex_rollouts_lists_every_open_rollout_oldest_first(tmp_path, monkeypatch):
+    proc = tmp_path / "proc"
+    (proc / "42" / "fd").mkdir(parents=True)
+    (proc / "42" / "comm").write_text("codex\n")
+    files = []
+    for i, n in enumerate(["rollout-2026-12-08T09-00-00-a.jsonl", "rollout-2026-12-08T10-00-00-b.jsonl"]):
+        day = tmp_path / "sessions/2026/12/08"
+        day.mkdir(parents=True, exist_ok=True)
+        f = day / n
+        f.write_text("{}\n")
+        os.utime(f, (1000 + i, 1000 + i))
+        os.symlink(f, proc / "42" / "fd" / str(10 + i))
+        files.append(str(f))
+    monkeypatch.setattr(answer_source, "pane_of", lambda name, tmux: (None, 41))
+    monkeypatch.setattr(answer_source, "descendants", lambda pid, root: [42])
+    assert answer_source.codex_rollouts("codex_x", proc_root=str(proc)) == files
+    assert answer_source.codex_rollout("codex_x", proc_root=str(proc)) == files[-1]
+
+
+def test_real_codex_reference_markers_are_understood(env, monkeypatch):
+    """Codex wraps the reference in private-use markers -- U+E200 before the
+    name, U+E202 between the name and the JSON, U+E201 after it. Copied from
+    a real rollout (2026-12-08, worklog)."""
+    real = env["tmp"] / "real.jsonl"
+    real.write_text(_msg('보입니다.\n\nvisualize{"path":"%s"}\n\n다음' % env["frag"]) + "\n")
+    monkeypatch.setattr(visualize, "codex_rollouts", lambda name, **k: [str(real)])
+    items = client.get("/api/sessions/codex_x/visualizations").json()
+    assert [i["path"] for i in items] == [str(env["frag"])]
+
+
+def test_a_reference_older_than_the_answer_tail_is_still_found(env, monkeypatch):
+    """The answer reader keeps only the last 8MB; a busy Codex session writes
+    that in a few hours, and the picture still on screen can be further back."""
+    big = env["tmp"] / "big.jsonl"
+    filler = _msg("x" * 1000)
+    big.write_text(_msg('visualize{"path":"%s"}' % env["frag"]) + "\n"
+                   + (filler + "\n") * 200)
+    monkeypatch.setattr(visualize, "codex_rollouts", lambda name, **k: [str(big)])
+    import ctb_dashboard.answer_source as a
+    monkeypatch.setattr(a, "TAIL_BYTES", 10_000)
+    items = client.get("/api/sessions/codex_x/visualizations").json()
+    assert [i["path"] for i in items] == [str(env["frag"])]
