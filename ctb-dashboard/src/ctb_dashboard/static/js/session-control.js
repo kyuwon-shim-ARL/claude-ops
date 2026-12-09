@@ -5613,8 +5613,10 @@
    * on Claude the screen only NOMINATES candidates: the TeX comes from the
    * transcript (/math) and is used only when its `shown` form equals what the
    * screen displays. No inline math: `$` and `\(` are everywhere in shell
-   * output. The raw lines are never touched; the typeset block is a sibling
-   * with no data-line. */
+   * output. The typeset block is a sibling with no data-line, and it stands
+   * in for its source: those lines are hidden (data-math-src), not removed,
+   * so line numbers, find and copy still have them. Tapping the block shows
+   * the source again; a block that fails to typeset leaves it shown. */
   var MATH_MAX_BODY = 20;
   var MATH_OPEN_RE = /^\s*(?:[•●⏺]\s+)?(\\\[|\$\$|\[)\s*$/;
   var MATH_CLOSE = { '\\[': '\\]', '$$': '$$', '[': ']' };
@@ -5719,12 +5721,12 @@
     var codex = isCodexSession(name);
     var cands = findMathBlocks(state.lines || [], codex, state.cols);
     if (!cands.length) return [];
-    if (codex) return cands.map(function (b) { return { end: b.end, tex: b.body }; });
+    if (codex) return cands.map(function (b) { return { start: b.start, end: b.end, tex: b.body }; });
     var blocks = claudeMathBlocks(name, cands);
     var items = [];
     cands.forEach(function (b) {
       var tex = matchClaudeMath(b.body, blocks);
-      if (tex !== null) items.push({ end: b.end, tex: tex });
+      if (tex !== null) items.push({ start: b.start, end: b.end, tex: tex });
     });
     return items;
   }
@@ -5733,6 +5735,11 @@
     if (!el.tail) return;
     var old = el.tail.querySelectorAll('[data-math]');
     for (var k = 0; k < old.length; k++) old[k].parentNode.removeChild(old[k]);
+    var src = el.tail.querySelectorAll('[data-math-src]');
+    for (var s = 0; s < src.length; s++) {
+      src[s].removeAttribute('data-math-src');
+      src[s].style.display = '';
+    }
     var items = mathItems();
     if (!items.length) return;
     if (!window.katex) { loadKatex(paintMath); return; }
@@ -5751,6 +5758,22 @@
       } catch (e) { ok = false; }
       if (!ok) return;
       host.parentNode.insertBefore(d, host.nextSibling);
+      var source = [];
+      for (var n = it.start; n <= it.end; n++) if (nodes[n]) source.push(nodes[n]);
+      /* While find is open its hits may sit in the source, and a hit on a
+       * hidden line is one the reader cannot see. */
+      var hide = !findOpen();
+      source.forEach(function (line) {
+        line.setAttribute('data-math-src', '');
+        line.style.display = hide ? 'none' : '';
+      });
+      d.title = '\ud0ed\ud558\uba74 \uc218\uc2dd \uc6d0\ubb38 \ubcf4\uae30/\uc228\uae30\uae30';
+      d.style.cursor = 'pointer';
+      d.addEventListener('click', function () {
+        if (window.getSelection && String(window.getSelection())) return;
+        hide = !hide;
+        source.forEach(function (line) { line.style.display = hide ? 'none' : ''; });
+      });
       added = true;
     });
     if (added && state.pinned) el.tail.scrollTop = el.tail.scrollHeight;

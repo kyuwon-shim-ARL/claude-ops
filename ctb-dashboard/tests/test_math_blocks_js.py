@@ -143,8 +143,11 @@ _RENDER = """
   c._state.cols = 120;
   c._renderTail({text});
   var out = el.tail.children.map(function (n) {{
-    return n.attrs['data-math'] !== undefined ? 'M:' + (n.attrs['data-tex'] || '')
-      : 'L' + n.attrs['data-line'];
+    if (n.attrs['data-math'] !== undefined) return 'M:' + (n.attrs['data-tex'] || '');
+    /* H: a source line the typeset block stands in for -- kept in the DOM
+     * (the line numbers and the copy read it) but not shown. */
+    var hidden = n.attrs['data-math-src'] !== undefined && n.style.display === 'none';
+    return (hidden ? 'H' : 'L') + n.attrs['data-line'];
   }});
   process.stdout.write(JSON.stringify(out));
 """
@@ -155,9 +158,9 @@ def _render(session, text, fail="false"):
                                fail=fail))
 
 
-def test_codex_block_renders_after_end_line_and_keeps_raw_lines():
+def test_codex_block_renders_after_end_line_in_place_of_its_source():
     out = _render("codex_a", "hi\n" + "\n".join(CODEX_2) + "\nbye")
-    assert out == ["L0", "L1", "L2", "L3", "L4", "M:\\Pr(W\\ \\text{또는}\\ E\\mid x)\n=\\Pr(W\\mid x)+\\Pr(E\\mid x)", "L5"]
+    assert out == ["L0", "H1", "H2", "H3", "H4", "M:\\Pr(W\\ \\text{또는}\\ E\\mid x)\n=\\Pr(W\\mid x)+\\Pr(E\\mid x)", "L5"]
 
 
 def test_broken_render_is_removed_raw_lines_stay():
