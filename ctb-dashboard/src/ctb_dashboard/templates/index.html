@@ -1532,6 +1532,9 @@
          * happening in it, only by what it is called. */
         hay: `${s.work_context || ''} ${s.last_prompt || ''}`.trim(),
         context_percent: (typeof s.context_percent === 'number') ? s.context_percent : null,
+        // When it last changed state: how long a top-five session has been
+        // waiting on you is read off this (session-control.js paintRanks).
+        since: (typeof s.updated_at === 'number') ? s.updated_at : null,
         // Bash-only session (no Claude at all) -- the console reads this to
         // route a send through the shell path instead of the prompt gate.
         shell: s.shell === true,
@@ -2048,9 +2051,13 @@
           })();
 
       // Its place in 처리 순서, when it has one -- the same number its row in
-      // the panel shows.
+      // the panel shows. The first five wear the shared rank token
+      // (session-control.js paintRanks), which owns their look: no inline
+      // colours on those, or they would win over it.
       const qn = _queueNum[session.name];
-      const queueBadge = qn
+      const queueBadge = qn && qn <= 5
+        ? `<span data-queue-badge class="ctb-rank" data-rank="${qn}" data-rank-name="${name}" style="margin-right:6px;" title="처리 순서 ${qn}번째">#${qn}</span>`
+        : qn
         ? `<span data-queue-badge style="display:inline-block;margin-right:6px;padding:0 6px;border-radius:99px;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;font-size:11px;font-weight:700;line-height:16px;vertical-align:1px;color:${t.queueText};background:${t.queueBadgeBg};border:1px solid ${t.queueBadgeBorder};" title="처리 순서 ${qn}번째">#${qn}</span>`
         : '';
 
@@ -2094,7 +2101,7 @@
 
       return `
         <div class="group relative overflow-hidden ${cfg.border} draggable-card${freshClass}"
-             data-session-name="${name}" tabindex="0"
+             data-session-name="${name}" data-rank-host tabindex="0"
              style="border-radius:20px 20px 16px 20px;background:${wtCardBg};border:1px solid;padding:${cardPadding};box-shadow:${cfg.glow},${t.cardShadowBase};${borderStyle}${wtStripe}${staleOpacity}transition:all 0.3s ease;">
           ${freshBar}
           <div class="long-press-ring"></div>
@@ -2103,7 +2110,7 @@
           <button data-delete-session="${name}" class="del-btn" style="position:absolute;bottom:6px;right:6px;width:24px;height:24px;border-radius:8px;background:${t.pinBtnBg};display:flex;align-items:center;justify-content:center;font-size:12px;border:1px solid ${t.pinBtnBorder};cursor:pointer;touch-action:manipulation;z-index:6;" title="세션 삭제" aria-label="세션 삭제">🗑</button>
           <div class="flex items-center justify-between" style="flex-wrap:wrap;row-gap:2px;">
             <div style="flex:1;min-width:min(100%, 8rem);">
-              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}${agentBadge}${display}</span>
+              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}<span class="ctb-skip" data-skip-name="${name}" aria-hidden="true" style="display:none;"></span>${agentBadge}${display}</span>
               ${wtBranchLabel}
             </div>
             <span class="flex items-center gap-1.5 text-xs" style="color:${t.textSecondary};flex-shrink:0;margin-left:auto;justify-content:flex-end;">
@@ -2237,11 +2244,13 @@
         const esc = escapeHtml(name);
         const branch = p.isWorktree
           ? ` <span style="color:${t.wtBranch};">⎇ ${escapeHtml(p.branch)}</span>` : '';
-        html += `<div class="queue-row" role="listitem" tabindex="0" data-queue-row="${esc}"
+        html += `<div class="queue-row" role="listitem" tabindex="0" data-queue-row="${esc}" data-rank-host
              title="${esc} · ${escapeHtml(cfg.label)}${quad ? ' · ' + QUAD_LABELS[quad] : ''}"
              style="background:${t.cardBg};border:1px solid ${t.cardBorder};color:${t.textPrimary};">
           <div class="long-press-ring"></div>
-          <span class="queue-num" style="color:${t.queueText};">${i + 1}</span>
+          ${i < 5
+            ? `<span class="queue-num ctb-rank" data-rank="${i + 1}" data-rank-name="${esc}">${i + 1}</span>`
+            : `<span class="queue-num" style="color:${t.queueText};">${i + 1}</span>`}
           <span aria-hidden="true" style="width:1.2em;font-size:11px;text-align:center;flex-shrink:0;">${quad ? QUAD_DOTS[quad] : ''}</span>
           <span class="queue-name">${escapeHtml(p.display)}${branch}</span>
           <span class="inline-block w-2 h-2 rounded-full ${cfg.dot}" data-queue-state="${escapeHtml(s.state || '')}" style="flex-shrink:0;box-shadow:${t.dotGlowColor};" aria-label="${escapeHtml(cfg.label)}"></span>
@@ -2250,6 +2259,9 @@
       });
       html += `<div class="queue-slot" data-queue-end style="border-color:${t.emptyBorder};color:${t.emptyText};">여기로 끌어놓기</div>`;
       queueList.innerHTML = html;
+      // Opening the panel is not a publication, so its rows would wait for
+      // the next one to learn how long they have been waiting.
+      if (window.ctbPaintRanks) window.ctbPaintRanks();
     }
 
     btnQueue.addEventListener('click', () => {

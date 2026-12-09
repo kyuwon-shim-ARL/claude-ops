@@ -78,10 +78,14 @@ def test_single_poll_timer(console_js):
     paintMicTick joined them for the same reason: it counts the seconds of a
     recording into the status line while the mic is held, touches no network,
     and micTickStop() clears it.
+
+    paintRanks moves the wait clock on the top-five queue tokens along every
+    15s; it reads the board's published globals and touches only the DOM and
+    the tab title.
     """
     callbacks = re.findall(r"setInterval\(\s*([A-Za-z_$][\w$]*)", console_js)
     assert callbacks.count("pollTail") == 1
-    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick"}, callbacks
+    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick", "paintRanks"}, callbacks
 
 
 def test_polling_targets_only_the_open_session(console_js):

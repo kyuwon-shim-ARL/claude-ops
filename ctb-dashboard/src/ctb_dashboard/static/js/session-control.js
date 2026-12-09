@@ -1149,6 +1149,7 @@
     });
     input.addEventListener('input', function () {
       if (!state.session) return;
+      noteActed();
       state.drafts[state.session] = input.value;
       saveDrafts();
     });
@@ -1911,6 +1912,194 @@
     window.setTimeout(function () { node.classList.remove('ctb-notice'); }, 1300);
   }
 
+  /* --- 처리 순서 1~5 ------------------------------------------------------
+   *
+   * A person holds only a few threads at once, so the first five places in
+   * the queue wear a token that reads at a glance, graded from a solid #1 down
+   * to an outlined #5. Two moments get motion on top of that:
+   *
+   *   - a top-five session coming back from work (it is your turn again) --
+   *     three blinks on whatever it sits on, then still;
+   *   - the most important session that is waiting on you going on waiting --
+   *     a ring that pulses faster and turns warmer the longer it sits, and
+   *     the tab title names it.
+   *
+   * Only that one session nags. Five rings pulsing at once is the rail always
+   * flickering, which is the same as no signal; and the session open in the
+   * console does not nag at the person already looking at it.
+   *
+   * Every surface (board card, board queue row, console chip, console queue
+   * row) marks its number with class ctb-rank + data-rank-name, and the thing
+   * the number sits on with data-rank-host. paintRanks() does the rest, so
+   * the surfaces cannot disagree about what is loud. */
+  var RANK_TOP = 5;
+  /* Seconds the head has waited on you: nag levels 1, 2, 3. */
+  var RANK_NAG_AFTER = [180, 600, 1800];
+  var RANK_ARRIVE_MS = 2400;
+  var rankBusy = {};      /* name -> busy at the last publication */
+  var rankArrived = {};   /* name -> Date.now() when it came back */
+  var rankTitle = null;   /* the page title without the nag prefix */
+  var rankTicking = false;
+
+  function injectRankStyle() {
+    if (!document.head || document.getElementById('ctb-rank-style')) return;
+    /* :is(#ctb-console, body) lends the token an id's weight, so it wins over
+     * the console's own #ctb-console .con-qnum / .con-chip-q colours on every
+     * surface without !important. */
+    var R = ':is(#ctb-console,body) .ctb-rank';
+    var css = [
+      R + '[data-rank]{display:inline-flex;align-items:center;justify-content:center;',
+      'box-sizing:border-box;min-width:1.8em;height:18px;padding:0 6px;border-radius:999px;',
+      "font:800 11px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;",
+      'letter-spacing:-.02em;white-space:nowrap;flex-shrink:0;vertical-align:1px;border:0;',
+      'background:rgba(129,140,248,.14);color:#6366f1;box-shadow:inset 0 0 0 1.5px rgba(99,102,241,.55)}',
+      R + '[data-rank="1"]{height:20px;font-size:12px;background:#4f46e5;color:#fff;',
+      'box-shadow:0 0 0 2px rgba(79,70,229,.28)}',
+      R + '[data-rank="2"]{background:#6366f1;color:#fff;box-shadow:none}',
+      R + '[data-rank="3"]{background:#a5b4fc;color:#1e1b4b;box-shadow:none}',
+      R + '[data-rank][data-rank-wait]::after{content:"· " attr(data-rank-wait);',
+      'font-weight:600;font-size:.88em;padding-left:4px;opacity:.92}',
+      /* The nag: an inset ring (inside, so a scrolling rail or a clipped
+       * panel cannot cut it off), slow and cool first, fast and red last. */
+      '@keyframes ctb-rank-nag{0%,100%{outline-color:transparent}50%{outline-color:var(--ctb-nag)}}',
+      '@keyframes ctb-rank-throb{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}',
+      '[data-rank-host][data-rank-nag]{outline:2px solid transparent;outline-offset:-2px;',
+      'animation:ctb-rank-nag var(--ctb-nag-t) ease-in-out infinite}',
+      '[data-rank-host][data-rank-nag="1"]{--ctb-nag:rgba(99,102,241,.9);--ctb-nag-t:3s}',
+      '[data-rank-host][data-rank-nag="2"]{--ctb-nag:#f97316;--ctb-nag-t:1.6s}',
+      '[data-rank-host][data-rank-nag="3"]{--ctb-nag:#ef4444;--ctb-nag-t:.9s;outline-width:3px;outline-offset:-3px}',
+      '[data-rank-nag="2"] .ctb-rank[data-rank],[data-rank-nag="3"] .ctb-rank[data-rank]{',
+      'animation:ctb-rank-throb var(--ctb-nag-t) ease-in-out infinite}',
+      /* Coming back: three blinks, the token popping with them. After the nag
+       * rules, so for those 2.4s it wins over a nag on the same host. */
+      '@keyframes ctb-rank-arrive{0%,30%,60%{outline-color:#818cf8}15%,45%,75%,100%{outline-color:transparent}}',
+      '@keyframes ctb-rank-pop{0%,30%,60%,100%{transform:scale(1)}15%,45%{transform:scale(1.45)}75%{transform:scale(1.2)}}',
+      '[data-rank-host][data-rank-arrive]{outline:3px solid transparent;outline-offset:-3px;',
+      'animation:ctb-rank-arrive 2.4s linear both;animation-delay:var(--ctb-rank-delay,0s)}',
+      '[data-rank-arrive] .ctb-rank[data-rank]{animation:ctb-rank-pop 2.4s ease-in-out both;',
+      'animation-delay:var(--ctb-rank-delay,0s)}',
+      /* 👀 N: opened and left without a word. Grey once, amber twice, red
+       * and filled from the third time on. */
+      '.ctb-skip{display:inline-flex;align-items:center;gap:2px;flex-shrink:0;box-sizing:border-box;',
+      'height:18px;padding:0 6px;border-radius:999px;vertical-align:1px;margin-right:6px;',
+      "font:700 11px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap}",
+      '.ctb-skip[data-skip="1"]{background:rgba(107,114,128,.14);color:#6b7280}',
+      '.ctb-skip[data-skip="2"]{background:rgba(245,158,11,.18);color:#b45309;box-shadow:inset 0 0 0 1.5px rgba(245,158,11,.6)}',
+      '.ctb-skip[data-skip="3"]{background:#dc2626;color:#fff;box-shadow:0 0 0 2px rgba(220,38,38,.25)}',
+      '#ctb-console .con-chip .ctb-skip{margin-right:0}',
+      '@media(prefers-reduced-motion:reduce){',
+      '[data-rank-host][data-rank-nag],[data-rank-host][data-rank-arrive]{animation:none;outline-color:var(--ctb-nag,#818cf8)}',
+      '.ctb-rank[data-rank]{animation:none!important}}',
+    ].join('');
+    var style = document.createElement('style');
+    style.id = 'ctb-rank-style';
+    style.textContent = css;
+    document.head.appendChild(style);
+  }
+
+  function topRank(name) {
+    var n = (window.ctbQueueOf || {})[name];
+    return n && n <= RANK_TOP ? n : 0;
+  }
+
+  function waitWord(secs) {
+    var m = Math.floor(secs / 60);
+    return m < 60 ? m + '분' : Math.floor(m / 60) + '시간';
+  }
+
+  /* Busy -> not busy, for a top-five session: it has come back to you. The
+   * first publication only seeds, so opening the page does not set every
+   * idle top-five session blinking. */
+  function noteRankArrivals() {
+    var live = sessionCatalog();
+    var now = Date.now();
+    var any = false;
+    for (var i = 0; i < live.length; i++) {
+      var busy = isBusyState(live[i].state);
+      if (rankBusy[live[i].name] === true && !busy && topRank(live[i].name)) {
+        rankArrived[live[i].name] = now;
+        any = true;
+      }
+      rankBusy[live[i].name] = busy;
+    }
+    /* The blink is a moment, not a state: take it off when it is over. */
+    if (any) window.setTimeout(paintRanks, RANK_ARRIVE_MS + 50);
+  }
+
+  function paintRanks() {
+    /* Started by the first paint rather than at load: the style needs a
+     * head, and the scripted tests load this file into a stub document
+     * that has neither a head nor querySelectorAll. */
+    if (typeof document.querySelectorAll !== 'function') return;
+    injectRankStyle();
+    paintSkips();
+    if (!rankTicking && typeof window.setInterval === 'function') {
+      rankTicking = true;
+      /* Waits grow with nothing published: a session sitting idle changes
+       * no state, so the clock on its token is moved along here. */
+      window.setInterval(paintRanks, 15000);
+    }
+    var queued = window.ctbQueueOf || {};
+    var map = catalogMap();
+    var nowMs = Date.now();
+    var viewing = el.root && el.root.style.display === 'flex' ? state.session : null;
+
+    /* The head: the most important top-five session that is waiting on you. */
+    var head = null;
+    for (var q in queued) {
+      if (!Object.prototype.hasOwnProperty.call(queued, q) || queued[q] > RANK_TOP) continue;
+      if (!map[q] || isBusyState(map[q].state)) continue;
+      if (head === null || queued[q] < queued[head]) head = q;
+    }
+    var level = 0, headWait = 0;
+    if (head !== null && head !== viewing && typeof map[head].since === 'number') {
+      headWait = Math.max(0, nowMs / 1000 - map[head].since);
+      for (var k = 0; k < RANK_NAG_AFTER.length; k++) {
+        if (headWait >= RANK_NAG_AFTER[k]) level = k + 1;
+      }
+    }
+
+    var nodes = document.querySelectorAll('.ctb-rank[data-rank-name]');
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var name = node.getAttribute('data-rank-name');
+      var r = topRank(name);
+      var item = map[name];
+      if (r) node.setAttribute('data-rank', String(r));
+      else node.removeAttribute('data-rank');
+      var waited = r && item && !isBusyState(item.state) && typeof item.since === 'number'
+        ? nowMs / 1000 - item.since : -1;
+      if (waited >= 60) node.setAttribute('data-rank-wait', waitWord(waited));
+      else node.removeAttribute('data-rank-wait');
+
+      var host = node.closest('[data-rank-host]');
+      if (!host) continue;
+      if (name === head && level) host.setAttribute('data-rank-nag', String(level));
+      else host.removeAttribute('data-rank-nag');
+      var ago = rankArrived[name] ? nowMs - rankArrived[name] : Infinity;
+      if (r && ago < RANK_ARRIVE_MS) {
+        /* A surface that rebuilt its node mid-blink (the board re-renders
+         * every card) picks the blink up where it was, not from the start. */
+        if (!host.hasAttribute('data-rank-arrive')) {
+          host.style.setProperty('--ctb-rank-delay', '-' + Math.round(ago) + 'ms');
+          host.setAttribute('data-rank-arrive', '');
+        }
+      } else if (host.hasAttribute('data-rank-arrive')) {
+        host.removeAttribute('data-rank-arrive');
+        host.style.removeProperty('--ctb-rank-delay');
+      }
+    }
+
+    if (rankTitle === null) rankTitle = document.title;
+    var title = rankTitle;
+    if (head !== null && level >= 2) {
+      title = '⏳ #' + queued[head] + ' ' + (map[head].label || head) + ' '
+        + waitWord(headWait) + ' · ' + rankTitle;
+    }
+    if (document.title !== title) document.title = title;
+  }
+  window.ctbPaintRanks = paintRanks;
+
   function makeDot(st) {
     var dot = document.createElement('span');
     dot.className = 'ctb-sdot';
@@ -2022,6 +2211,8 @@
    * nothing here and repaints nothing that is not already on screen. */
   window.addEventListener('ctb:sessions', function () {
     syncSurfaces();
+    noteRankArrivals();
+    paintRanks();
     /* The board's own 다음 key is on screen with the console closed, when
      * nothing else repaints the jump keys. */
     paintJumpKeys();
@@ -2042,6 +2233,7 @@
             label: wt === -1 ? stripped : stripped.slice(0, wt),
             branch: wt === -1 ? null : stripped.slice(wt + 4),
             context_percent: (typeof s.context_percent === 'number') ? s.context_percent : null,
+            since: (typeof s.updated_at === 'number') ? s.updated_at : null,
             // Carried over so isShellSession works from this fallback too --
             // it is consulted (via sessionCatalog -> sessionOrder) before the
             // board has published anything, e.g. right after a fresh load.
@@ -2665,6 +2857,7 @@
      * row on short names and forced a scroll to reach the fourth session.
      * Capped so one long name cannot take the whole bar. */
     chip.className = 'con-chip';
+    chip.setAttribute('data-rank-host', '');
     chip.setAttribute('data-chip-state', item.state);
     /* Recedes the chip via CSS (see .con-chip[data-busy]) -- working needs no
      * attention, so it is the one state the rail now dims instead of lights. */
@@ -2702,12 +2895,20 @@
     }
     /* Its place in 처리 순서, as the board's card shows it. */
     var qb = document.createElement('b');
-    qb.className = 'con-chip-q';
+    qb.className = 'con-chip-q ctb-rank';
     qb.setAttribute('data-queue-num', '');
+    qb.setAttribute('data-rank-name', item.name);
     qb.setAttribute('aria-hidden', 'true');
     chip.appendChild(qb);
     paintChipQueue(chip);
     chip.appendChild(text);
+    /* How many times it was opened and left without a word (읽고 도망). */
+    var skip = document.createElement('b');
+    skip.className = 'ctb-skip';
+    skip.setAttribute('data-skip-name', item.name);
+    skip.setAttribute('aria-hidden', 'true');
+    skip.style.display = 'none';
+    chip.appendChild(skip);
     chip.appendChild(makeStateLabel(item.state));
     chip.appendChild(makeCtxSlot(item.context_percent));
     paintChipName(chip, item);
@@ -2720,6 +2921,8 @@
     var n = (window.ctbQueueOf || {})[chip.getAttribute('data-switch-session')];
     qb.textContent = n ? '#' + n : '';
     qb.style.display = n ? '' : 'none';
+    if (n && n <= RANK_TOP) qb.setAttribute('data-rank', String(n));
+    else qb.removeAttribute('data-rank');
   }
 
   /* Shown only when the rail has somewhere to go back to: with a handful of
@@ -2914,6 +3117,7 @@
         current.offsetLeft - el.strip.clientWidth / 2 + current.offsetWidth / 2);
     }
     paintRailHome(true);
+    paintRanks();
   }
 
   /* --- 처리 순서 (the work queue) ------------------------------------------
@@ -2990,11 +3194,14 @@
       row.setAttribute('role', 'listitem');
       row.setAttribute('tabindex', '0');
       row.setAttribute('data-queue-open', name);
+      row.setAttribute('data-rank-host', '');
       if (name === state.session) row.setAttribute('aria-current', 'true');
       row.title = name + ' · ' + stateText(item.state)
         + (quadOf[name] ? ' · ' + (QUAD_LABELS[quadOf[name]] || quadOf[name]) : '');
       var num = document.createElement('span');
-      num.className = 'con-qnum';
+      num.className = 'con-qnum ctb-rank';
+      num.setAttribute('data-rank-name', name);
+      if (i < RANK_TOP) num.setAttribute('data-rank', String(i + 1));
       num.textContent = String(i + 1);
       var ring = document.createElement('span');
       ring.className = 'con-qquad';
@@ -3065,6 +3272,7 @@
       el.queue.appendChild(prune);
     }
     el.queue.style.display = 'flex';
+    paintRanks();
     keepTailFollowing(follow);
   }
 
@@ -7905,6 +8113,7 @@
       if (state.session === sent) setStatus(text, color);
     };
 
+    noteActed();
     state.busy = true;
     el.send.disabled = true;
     say(shell ? 'bash로 전송 중…' : '전송 중…', 'var(--con-muted)');
@@ -8023,6 +8232,7 @@
     unhold();
     endWalk();
     var name = state.session;
+    noteActed();
     var what = label || ('키 ' + key);
     var before = { text: state.pending ? state.pending.text : '', ghost: state.ghost };
     setStatus(what + ' 전송…', 'var(--con-muted)');
@@ -8324,6 +8534,7 @@
     /* Remember where we came from so Ctrl+Tab can bounce back -- the pair you
      * are actually working in is almost always two sessions, not nine. */
     if (state.session && state.session !== name) { state.prev = state.session; sttAbort(); }
+    if (state.session !== name) { endVisit(); startVisit(name); }
     state.boxTouched = null;   /* the mark belongs to the box it was made in */
     /* The menu names one session; it must not survive a switch to another. */
     if (state.session !== name) closeQuadMenu();
@@ -8406,7 +8617,79 @@
     }
   }
 
+  /* --- 👀 그냥 지나친 횟수 (opened, and left without doing anything) ------
+   *
+   * The habit: an answer is hard to follow, so the reader scrolls through it,
+   * says nothing, and moves on -- leaving the session that needed them as it
+   * was. Done half-consciously, it repeats without being noticed.
+   *
+   * This only makes it visible; what to do about it is the reader's call, so
+   * nothing here suggests, interrupts or offers. Every visit of at least
+   * PASS_MIN_MS to a session that ends -- by a
+   * switch or by closing the console -- without a keystroke in the box, a
+   * send or a key is a pass. The session wears its passes (chip and card,
+   * 👀 N), grey once, amber twice, red from the third time. It counts the
+   * passes since the session last changed state, so it starts over by itself
+   * once the session moves on. Shorter stops -- walking along the rail -- are
+   * not passes. Kept in this browser: it is about this reader. */
+  var PASS_MIN_MS = 8000;
+  var PASS_KEEP_MS = 7 * 86400000;
+  var PASS_KEY = 'ctb_passes';
+  var visit = null;
+
+  function startVisit(name) { visit = { name: name, at: Date.now(), acted: false }; }
+  function noteActed() { if (visit) visit.acted = true; }
+
+  function loadPasses() {
+    var list = [];
+    try { list = JSON.parse(localStorage.getItem(PASS_KEY) || '[]'); } catch (e) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    var since = Date.now() - PASS_KEEP_MS;
+    return list.filter(function (x) { return x && x.at > since; });
+  }
+
+  /* Passes over `name` since it last changed state (`since`, seconds). */
+  function passesFor(name, since, list) {
+    var from = typeof since === 'number' ? since * 1000 : 0;
+    var n = 0;
+    list.forEach(function (x) { if (x.name === name && x.at > from) n++; });
+    return n;
+  }
+
+  function paintSkips() {
+    if (typeof document.querySelectorAll !== 'function') return;
+    var nodes = document.querySelectorAll('.ctb-skip[data-skip-name]');
+    if (!nodes.length) return;
+    var list = loadPasses();
+    var map = catalogMap();
+    for (var i = 0; i < nodes.length; i++) {
+      var b = nodes[i];
+      var name = b.getAttribute('data-skip-name');
+      var item = map[name];
+      var n = item && !isBusyState(item.state) ? passesFor(name, item.since, list) : 0;
+      if (!n) { b.style.display = 'none'; b.removeAttribute('data-skip'); continue; }
+      b.style.display = '';
+      b.setAttribute('data-skip', String(Math.min(n, 3)));
+      b.textContent = '👀 ' + n;
+      b.title = n + '번 열어보고 아무것도 안 하고 나감';
+    }
+  }
+  window.ctbPaintSkips = paintSkips;
+
+  function endVisit() {
+    var v = visit;
+    visit = null;
+    if (!v || v.acted || Date.now() - v.at < PASS_MIN_MS) return;
+    /* Recorded even for a busy session: it is never shown while busy, and
+     * its state clock moves when it goes idle, which leaves this behind. */
+    var list = loadPasses();
+    list.push({ name: v.name, at: Date.now() });
+    try { localStorage.setItem(PASS_KEY, JSON.stringify(list)); } catch (e) { /* this visit only */ }
+    paintSkips();
+  }
+
   function hide() {
+    endVisit();
     stopPolling();
     sttAbort();
     if (el.input && state.session) {
@@ -8520,6 +8803,8 @@
     isOpen: function () { return !!state.session; },
     /* exposed for tests / debugging */
     _state: state,
+    _backdateVisit: function (ms) { if (visit) visit.at -= ms; },
+    _sendKey: sendKey,
     _openFromQuery: openFromQuery,
     _cleanLines: cleanLines,
     _copyAnswer: copyAnswer,
