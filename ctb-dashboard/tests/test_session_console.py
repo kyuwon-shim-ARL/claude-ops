@@ -82,10 +82,13 @@ def test_single_poll_timer(console_js):
     paintRanks moves the wait clock on the top-five queue tokens along every
     15s; it reads the board's published globals and touches only the DOM and
     the tab title.
+
+    gazeTick adds a second to the 멍 gauge while the console is being looked
+    at; it touches localStorage and the DOM only.
     """
     callbacks = re.findall(r"setInterval\(\s*([A-Za-z_$][\w$]*)", console_js)
     assert callbacks.count("pollTail") == 1
-    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick", "paintRanks"}, callbacks
+    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick", "paintRanks", "gazeTick"}, callbacks
 
 
 def test_polling_targets_only_the_open_session(console_js):

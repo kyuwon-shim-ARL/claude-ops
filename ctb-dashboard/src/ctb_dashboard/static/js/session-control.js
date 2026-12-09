@@ -1150,6 +1150,7 @@
     input.addEventListener('input', function () {
       if (!state.session) return;
       noteActed();
+      gaze.typedAt = Date.now();
       state.drafts[state.session] = input.value;
       saveDrafts();
     });
@@ -1268,6 +1269,14 @@
     tools.appendChild(clip);
     tools.appendChild(mic);
     tools.appendChild(listen);
+    /* 멍 gauge: time since the last send, so it lives in the composer rather
+     * than taking the session name's width in the header. On a phone it rides
+     * the tools row, right above 전송; the nav row below is already as wide as
+     * the keys column gets, and a gauge there would shrink the box. */
+    var gazeHead = document.createElement('span');
+    gazeHead.className = 'ctb-gaze';
+    gazeHead.style.display = 'none';
+    tools.appendChild(gazeHead);
     /* ‹ › walk the rail one session at a time -- Ctrl/Cmd+[ and ] on a key.
      * 다음 (next) jumps to the most important idle one; these just step. */
     [[-1, 'prevSession', '이전 세션', '['], [1, 'nextSession', '다음 세션', ']']]
@@ -2033,6 +2042,7 @@
     if (typeof document.querySelectorAll !== 'function') return;
     injectRankStyle();
     paintSkips();
+    paintGaze();
     if (!rankTicking && typeof window.setInterval === 'function') {
       rankTicking = true;
       /* Waits grow with nothing published: a session sitting idle changes
@@ -8114,6 +8124,7 @@
     };
 
     noteActed();
+    gazeReset();
     state.busy = true;
     el.send.disabled = true;
     say(shell ? 'bash로 전송 중…' : '전송 중…', 'var(--con-muted)');
@@ -8233,6 +8244,7 @@
     endWalk();
     var name = state.session;
     noteActed();
+    gazeReset();
     var what = label || ('키 ' + key);
     var before = { text: state.pending ? state.pending.text : '', ghost: state.ghost };
     setStatus(what + ' 전송…', 'var(--con-muted)');
@@ -8534,7 +8546,7 @@
     /* Remember where we came from so Ctrl+Tab can bounce back -- the pair you
      * are actually working in is almost always two sessions, not nine. */
     if (state.session && state.session !== name) { state.prev = state.session; sttAbort(); }
-    if (state.session !== name) { endVisit(); startVisit(name); }
+    if (state.session !== name) { endVisit(name); startVisit(name); }
     state.boxTouched = null;   /* the mark belongs to the box it was made in */
     /* The menu names one session; it must not survive a switch to another. */
     if (state.session !== name) closeQuadMenu();
@@ -8597,6 +8609,7 @@
     }
     setStatus('');
     el.root.style.display = 'flex';
+    gazeStart();
     lockPage();
     renderStrip();
     /* renderStrip paints the jump keys only when it draws a rail; 다음 is
@@ -8617,6 +8630,148 @@
     }
   }
 
+  /* --- 멍 게이지 (how long I have been just looking, without sending) -----
+   *
+   * One clock per browser, not per session. It only adds time while the
+   * console is open, the tab is visible, the reader touched the page within
+   * GAZE_AWAY_MS (past that they are away, not looking) and has not typed
+   * within GAZE_TYPING_MS (typing is work in progress, not staring). A send
+   * or a key puts it back to zero; typing only pauses it and a session
+   * switch leaves it alone. Kept in this browser (ctb_gaze) so a reload does
+   * not zero it.
+   *
+   * Display only: an eye whose iris fills with liquid, and m:ss beside it.
+   * Nothing here suggests, prompts or offers anything. */
+  var GAZE_FULL_MS = 5 * 60 * 1000;
+  var GAZE_WARN_MS = 3 * 60 * 1000;
+  var GAZE_AWAY_MS = 60000;
+  var GAZE_TYPING_MS = 15000;
+  var GAZE_KEY = 'ctb_gaze';
+  var gaze = { ms: 0, last: 0, interactAt: 0, typedAt: 0, started: false, loaded: false, ticking: false, wired: false };
+  var gazeSeq = 0;
+
+  function gazeLoad() {
+    if (gaze.loaded) return;
+    gaze.loaded = true;
+    try {
+      var saved = JSON.parse(localStorage.getItem(GAZE_KEY) || 'null');
+      if (saved && typeof saved.ms === 'number' && saved.ms > 0) {
+        gaze.ms = saved.ms;
+        gaze.started = true;
+      }
+    } catch (e) { /* in memory only */ }
+  }
+
+  function gazeSave() {
+    try { localStorage.setItem(GAZE_KEY, JSON.stringify({ ms: gaze.ms, at: Date.now() })); } catch (e) { /* in memory only */ }
+  }
+
+  function gazeLevel() { return gaze.ms >= GAZE_FULL_MS ? 2 : gaze.ms >= GAZE_WARN_MS ? 1 : 0; }
+
+  function gazeText() {
+    var s = Math.floor(gaze.ms / 1000);
+    if (s >= 3600) {
+      var m = Math.floor((s % 3600) / 60);
+      return Math.floor(s / 3600) + 'h ' + (m < 10 ? '0' : '') + m + 'm';
+    }
+    var r = s % 60;
+    return Math.floor(s / 60) + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function injectGazeStyle() {
+    if (!document.head || document.getElementById('ctb-gaze-style')) return;
+    var style = document.createElement('style');
+    style.id = 'ctb-gaze-style';
+    style.textContent = [
+      '.ctb-gaze{display:inline-flex;align-items:center;align-self:center;gap:4px;flex-shrink:0;white-space:nowrap;',
+      "font:700 13px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;color:#6b7280}",
+      '.ctb-gaze svg{width:30px;height:18px;flex-shrink:0;overflow:visible}',
+      '.ctb-gaze[data-gaze-level="1"]{color:#d97706}',
+      '.ctb-gaze[data-gaze-level="2"]{color:#dc2626}',
+    ].join('');
+    document.head.appendChild(style);
+  }
+
+  function gazePaintNode(node) {
+    if (!node._gz) {
+      var id = 'ctb-gaze-clip-' + (++gazeSeq);
+      node.innerHTML = '<svg viewBox="0 0 24 14" aria-hidden="true">'
+        + '<defs><clipPath id="' + id + '"><circle cx="12" cy="7" r="4.5"></circle></clipPath></defs>'
+        + '<path d="M1 7Q12 -3 23 7Q12 17 1 7Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"></path>'
+        + '<circle cx="12" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.2"></circle>'
+        + '<rect x="7" y="11.5" width="10" height="0" fill="currentColor" clip-path="url(#' + id + ')"></rect>'
+        + '</svg><span></span>';
+      node._gz = { rect: node.querySelector('rect'), text: node.querySelector('span') };
+      node.title = '마지막 전송 이후 보고만 있던 시간';
+    }
+    var fill = Math.min(1, gaze.ms / GAZE_FULL_MS);
+    var h = 9 * fill;
+    node._gz.rect.setAttribute('y', String(11.5 - h));
+    node._gz.rect.setAttribute('height', String(h));
+    node._gz.text.textContent = gazeText();
+    node.setAttribute('data-gaze-level', String(gazeLevel()));
+    node.setAttribute('data-gaze-fill', fill.toFixed(2));
+    node.style.display = gaze.started ? '' : 'none';
+  }
+
+  function paintGaze() {
+    if (typeof document.querySelectorAll !== 'function') return;
+    gazeLoad();
+    injectGazeStyle();
+    var nodes = document.querySelectorAll('.ctb-gaze');
+    for (var i = 0; i < nodes.length; i++) gazePaintNode(nodes[i]);
+  }
+  window.ctbPaintGaze = paintGaze;
+
+  function gazeCounting(now) {
+    return !!(el.root && el.root.style.display === 'flex')
+      && document.visibilityState === 'visible'
+      && now - gaze.interactAt < GAZE_AWAY_MS
+      && now - gaze.typedAt >= GAZE_TYPING_MS;
+  }
+
+  function gazeTick() {
+    var now = Date.now();
+    var dt = Math.min(now - gaze.last, 2500);
+    gaze.last = now;
+    if (gazeCounting(now)) {
+      gaze.ms += dt;
+      gazeSave();
+    }
+    paintGaze();
+  }
+
+  function gazeTouched() { gaze.interactAt = Date.now(); }
+
+  /* Started by the first time the console is shown: the scripted tests load
+   * this file into a stub document with no timers or listeners. */
+  function gazeStart() {
+    gazeLoad();
+    gaze.started = true;
+    gaze.interactAt = Date.now();
+    if (!gaze.wired && typeof document.addEventListener === 'function') {
+      gaze.wired = true;
+      /* No 'scroll': the console scrolls its own pane on every repaint, and
+       * that is not the reader. Their scrolling arrives as wheel, touch or
+       * pointer (scrollbar drag) events. */
+      ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(function (t) {
+        document.addEventListener(t, gazeTouched, { capture: true, passive: true });
+      });
+    }
+    if (!gaze.ticking && typeof window.setInterval === 'function') {
+      gaze.ticking = true;
+      gaze.last = Date.now();
+      window.setInterval(gazeTick, 1000);
+    }
+    paintGaze();
+  }
+
+  function gazeReset() {
+    gaze.ms = 0;
+    gazeSave();
+    paintGaze();
+  }
+
   /* --- 👀 그냥 지나친 횟수 (opened, and left without doing anything) ------
    *
    * The habit: an answer is hard to follow, so the reader scrolls through it,
@@ -8631,7 +8786,13 @@
    * 👀 N), grey once, amber twice, red from the third time. It counts the
    * passes since the session last changed state, so it starts over by itself
    * once the session moves on. Shorter stops -- walking along the rail -- are
-   * not passes. Kept in this browser: it is about this reader. */
+   * not passes. Kept in this browser: it is about this reader.
+   *
+   * Only an escape toward LOWER priority counts. Leaving for a session that
+   * ranks strictly higher in 처리 순서 is not a pass: moving up the queue
+   * mid-answer is intended. Un-queued ranks as Infinity, so queued -> un-queued
+   * counts, un-queued -> queued does not, and two un-queued sessions count.
+   * Closing the console has no destination and always counts. */
   var PASS_MIN_MS = 8000;
   var PASS_KEEP_MS = 7 * 86400000;
   var PASS_KEY = 'ctb_passes';
@@ -8676,10 +8837,16 @@
   }
   window.ctbPaintSkips = paintSkips;
 
-  function endVisit() {
+  function rankOf(name) {
+    var n = (window.ctbQueueOf || {})[name];
+    return typeof n === 'number' ? n : Infinity;
+  }
+
+  function endVisit(dest) {
     var v = visit;
     visit = null;
     if (!v || v.acted || Date.now() - v.at < PASS_MIN_MS) return;
+    if (dest && rankOf(dest) < rankOf(v.name)) return;
     /* Recorded even for a busy session: it is never shown while busy, and
      * its state clock moves when it goes idle, which leaves this behind. */
     var list = loadPasses();
@@ -8804,6 +8971,9 @@
     /* exposed for tests / debugging */
     _state: state,
     _backdateVisit: function (ms) { if (visit) visit.at -= ms; },
+    _gaze: gaze,
+    _gazeMs: function () { gazeLoad(); return gaze.ms; },
+    _advanceGaze: function (ms) { gaze.ms += ms; gazeSave(); paintGaze(); },
     _sendKey: sendKey,
     _openFromQuery: openFromQuery,
     _cleanLines: cleanLines,

@@ -352,6 +352,7 @@
     <div class="flex items-center gap-3 min-w-0">
       <h1 id="app-title" class="text-lg font-semibold tracking-tight">Claude-CTB Dashboard</h1>
       <span id="badge-count" class="text-xs px-2.5 py-0.5 rounded-full" style="background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1); transition: background 0.3s, border-color 0.3s, color 0.3s;">0 sessions</span>
+      <span id="board-gaze" class="ctb-gaze" style="display:none;"></span>
       <button id="btn-copy-names" class="hidden hover:bg-white/10 text-xs px-2.5 py-0.5 rounded-full transition-colors cursor-pointer" style="background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1);" title="Copy session names to clipboard">Copy Names</button>
     </div>
     <div class="flex items-center gap-2 text-xs" style="color: #8b85a0;">
@@ -2262,6 +2263,7 @@
       // Opening the panel is not a publication, so its rows would wait for
       // the next one to learn how long they have been waiting.
       if (window.ctbPaintRanks) window.ctbPaintRanks();
+      if (window.ctbPaintGaze) window.ctbPaintGaze();
     }
 
     btnQueue.addEventListener('click', () => {
