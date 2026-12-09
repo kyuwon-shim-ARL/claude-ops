@@ -85,10 +85,14 @@ def test_single_poll_timer(console_js):
 
     gazeTick adds a second to the 멍 gauge while the console is being looked
     at; it touches localStorage and the DOM only.
+
+    tenTick runs only for the ten seconds after the reader pressed 10초만; it
+    counts them and paints the strip, and the one request it can cause (the
+    record POST) happens once, when the run ends.
     """
     callbacks = re.findall(r"setInterval\(\s*([A-Za-z_$][\w$]*)", console_js)
     assert callbacks.count("pollTail") == 1
-    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick", "paintRanks", "gazeTick"}, callbacks
+    assert set(callbacks) <= {"pollTail", "paintHints", "paintMicTick", "paintRanks", "gazeTick", "tenTick"}, callbacks
 
 
 def test_polling_targets_only_the_open_session(console_js):

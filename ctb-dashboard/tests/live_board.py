@@ -163,6 +163,12 @@ def open_board(theme=None, init=None, touch=False, mic=False):
         page.ctb_hung = []
         page.ctb_pin_reads_to_fail = PIN_READS_TO_FAIL
         page.ctb_delete_queue = {}
+        # Codex visualization refs the list route answers with, and the page the
+        # per-id route serves (a test may swap in a real rendered fragment).
+        page.ctb_visuals = []
+        page.ctb_visual_html = "<!doctype html><title>v</title><p id=hi>hello vis</p>"
+        # What /api/ten-seconds was sent, and what GET gives back.
+        page.ctb_ten = []
         # Push-to-talk (mic=True only): what /api/stt received, what
         # /api/stt/timing received, and the status the timing POST answers.
         page.ctb_stt = []
@@ -211,12 +217,15 @@ def open_board(theme=None, init=None, touch=False, mic=False):
         page.ctb_release_log = release_log
         # A control token the page already has: without one the first write
         # opens a window.prompt(), which a headless browser dismisses.
-        page.add_init_script("localStorage.setItem('ctb.controlToken', 'test-token')")
+        # try/catch: the init script also runs inside sandboxed iframes (the Codex
+        # visualization sheet), where localStorage throws by design.
+        page.add_init_script(
+            "try { localStorage.setItem('ctb.controlToken', 'test-token'); } catch (e) {}")
         if init:
             page.add_init_script(init)
         if theme:
             page.add_init_script(
-                "localStorage.setItem('ctb_theme', %s)" % json.dumps(theme))
+                "try { localStorage.setItem('ctb_theme', %s); } catch (e) {}" % json.dumps(theme))
         # Tailwind is blocked with the rest of the network, and the page hides
         # its empty state with Tailwind's `.hidden`. Without the rule, every
         # visibility assertion below would pass on a visible element.
@@ -349,6 +358,22 @@ def open_board(theme=None, init=None, touch=False, mic=False):
                                      "path": "/home/someone/projects/demo/.ctb-uploads/" + qname,
                                      "dir": "/home/someone/projects/demo/.ctb-uploads",
                                      "bytes": len(r.request.post_data or "")}))
+            if path == "/api/ten-seconds":
+                if r.request.method == "POST":
+                    page.ctb_ten.append({"ts": "2026-12-09T10:15:00+09:00",
+                                         **json.loads(r.request.post_data or "{}")})
+                    return r.fulfill(status=200, content_type="application/json",
+                                     body='{"ok":true}')
+                return r.fulfill(status=200, content_type="application/json",
+                                 body=json.dumps(list(reversed(page.ctb_ten))))
+            if "/visualizations" in path and path.startswith("/api/sessions/"):
+                tail = path.split("/visualizations", 1)[1]
+                if not tail:
+                    return r.fulfill(status=200, content_type="application/json",
+                                     body=json.dumps(page.ctb_visuals))
+                return r.fulfill(status=200, content_type="text/html",
+                                 headers={"Content-Security-Policy": "sandbox allow-scripts"},
+                                 body=page.ctb_visual_html)
             if path.startswith("/api/sessions/") and path.endswith("/log"):
                 who = path.split("/")[3]
                 if who in page.ctb_gone:

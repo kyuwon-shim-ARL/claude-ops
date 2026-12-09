@@ -537,6 +537,10 @@
        * of seven left the box under 100px. */
       '#ctb-console .con-keys{display:flex;flex-direction:column;gap:4px;flex-shrink:0}',
       '#ctb-console .con-keys-tools,#ctb-console .con-keys-nav{display:flex;gap:4px;justify-content:flex-end}',
+      /* The tools row takes the width the nav row sets and wraps within it,
+       * instead of widening the column and squeezing the box: with the 10초만
+       * key beside the gauge it no longer fits in one line. */
+      '#ctb-console .con-keys-tools{flex-wrap:wrap;width:0;min-width:100%}',
       '#ctb-console .con-walk{min-width:40px!important;width:40px;padding:0!important;justify-content:center}',
       '#ctb-console .con-has-listen .con-mic,#ctb-console .con-has-listen .con-listen,#ctb-console .con-has-listen .con-clip{min-width:34px!important;width:34px}',
       '}',
@@ -1276,6 +1280,21 @@
     var gazeHead = document.createElement('span');
     gazeHead.className = 'ctb-gaze';
     gazeHead.style.display = 'none';
+    /* 10초만: pressed by the reader, never offered. Hidden in the VSCode
+     * webview with the clip, whose proxy forwards GET only -- the record is a POST. */
+    var tenBtn = document.createElement('button');
+    tenBtn.type = 'button';
+    tenBtn.textContent = '10초만';
+    tenBtn.title = '10초만 해보기 — 멈춰도 괜찮아요';
+    tenBtn.setAttribute('data-ten-start', '');
+    styleBtn(tenBtn, '');
+    tenBtn.style.padding = '0 8px';
+    tenBtn.style.fontSize = '12px';
+    tenBtn.style.whiteSpace = 'nowrap';
+    tenBtn.style.touchAction = 'manipulation';
+    if (IS_VSCODE) tenBtn.style.display = 'none';
+    tenBtn.addEventListener('click', tenStart);
+    tools.appendChild(tenBtn);
     tools.appendChild(gazeHead);
     /* ‹ › walk the rail one session at a time -- Ctrl/Cmd+[ and ] on a key.
      * 다음 (next) jumps to the most important idle one; these just step. */
@@ -1680,7 +1699,8 @@
       if (e.key === 'Escape' && state.session && !e.shiftKey) {
         var ns = window.ctbNewSession;
         if (ns && ns.isOpen && ns.isOpen()) return;   /* the sheet's Escape */
-        if (findOpen()) closeFind(true);
+        if (visOpen()) closeVisual();
+        else if (findOpen()) closeFind(true);
         else if (searchOpen()) closeSearch();
         else if (state.held) unhold();
         else hide();
@@ -5997,6 +6017,141 @@
     if (added && state.pinned) el.tail.scrollTop = el.tail.scrollHeight;
   }
 
+  /* --- Codex visualizations ------------------------------------------------ */
+
+  /* Codex's `visualize` plugin has the model name an HTML fragment in its
+   * answer; the TUI cannot draw it and prints a placeholder line instead. The
+   * refs survive in the rollout (/visualizations), so each placeholder becomes
+   * a button that opens the rendered page in a sandboxed iframe. The Nth
+   * placeholder from the END of the visible text is the Nth ref from the end:
+   * the screen shows only the tail of a conversation the rollout holds whole.
+   * The placeholder line is hidden, not removed, like a typeset formula's
+   * source -- line numbers, find and copy still have it. */
+  var VIS_PLACEHOLDER = 'Visualization unavailable on this device.';
+  var VIS_REFETCH_MS = 15000;
+  var VIS_NEW_MS = 3000;
+  var visCache = { session: null, refs: [], n: 0, at: 0, busy: false };
+  var visSheet = null;
+
+  function visPlaceholders(lines) {
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].replace(/^\s+|\s+$/g, '') === VIS_PLACEHOLDER) out.push(i);
+    }
+    return out;
+  }
+
+  function visRefs(name, n) {
+    var c = visCache;
+    var now = Date.now();
+    var fetchIt = c.session !== name
+      || (c.refs.length < n && now - c.at > VIS_REFETCH_MS)
+      || (n > c.n && now - c.at > VIS_NEW_MS);
+    if (fetchIt && !c.busy) {
+      c.busy = true;
+      var sameSession = c.session === name;
+      getJSON('/api/sessions/' + encodeURIComponent(name) + '/visualizations').then(function (data) {
+        visCache = { session: name, refs: Array.isArray(data) ? data : [], n: n, at: Date.now(), busy: false };
+        if (state.session === name) paintVisuals();
+      }, function () {
+        visCache = { session: name, refs: [], n: n, at: Date.now(), busy: false };
+      });
+      if (!sameSession) return [];
+    }
+    return c.session === name ? c.refs : [];
+  }
+
+  function paintVisuals() {
+    if (!el.tail || typeof el.tail.querySelectorAll !== 'function') return;
+    var name = state.session;
+    var old = el.tail.querySelectorAll('[data-vis-wrap]');
+    for (var k = 0; k < old.length; k++) old[k].parentNode.removeChild(old[k]);
+    var src = el.tail.querySelectorAll('[data-vis-src]');
+    for (var s = 0; s < src.length; s++) {
+      src[s].removeAttribute('data-vis-src');
+      src[s].style.display = '';
+    }
+    if (!name || !isCodexSession(name)) return;
+    var idx = visPlaceholders(state.lines || []);
+    if (!idx.length) return;
+    var refs = visRefs(name, idx.length);
+    var nodes = el.tail.querySelectorAll('[data-line]');
+    var hide = !findOpen();
+    idx.forEach(function (lineNo, k) {
+      var ref = refs[refs.length - (idx.length - k)];
+      var host = nodes[lineNo];
+      if (!ref || !host) return;
+      var wrap = document.createElement('div');
+      wrap.setAttribute('data-vis-wrap', '');
+      wrap.style.cssText = 'margin:6px 0;padding:0 3px;';
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-vis', ref.id);
+      b.textContent = '📊 시각화 열기';
+      b.title = ref.title || ref.path;
+      styleBtn(b, '');
+      b.style.minHeight = '44px';
+      b.style.padding = '0 16px';
+      b.addEventListener('click', function () { openVisual(name, ref); });
+      wrap.appendChild(b);
+      host.parentNode.insertBefore(wrap, host.nextSibling);
+      host.setAttribute('data-vis-src', '');
+      host.style.display = hide ? 'none' : '';
+    });
+  }
+
+  function visOpen() { return !!(visSheet && visSheet.parentNode); }
+
+  function closeVisual() {
+    if (visSheet && visSheet.parentNode) visSheet.parentNode.removeChild(visSheet);
+    visSheet = null;
+  }
+
+  /* The page is rendered by the server from a path the rollout names; the
+   * iframe has no allow-same-origin, so it cannot reach this page's storage,
+   * token or DOM. */
+  function openVisual(name, ref) {
+    if (!el.root) return;
+    closeVisual();
+    var sheet = document.createElement('div');
+    sheet.setAttribute('data-vis-sheet', '');
+    sheet.style.cssText = [
+      'position:absolute', 'left:0', 'right:0', 'top:0', 'bottom:0', 'z-index:90',
+      'display:flex', 'flex-direction:column',
+      'padding-top:env(safe-area-inset-top)', 'padding-bottom:env(safe-area-inset-bottom)',
+      'background:var(--con-sheet)', 'color:var(--con-text)',
+    ].join(';');
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 12px;flex-shrink:0;';
+    var title = document.createElement('div');
+    title.textContent = ref.title || '시각화';
+    title.style.cssText = 'flex:1;min-width:0;font:600 14px/1.2 ui-sans-serif,system-ui,sans-serif;'
+      + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.setAttribute('data-vis-close', '');
+    close.setAttribute('aria-label', '닫기');
+    close.textContent = '✕ 닫기';
+    styleBtn(close, '');
+    close.style.minWidth = '44px';
+    close.style.minHeight = '44px';
+    close.style.padding = '0 14px';
+    close.addEventListener('click', closeVisual);
+    head.appendChild(title);
+    head.appendChild(close);
+    var frame = document.createElement('iframe');
+    frame.setAttribute('data-vis-frame', '');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('title', ref.title || '시각화');
+    frame.setAttribute('src', '/api/sessions/' + encodeURIComponent(name)
+      + '/visualizations/' + encodeURIComponent(ref.id));
+    frame.style.cssText = 'flex:1;min-height:0;width:100%;border:0;background:#fff;';
+    sheet.appendChild(head);
+    sheet.appendChild(frame);
+    el.root.appendChild(sheet);
+    visSheet = sheet;
+  }
+
   /* Class names for each palette entry, once per paint. Inside a link the
    * colour (and the dimming that is a colour) is left to the link. */
   function styleClasses(palette) {
@@ -6098,6 +6253,7 @@
     });
     el.tail.appendChild(frag);
     paintMath();
+    paintVisuals();
     paintPending();
     paintLanded();
     if (findOpen()) runFind(fnd.q, fnd.at);
@@ -8547,6 +8703,8 @@
      * are actually working in is almost always two sessions, not nine. */
     if (state.session && state.session !== name) { state.prev = state.session; sttAbort(); }
     if (state.session !== name) { endVisit(name); startVisit(name); }
+    if (state.session !== name) closeVisual();
+    if (state.session !== name) tenLeft();
     state.boxTouched = null;   /* the mark belongs to the box it was made in */
     /* The menu names one session; it must not survive a switch to another. */
     if (state.session !== name) closeQuadMenu();
@@ -8772,6 +8930,344 @@
     paintGaze();
   }
 
+  /* --- 10초만 (do it for ten seconds, then you may stop) ------------------
+   *
+   * Started only by pressing the button; nothing here ever offers it. For ten
+   * seconds the console has to stay open on the session it was started in,
+   * with the tab visible. Making it is a success and gets a loud, warm
+   * celebration. Leaving earlier -- a switch, a close, the tab going away, the
+   * stop key -- ends it and records how many seconds it lasted, said plainly
+   * ("7초 기록됨"), with no verdict. Each run is written to the server when it
+   * ends, and again if a note is saved afterwards under the same run id.
+   * The note is private and never shown anywhere but the 기록 list. */
+  var TEN_MS = 10000;
+  var TEN_PRAISE = [
+    '10초 해냈다. 그 10초를 시작한 게 제일 어려운 일이었어.',
+    '하기 싫었는데 했다. 그거면 충분해.',
+    '10초. 여기서 멈춰도 돼.',
+    '시작했다는 사실은 이제 지워지지 않아. 오늘은 이걸로 충분해.',
+    '하기 싫은 마음을 데리고 10초를 해냈어. 쉬어도 돼.',
+    '10초 동안 거기 있었어. 그걸로 오늘 몫은 한 거야.',
+    '해냈어. 여기서 멈춰도 아무 문제 없어.',
+    '싫은 마음이 있어도 시작할 수 있다는 걸 방금 보여줬어. 이제 편하게 있어.',
+  ];
+  var ten = {
+    running: false, run: null, session: null, elapsed: 0, last: 0, timer: null,
+    lasted: 0, completed: false, saved: false, ended: false,
+    panel: null, cele: null, celeTimer: null,
+  };
+
+  function tenReduced() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function injectTenStyle() {
+    if (!document.head || document.getElementById('ctb-ten-style')) return;
+    var st = document.createElement('style');
+    st.id = 'ctb-ten-style';
+    st.textContent = [
+      '@keyframes ctb-ten-fall{0%{transform:translate3d(0,-12vh,0) rotate(0)}100%{transform:translate3d(var(--dx,0),112vh,0) rotate(var(--rot,720deg))}}',
+      '@keyframes ctb-ten-pop{0%{transform:scale(.4);opacity:0}60%{transform:scale(1.12);opacity:1}100%{transform:scale(1)}}',
+      '[data-ten-confetti]{position:absolute;top:0;width:10px;height:16px;border-radius:2px;will-change:transform;',
+      'animation:ctb-ten-fall var(--dur,2.4s) cubic-bezier(.25,.6,.4,1) var(--delay,0s) both}',
+      '[data-ten-big]{animation:ctb-ten-pop .6s cubic-bezier(.2,1.4,.4,1) both}',
+      '@media(prefers-reduced-motion:reduce){[data-ten-big]{animation:none}}',
+    ].join('');
+    document.head.appendChild(st);
+  }
+
+  function tenRemaining() { return Math.max(0, Math.ceil((TEN_MS - ten.elapsed) / 1000)); }
+
+  function tenNoteValue() { return ten.note ? ten.note.value : ''; }
+
+  function tenPost(note) {
+    if (!ten.run || !window.ctbControl) return Promise.resolve(false);
+    var rec = {
+      run: ten.run, session: ten.session, lasted_s: ten.lasted,
+      completed: ten.completed, note: note,
+    };
+    return window.ctbControl.send('/api/ten-seconds', { method: 'POST', body: JSON.stringify(rec) })
+      .then(function (r) { return r.ok; }, function () { return false; });
+  }
+
+  function tenPaint() {
+    if (!ten.panel) return;
+    var ring = ten.ring;
+    var frac = ten.ended ? (ten.completed ? 1 : Math.min(1, ten.lasted / 10)) : Math.min(1, ten.elapsed / TEN_MS);
+    ring.setAttribute('stroke-dashoffset', String(163.4 * (1 - frac)));
+    ten.num.textContent = ten.ended ? String(ten.lasted) : String(tenRemaining());
+    ten.panel.setAttribute('data-ten-remaining', String(ten.ended ? 0 : tenRemaining()));
+    ten.status.textContent = ten.ended
+      ? ten.lasted + '초 기록됨'
+      : '10초만 해봐요. 멈춰도 괜찮아요.';
+    ten.stop.style.display = ten.ended ? 'none' : '';
+    ten.close.style.display = ten.ended ? '' : 'none';
+    ten.saveMsg.textContent = ten.saved ? '저장됨' : '';
+    ten.tog.style.display = ten.ended ? 'none' : '';
+    ten.more.style.display = ten.ended || ten.expanded ? 'flex' : 'none';
+    tenPlace();
+  }
+
+  /* Sits on top of the composer's top edge, over the pane and never over the
+   * input row or its keys. Re-measured on every paint: the box grows with its
+   * text and the soft keyboard moves the whole thing. */
+  function tenPlace() {
+    var row = el.input && el.input.parentElement;
+    if (!ten.panel || !row || typeof row.getBoundingClientRect !== 'function') return;
+    var r = row.getBoundingClientRect();
+    if (!r.width) return;
+    /* The quick-key tray (y n 1 2 ...) sits above the input row; clear that too. */
+    var top = r.top;
+    if (el.keys && typeof el.keys.getBoundingClientRect === 'function') {
+      var k = el.keys.getBoundingClientRect();
+      if (k.height > 0 && k.top < top) top = k.top;
+    }
+    ten.panel.style.left = Math.max(8, r.left) + 'px';
+    ten.panel.style.width = Math.min(r.width, 560) + 'px';
+    ten.panel.style.bottom = Math.max(8, window.innerHeight - top + 6) + 'px';
+  }
+
+  function tenOpenPanel() {
+    if (ten.panel && ten.panel.parentNode) ten.panel.parentNode.removeChild(ten.panel);
+    injectTenStyle();
+    var P = document.createElement('div');
+    P.setAttribute('data-ten-panel', '');
+    P.setAttribute('role', 'dialog');
+    P.setAttribute('aria-label', '10초만');
+    P.style.cssText = [
+      'position:fixed', 'z-index:100001', 'left:8px', 'width:calc(100vw - 16px)', 'bottom:40vh',
+      'max-width:560px', 'box-sizing:border-box',
+      'padding:8px 10px', 'border-radius:14px', 'display:flex', 'flex-direction:column', 'gap:8px',
+      'background:var(--con-sheet,#fff)', 'color:var(--con-text,#111)',
+      'box-shadow:0 8px 32px rgba(0,0,0,.35),0 0 0 1px rgba(128,128,128,.3)',
+      "font:500 14px/1.4 ui-sans-serif,system-ui,sans-serif",
+    ].join(';');
+    /* Console shortcuts (Escape, Ctrl+[ ...) must not fire while writing a note
+     * here -- leaving would end the run the reader is in the middle of. */
+    P.addEventListener('keydown', function (e) { e.stopPropagation(); });
+
+    var top = document.createElement('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:12px;';
+    var svgNS = 'http://www.w3.org/2000/svg';
+    var wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative;width:48px;height:48px;flex-shrink:0;';
+    var svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 64 64');
+    svg.setAttribute('width', '48');
+    svg.setAttribute('height', '48');
+    svg.setAttribute('aria-hidden', 'true');
+    var track = document.createElementNS(svgNS, 'circle');
+    ['cx', 'cy'].forEach(function (a) { track.setAttribute(a, '32'); });
+    track.setAttribute('r', '26'); track.setAttribute('fill', 'none');
+    track.setAttribute('stroke', 'currentColor'); track.setAttribute('stroke-opacity', '.15');
+    track.setAttribute('stroke-width', '6');
+    var ring = document.createElementNS(svgNS, 'circle');
+    ['cx', 'cy'].forEach(function (a) { ring.setAttribute(a, '32'); });
+    ring.setAttribute('r', '26'); ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', 'var(--con-accent,#6366f1)'); ring.setAttribute('stroke-width', '6');
+    ring.setAttribute('stroke-linecap', 'round');
+    ring.setAttribute('stroke-dasharray', '163.4');
+    ring.setAttribute('transform', 'rotate(-90 32 32)');
+    svg.appendChild(track); svg.appendChild(ring);
+    var num = document.createElement('div');
+    num.style.cssText = "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;"
+      + "font:800 18px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;";
+    wrap.appendChild(svg); wrap.appendChild(num);
+    var status = document.createElement('div');
+    status.style.cssText = 'flex:1;min-width:0;font-weight:600;font-size:13px;';
+    var stop = document.createElement('button');
+    stop.type = 'button'; stop.setAttribute('data-ten-stop', ''); stop.textContent = '그만';
+    styleBtn(stop, ''); stop.style.minHeight = '40px'; stop.style.padding = '0 12px';
+    var close = document.createElement('button');
+    close.type = 'button'; close.setAttribute('data-ten-close', '');
+    close.setAttribute('aria-label', '닫기'); close.textContent = '✕';
+    styleBtn(close, ''); close.style.minHeight = '40px'; close.style.minWidth = '40px';
+    /* The note stays folded while the clock runs: the point of the ten seconds
+     * is the work, and the composer underneath has to stay free for it. */
+    var tog = document.createElement('button');
+    tog.type = 'button'; tog.setAttribute('data-ten-note-toggle', ''); tog.textContent = '기분 적기';
+    styleBtn(tog, ''); tog.style.minHeight = '40px'; tog.style.padding = '0 10px'; tog.style.fontSize = '12px';
+    tog.style.whiteSpace = 'nowrap';
+    top.appendChild(wrap); top.appendChild(status); top.appendChild(tog); top.appendChild(stop); top.appendChild(close);
+
+    var label = document.createElement('label');
+    label.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--con-muted,#666);';
+    label.appendChild(document.createTextNode('지금 기분 (나만 봄)'));
+    var note = document.createElement('textarea');
+    note.setAttribute('data-ten-note', ''); note.rows = 2; note.maxLength = 2000;
+    note.style.cssText = 'width:100%;box-sizing:border-box;resize:none;border-radius:10px;padding:8px;'
+      + 'font:400 16px/1.4 ui-sans-serif,system-ui,sans-serif;background:var(--con-btn,#f3f4f6);color:var(--con-text,#111);'
+      + 'border:1px solid rgba(128,128,128,.35);';
+    label.appendChild(note);
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;';
+    var save = document.createElement('button');
+    save.type = 'button'; save.setAttribute('data-ten-save', ''); save.textContent = '저장';
+    styleBtn(save, ''); save.style.minHeight = '40px'; save.style.padding = '0 14px';
+    var saveMsg = document.createElement('span');
+    saveMsg.style.cssText = 'flex:1;font-size:12px;color:var(--con-muted,#666);';
+    var hist = document.createElement('button');
+    hist.type = 'button'; hist.setAttribute('data-ten-history', ''); hist.textContent = '기록';
+    styleBtn(hist, ''); hist.style.minHeight = '40px'; hist.style.padding = '0 14px';
+    row.appendChild(save); row.appendChild(saveMsg); row.appendChild(hist);
+    var list = document.createElement('div');
+    list.setAttribute('data-ten-list', '');
+    list.style.cssText = 'display:none;max-height:30vh;overflow-y:auto;font-size:13px;';
+
+    var more = document.createElement('div');
+    more.setAttribute('data-ten-more', '');
+    more.style.cssText = 'display:none;flex-direction:column;gap:8px;';
+    more.appendChild(label); more.appendChild(row); more.appendChild(list);
+    P.appendChild(top); P.appendChild(more);
+    document.body.appendChild(P);
+
+    ten.panel = P; ten.ring = ring; ten.num = num; ten.status = status; ten.stop = stop;
+    ten.close = close; ten.tog = tog; ten.more = more; ten.expanded = false; ten.note = note; ten.saveMsg = saveMsg; ten.list = list;
+    stop.addEventListener('click', function () { tenFinish(false); });
+    tog.addEventListener('click', function () { ten.expanded = !ten.expanded; tenPaint(); });
+    close.addEventListener('click', tenClosePanel);
+    note.addEventListener('input', function () { ten.saved = false; tenPaint(); });
+    save.addEventListener('click', function () {
+      tenPost(note.value).then(function (ok) {
+        ten.saved = ok;
+        ten.saveMsg.textContent = ok ? '저장됨' : '저장하지 못했어요';
+      });
+    });
+    hist.addEventListener('click', function () { tenToggleHistory(); });
+  }
+
+  function tenClosePanel() {
+    if (ten.panel && ten.panel.parentNode) ten.panel.parentNode.removeChild(ten.panel);
+    ten.panel = null;
+  }
+
+  function tenFmt(ts) {
+    var m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(ts || '');
+    return m ? m[2] + '/' + m[3] + ' ' + m[4] : '';
+  }
+
+  function tenToggleHistory() {
+    var list = ten.list;
+    if (list.style.display !== 'none') { list.style.display = 'none'; return; }
+    list.style.display = '';
+    list.textContent = '불러오는 중…';
+    window.ctbControl.send('/api/ten-seconds?limit=50').then(function (r) {
+      return r.ok ? r.json() : [];
+    }).then(function (rows) {
+      list.textContent = '';
+      if (!rows.length) list.textContent = '아직 기록이 없어요';
+      rows.forEach(function (rec) {
+        var d = document.createElement('div');
+        d.setAttribute('data-ten-row', '');
+        d.style.cssText = 'padding:6px 0;border-top:1px solid rgba(128,128,128,.25);';
+        d.textContent = tenFmt(rec.ts) + ' · ' + rec.session + ' · ' + rec.lasted_s + '초'
+          + (rec.note ? ' · ' + rec.note : '');
+        list.appendChild(d);
+      });
+    }, function () { list.textContent = '불러오지 못했어요'; });
+  }
+
+  function tenCelebrate() {
+    injectTenStyle();
+    if (ten.cele && ten.cele.parentNode) ten.cele.parentNode.removeChild(ten.cele);
+    if (ten.celeTimer) clearTimeout(ten.celeTimer);
+    var C = document.createElement('div');
+    C.setAttribute('data-ten-cele', '');
+    C.style.cssText = 'position:fixed;inset:0;z-index:100002;overflow:hidden;display:flex;'
+      + 'align-items:center;justify-content:center;padding:16px;box-sizing:border-box;cursor:pointer;'
+      + 'background:radial-gradient(circle at 50% 45%,rgba(255,255,255,.92),rgba(255,236,179,.88));color:#1f2937;';
+    if (!tenReduced()) {
+      var colors = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#facc15'];
+      for (var i = 0; i < 64; i++) {
+        var p = document.createElement('i');
+        p.setAttribute('data-ten-confetti', '');
+        p.style.left = (Math.random() * 100).toFixed(1) + '%';
+        p.style.background = colors[i % colors.length];
+        p.style.setProperty('--dx', ((Math.random() - 0.5) * 160).toFixed(0) + 'px');
+        p.style.setProperty('--rot', (360 + Math.random() * 720).toFixed(0) + 'deg');
+        p.style.setProperty('--dur', (1.8 + Math.random() * 1.6).toFixed(2) + 's');
+        p.style.setProperty('--delay', (Math.random() * 0.7).toFixed(2) + 's');
+        C.appendChild(p);
+      }
+    }
+    var box = document.createElement('div');
+    box.setAttribute('data-ten-big', '');
+    box.style.cssText = 'position:relative;text-align:center;max-width:100%;';
+    var big = document.createElement('div');
+    big.textContent = '10초 해냈다!';
+    big.style.cssText = 'font:900 clamp(34px,11vw,72px)/1.1 ui-sans-serif,system-ui,sans-serif;';
+    var line = document.createElement('div');
+    line.textContent = TEN_PRAISE[Math.floor(Math.random() * TEN_PRAISE.length)];
+    line.style.cssText = 'margin-top:14px;font:600 clamp(16px,4.6vw,24px)/1.5 ui-sans-serif,system-ui,sans-serif;';
+    box.appendChild(big); box.appendChild(line);
+    C.appendChild(box);
+    function done() {
+      if (ten.celeTimer) { clearTimeout(ten.celeTimer); ten.celeTimer = null; }
+      if (C.parentNode) C.parentNode.removeChild(C);
+      if (ten.cele === C) ten.cele = null;
+    }
+    C.addEventListener('click', done);
+    document.body.appendChild(C);
+    ten.cele = C;
+    ten.celeTimer = setTimeout(done, 4000);
+  }
+
+  /* completed=true only from the clock reaching ten seconds; every other way
+   * out is a plain early end whose seconds are whatever had passed. */
+  function tenFinish(completed) {
+    if (!ten.running) return;
+    ten.running = false;
+    if (ten.timer) { clearInterval(ten.timer); ten.timer = null; }
+    ten.ended = true;
+    ten.completed = completed;
+    ten.lasted = completed ? 10 : Math.min(9, Math.floor(ten.elapsed / 1000));
+    ten.saved = false;
+    var note = tenNoteValue();
+    tenPaint();
+    tenPost(note);
+    if (completed) tenCelebrate();
+  }
+
+  function tenCheck() {
+    if (ten.running && ten.elapsed >= TEN_MS) tenFinish(true);
+    else tenPaint();
+  }
+
+  function tenTick() {
+    var now = Date.now();
+    var dt = Math.min(now - ten.last, 1000);
+    ten.last = now;
+    if (!ten.running) return;
+    if (document.visibilityState === 'hidden') { tenFinish(false); return; }
+    ten.elapsed += dt;
+    tenCheck();
+  }
+
+  /* Console left (switch or close) while a run is live. */
+  function tenLeft() { if (ten.running) tenFinish(false); }
+
+  function tenStart() {
+    if (!state.session || ten.running) return;
+    if (ten.cele && ten.cele.parentNode) ten.cele.parentNode.removeChild(ten.cele);
+    ten.run = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    ten.session = state.session;
+    ten.elapsed = 0;
+    ten.last = Date.now();
+    ten.running = true;
+    ten.ended = false;
+    ten.completed = false;
+    ten.lasted = 0;
+    ten.saved = false;
+    tenOpenPanel();
+    tenPaint();
+    ten.timer = setInterval(tenTick, 100);
+    window.addEventListener('resize', tenPlace);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (ten.running && (document.hidden || document.visibilityState === 'hidden')) tenFinish(false);
+  });
+
   /* --- 👀 그냥 지나친 횟수 (opened, and left without doing anything) ------
    *
    * The habit: an answer is hard to follow, so the reader scrolls through it,
@@ -8856,6 +9352,8 @@
   }
 
   function hide() {
+    closeVisual();
+    tenLeft();
     endVisit();
     stopPolling();
     sttAbort();
@@ -8974,6 +9472,9 @@
     _gaze: gaze,
     _gazeMs: function () { gazeLoad(); return gaze.ms; },
     _advanceGaze: function (ms) { gaze.ms += ms; gazeSave(); paintGaze(); },
+    _ten: ten,
+    _TEN_PRAISE: TEN_PRAISE,
+    _advanceTen: function (ms) { if (ten.running) { ten.elapsed += ms; tenCheck(); } },
     _sendKey: sendKey,
     _openFromQuery: openFromQuery,
     _cleanLines: cleanLines,

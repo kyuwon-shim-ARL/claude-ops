@@ -29,10 +29,10 @@ import bleach as _bleach
 import filelock as _filelock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 from starlette.requests import ClientDisconnect
 from starlette.middleware.sessions import SessionMiddleware
@@ -41,6 +41,8 @@ from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
 from .ansi_style import parse_capture
 from . import answer_source as _answer_source
+from . import visualize as _visualize
+from . import ten_seconds as _ten_seconds
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
@@ -1658,6 +1660,70 @@ async def get_session_answer(name: str):
         return await asyncio.get_running_loop().run_in_executor(None, work)
     except _answer_source.AnswerError as e:
         return JSONResponse({"error": e.message}, status_code=e.status)
+
+
+class TenSecondsRecord(BaseModel):
+    run: str = Field(pattern=r"^[A-Za-z0-9_\-]{1,40}$")
+    session: str = Field(pattern=r"^[a-zA-Z0-9_\-:.]{1,64}$")
+    lasted_s: int = Field(ge=0, le=10)
+    completed: bool
+    note: str = Field(default="", max_length=2000)
+
+
+@app.post("/api/ten-seconds", dependencies=[Depends(require_control_token)])
+async def post_ten_seconds(rec: TenSecondsRecord, request: Request):
+    """Append one 10초만 record. The audit line carries the note's length only."""
+    client = request.client.host if request.client else None
+    await asyncio.get_running_loop().run_in_executor(
+        None, _ten_seconds.append, rec.model_dump())
+    _audit("ten_seconds", rec.session, client, True,
+           f"{rec.lasted_s}s|note{len(rec.note)}chars")
+    return {"ok": True}
+
+
+@app.get("/api/ten-seconds", dependencies=[Depends(require_control_token)])
+async def get_ten_seconds(limit: int = 50):
+    """Recent runs, newest first. Private, so it needs the token even to read."""
+    limit = max(1, min(500, limit))
+    return await asyncio.get_running_loop().run_in_executor(
+        None, _ten_seconds.recent, limit)
+
+
+@app.get("/api/sessions/{name}/visualizations")
+async def list_session_visualizations(name: str):
+    """Codex `visualize{...}` references in this session's rollout, oldest first."""
+    if not _SESSION_NAME_RE.match(name):
+        raise HTTPException(status_code=422, detail="Invalid session name")
+    if _answer_source.agent_of(name) != "codex":
+        raise HTTPException(status_code=404, detail="Codex 세션이 아닙니다")
+    try:
+        return await asyncio.get_running_loop().run_in_executor(
+            None, _visualize.list_visualizations, name)
+    except _answer_source.AnswerError as e:
+        return JSONResponse({"detail": e.message}, status_code=e.status)
+
+
+@app.get("/api/sessions/{name}/visualizations/{vid}")
+async def get_session_visualization(name: str, vid: str):
+    """One referenced fragment, rendered into a standalone page.
+
+    The id is looked up in the session's own rollout; no path comes from the
+    client. The sandbox header is repeated here so even opening this URL
+    directly gives the page no access to the dashboard's origin.
+    """
+    if not _SESSION_NAME_RE.match(name):
+        raise HTTPException(status_code=422, detail="Invalid session name")
+    if _answer_source.agent_of(name) != "codex":
+        raise HTTPException(status_code=404, detail="Codex 세션이 아닙니다")
+
+    def work():
+        with open(_visualize.render(name, vid), encoding="utf-8") as fh:
+            return fh.read()
+    try:
+        html = await asyncio.get_running_loop().run_in_executor(None, work)
+    except _answer_source.AnswerError as e:
+        return JSONResponse({"detail": e.message}, status_code=e.status)
+    return HTMLResponse(html, headers={"Content-Security-Policy": "sandbox allow-scripts"})
 
 
 @app.get("/api/sessions/{name}/log")
