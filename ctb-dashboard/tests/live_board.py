@@ -96,13 +96,17 @@ def _tone_wav(path):
 
 
 @contextlib.contextmanager
-def open_board(theme=None, init=None, touch=False, mic=False):
+def open_board(theme=None, init=None, touch=False, mic=False, land=False, query=""):
     """The real dashboard page, fed canned sessions, in a real browser.
 
     `theme` picks one of the console's three palettes ('dark', 'light',
     'parchment'); the default follows the headless browser, which is light.
     `init` is script run before the page's own, for what has to exist from
     the first line -- acquireVsCodeApi, to be the VSCode webview.
+    `land` loads the page the way a user does -- no `?board` -- so the console
+    opens by itself; by default the board stays up, which is what the tests of
+    the board and of an explicitly opened console expect. `query` is an extra
+    query string for a `land` load, e.g. a deep link `session=claude_beta`.
     `touch` gives the page a touchscreen, so page.tap() sends real touch events.
     `mic` launches Chromium with its fake media device (a steady tone from a generated WAV), so
     getUserMedia and MediaRecorder really run, and answers the /api/stt routes
@@ -491,8 +495,9 @@ def open_board(theme=None, init=None, touch=False, mic=False):
 
         page.route("**", lambda r: r.abort())
         page.route("http://ctb.test/**", route)
-        page.goto("http://ctb.test/")
-        page.wait_for_selector('[data-session-name="claude_alpha"]')
+        page.goto("http://ctb.test/?" + (query if land else "board=1"))
+        if not land:
+            page.wait_for_selector('[data-session-name="claude_alpha"]')
         try:
             yield page
             assert not page.ctb_errors, (

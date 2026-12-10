@@ -886,6 +886,20 @@
       if (helpOpen()) closeHelp(); else openHelp();
     });
 
+    /* The board's own 새 세션 is behind this sheet, and its N key does not
+     * reach a page in Chrome or Firefox. The sheet it opens draws above the
+     * console and hands the new session back to it. */
+    var newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.textContent = '+ 새 세션';
+    newBtn.title = '새 세션 시작';
+    newBtn.setAttribute('data-new-session', '');
+    styleBtn(newBtn, 'key');
+    newBtn.style.whiteSpace = 'nowrap';
+    newBtn.addEventListener('click', function () {
+      if (window.ctbNewSession) window.ctbNewSession.open();
+    });
+
     var close = document.createElement('button');
     close.type = 'button';
     close.appendChild(icon('close'));
@@ -905,6 +919,7 @@
     headTools.appendChild(quad);
     var headTools2 = document.createElement('span');
     headTools2.style.cssText = headTools.style.cssText;
+    headTools2.appendChild(newBtn);
     headTools2.appendChild(findText);
     headTools2.appendChild(copy);
     headTools2.appendChild(answerBtn);
@@ -8714,6 +8729,7 @@
      * line happened to sit at that position instead. */
     if (state.session !== name) landed = null;
     state.session = name;
+    try { localStorage.setItem(LAST_KEY, name); } catch (e) { /* not remembered */ }
     closeFind();
     /* The armed key was meant for the session that was open when it was
      * armed, not for whatever is open by the time it is pressed. */
@@ -9452,6 +9468,48 @@
   } else {
     openFromQuery();
   }
+
+  /* --- landing ---------------------------------------------------------- */
+
+  /* The board is a data hub; the console is where the work is. Once, when the
+   * board first publishes sessions: the explicit deep link has already opened
+   * itself (state.session set), else queue #1, else the session last open,
+   * else the first. `?board` keeps the grid. The queue arrives with /api/pinned,
+   * which can land after the first publication, so wait for it -- but not
+   * forever, a server with no pins must still land. */
+  var LAST_KEY = 'ctb_last_session';
+  var landDone = false;
+  var landTimer = null;
+
+  function landNow() {
+    if (landDone) return;
+    landDone = true;
+    clearTimeout(landTimer);
+    if (state.session) return;
+    var names = sessionCatalog().map(function (s) { return s.name; });
+    if (!names.length) { landDone = false; return; }
+    var pick = null;
+    var q = window.ctbQueueOf || {};
+    for (var i = 0; i < names.length; i++) if (q[names[i]] === 1) pick = names[i];
+    if (!pick) {
+      var last = null;
+      try { last = localStorage.getItem(LAST_KEY); } catch (e) { /* none */ }
+      if (last && names.indexOf(last) !== -1) pick = last;
+    }
+    show(pick || names[0]);
+  }
+
+  function onSessionsForLanding() {
+    if (landDone || !Array.isArray(window.ctbSessionAll) || !window.ctbSessionAll.length) return;
+    try {
+      if (new URLSearchParams(window.location.search).has('board')) { landDone = true; return; }
+    } catch (e) { /* no query API: land */ }
+    if (state.session) { landDone = true; return; }
+    if (window.ctbPinsLoaded) landNow();
+    else if (!landTimer) landTimer = setTimeout(landNow, 2500);
+  }
+  window.addEventListener('ctb:sessions', onSessionsForLanding);
+  window.addEventListener('ctb:pins-loaded', onSessionsForLanding);
 
   window.ctbConsole = {
     open: show,

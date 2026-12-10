@@ -751,6 +751,8 @@
         const data = await r.json();
         if (data && data.Q1 && data.Q2 && data.Q3 && data.Q4) {
           _pinnedLoaded = true;
+          window.ctbPinsLoaded = true;
+          window.dispatchEvent(new CustomEvent('ctb:pins-loaded'));
           if (_pinOpsPending === 0) _quadsCache = data;
           return data;
         }
