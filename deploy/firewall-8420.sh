@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Verify the network posture of the ctb-dashboard port (8420).
+# Verify the network posture of the ctb-dashboard port (default 8420).
+#
+# Usage: firewall-8420.sh [PORT]     (PORT: argument > CTB_DASHBOARD_PORT >
+#        CTB_BIND_PORT > 8420). Each user of a shared server runs it for their
+#        own port. Still read-only.
 #
 # The dashboard listens on 0.0.0.0 (see BIND_HOST in server.py -- narrowing it
 # is deliberately opt-in, because hard-binding an interface that is down at
@@ -17,7 +21,7 @@
 
 set -uo pipefail
 
-PORT="${CTB_DASHBOARD_PORT:-8420}"
+PORT="${1:-${CTB_DASHBOARD_PORT:-${CTB_BIND_PORT:-8420}}}"
 TAILSCALE_IF="${CTB_TAILSCALE_IF:-tailscale0}"
 
 if ! command -v firewall-cmd >/dev/null 2>&1; then
@@ -28,7 +32,7 @@ fi
 
 if ! sudo -n firewall-cmd --state >/dev/null 2>&1; then
   echo "CANNOT INSPECT: firewalld query needs privileges (or firewalld is down)."
-  echo "  Run: sudo $0"
+  echo "  Run: sudo $0 ${PORT}"
   exit 2
 fi
 

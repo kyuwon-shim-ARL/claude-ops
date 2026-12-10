@@ -301,6 +301,25 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST \
 분실 시에는 위 절차만으로 그 단말의 접근이 끊깁니다(토큰이 유일한 자격증명).
 다만 tailnet에서 이탈시키려면 Tailscale 관리 콘솔에서 해당 기기도 제거하세요.
 
+### 여러 사용자가 한 서버에서
+
+각 사용자는 **자기 `git clone`** 으로 자기 대시보드를 띄웁니다. 서로 겹치는 것은 포트뿐입니다.
+
+1. **자기 clone, 자기 `.env`**: `CTB_CONTROL_SECRET`을 사용자마다 따로 만듭니다(공유 금지).
+2. **자기 포트**: `.env`에 `CTB_BIND_PORT=8431`처럼 다른 값을 둡니다. 기본 8420은 먼저 쓰는 사용자 몫입니다.
+   포트가 이미 점유되어 있으면 임의 포트로 옮기지 않고 `CTB_BIND_PORT`를 안내하는 오류와 함께
+   종료 코드 78로 멈춥니다(폰 북마크가 조용히 깨지는 것을 막기 위함. 유닛은 78이면 재시작하지 않음).
+3. **서비스 설치**: `CTB_BIND_PORT=8431 deploy/install-dashboard.sh --dry-run`으로 확인 후
+   `deploy/install-dashboard.sh --enable`. 현재 사용자의 `$HOME`/clone 경로/`uv`로
+   `~/.config/systemd/user/ctb-dashboard.service`를 만듭니다. `deploy/ctb-dashboard.service`는
+   원래 단일 사용자 유닛의 참고용 사본입니다.
+4. **방화벽은 포트마다**: `deploy/firewall-8420.sh 8431`(읽기 전용). 포트 개방/차단은 호스트 전체에 영향이라 관리자가 합니다.
+5. **사용자별로 이미 분리된 것**: tmux 소켓(`/tmp/tmux-<UID>`), `~/.claude-ops/*`(포커스 신호 `focus-signal.json` 포함), systemd `--user` 유닛.
+   예전 `/tmp/ctb-*.json`은 **내 uid 소유일 때만** 읽습니다.
+6. **아직 공유/미대응**: 텔레그램 모니터(`claude_ctb`)는 이 구성에 포함되지 않습니다(봇 토큰 하나당 폴러 하나).
+   VSCode 확장(`claude_ctb/web_dashboard/vscode-extension`)은 아직 `/tmp/ctb-focus-signal.json`을 보므로
+   `~/.claude-ops/focus-signal.json`으로 바꿔야 포커스 전환이 동작합니다.
+
 ### 알림 딥링크
 
 `CTB_DASHBOARD_URL`(예: `http://100.85.200.72:8420`)을 설정하면 텔레그램 완료

@@ -30,6 +30,8 @@ class _Run:
 def killed(monkeypatch):
     sent = []
     monkeypatch.setattr(server.os, "kill", lambda pid, sig: sent.append(pid))
+    # The PIDs here are made up; ownership is tested in test_multiuser.py.
+    monkeypatch.setattr(server, "_pid_uid", lambda pid: os.getuid())
     return sent
 
 

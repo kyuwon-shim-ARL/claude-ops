@@ -2,30 +2,29 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as http from 'http';
+import * as os from 'os';
 
 // Use localhost (not 127.0.0.1) so VSCode webview portMapping rewrites to the
 // extension host. Required for Remote SSH: webview runs on local machine,
 // CTB server runs on the remote — without portMapping the webview's localhost
 // resolves to the user's local machine, not the server.
-const DASHBOARD_PORT = 8420;
-const DASHBOARD_URL = `http://localhost:${DASHBOARD_PORT}`;
-const API_SESSIONS_URL = `${DASHBOARD_URL}/api/sessions`;
-const POLL_INTERVAL = 5000; // 5 seconds
-
 // The dashboard gates mutating endpoints behind X-CTB-Secret. The webview's
 // portMapping proxy only forwards GET, so writes already go out from the
 // extension host -- which means it, not the webview, needs the token. Read it
 // from the same .env the systemd unit injects, so there is one source of truth.
-const ENV_PATH = '/home/kyuwon/projects/claude-ops/.env';
+// Each user on a shared host has their own clone and .env (and port), so the
+// path follows the user's home; CTB_ENV_PATH overrides it for another layout.
+const ENV_PATH = process.env.CTB_ENV_PATH
+  || path.join(os.homedir(), 'projects', 'claude-ops', '.env');
 
-function readControlSecret(): string {
+function readEnvValues(): Map<string, string> {
+  const values = new Map<string, string>();
   let text: string;
   try {
     text = fs.readFileSync(ENV_PATH, 'utf8');
   } catch {
-    return '';
+    return values;
   }
-  const values = new Map<string, string>();
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
@@ -34,8 +33,19 @@ function readControlSecret(): string {
     const value = line.slice(eq + 1).trim();
     if (value) values.set(line.slice(0, eq).trim(), value);
   }
+  return values;
+}
+
+function readControlSecret(): string {
+  const values = readEnvValues();
   return values.get('CTB_CONTROL_SECRET') || values.get('CTB_FOCUS_SECRET') || '';
 }
+
+// A second user on the host runs their dashboard on their own CTB_BIND_PORT.
+const DASHBOARD_PORT = Number(readEnvValues().get('CTB_BIND_PORT')) || 8420;
+const DASHBOARD_URL = `http://localhost:${DASHBOARD_PORT}`;
+const API_SESSIONS_URL = `${DASHBOARD_URL}/api/sessions`;
+const POLL_INTERVAL = 5000; // 5 seconds
 
 interface SessionData {
   name: string;
@@ -550,7 +560,10 @@ function formatAge(ts: number): string {
 
 // --- Focus Signal Watcher (IPC: dashboard server → extension) ---
 
-const FOCUS_SIGNAL_PATH = '/tmp/ctb-focus-signal.json';
+// Per user, beside the dashboard's other state: a shared /tmp name belonged to
+// whichever user created it first, so a second user on the host could not
+// write it (or read the first user's switches). Must match server.py.
+const FOCUS_SIGNAL_PATH = path.join(os.homedir(), '.claude-ops', 'focus-signal.json');
 
 class FocusSignalWatcher {
   private watcher: fs.FSWatcher | undefined;
@@ -561,7 +574,8 @@ class FocusSignalWatcher {
     // Ensure signal file exists so fs.watch has something to watch
     try {
       if (!fs.existsSync(FOCUS_SIGNAL_PATH)) {
-        fs.writeFileSync(FOCUS_SIGNAL_PATH, '', { mode: 0o666 });
+        fs.mkdirSync(path.dirname(FOCUS_SIGNAL_PATH), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(FOCUS_SIGNAL_PATH, '', { mode: 0o600 });
       }
     } catch { /* ignore */ }
 
@@ -581,7 +595,7 @@ class FocusSignalWatcher {
       const signal = JSON.parse(raw);
       if (signal.session && signal.ts) {
         // Clear signal immediately to prevent re-triggering
-        fs.writeFileSync(FOCUS_SIGNAL_PATH, '', { mode: 0o666 });
+        fs.writeFileSync(FOCUS_SIGNAL_PATH, '', { mode: 0o600 });
         focusOrCreateTerminalForSession(signal.session);
       }
     } catch { /* ignore parse errors, empty file, etc. */ }

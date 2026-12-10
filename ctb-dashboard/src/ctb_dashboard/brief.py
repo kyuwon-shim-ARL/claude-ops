@@ -8,6 +8,7 @@ this module only turns a screen into words.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -15,9 +16,6 @@ import tempfile
 
 MODEL = "haiku"
 TIMEOUT_S = 60
-# The shell alias that points at this does not exist inside a subprocess, and
-# the service's PATH may not include npm's global bin.
-FALLBACK_BIN = "/home/kyuwon/.npm-global/bin/claude"
 
 # The whole system prompt, not an addition to Claude Code's: under the
 # coding-agent prompt a screen full of tool calls reads as work to carry on,
@@ -50,7 +48,9 @@ class BriefError(Exception):
 
 
 def _binary() -> str:
-    return shutil.which("claude") or FALLBACK_BIN
+    # The shell alias does not exist inside a subprocess, and the service's PATH
+    # may not include npm's global bin; resolved per call so it follows $HOME.
+    return shutil.which("claude") or os.path.expanduser("~/.npm-global/bin/claude")
 
 
 def summarize(screen: str) -> str:

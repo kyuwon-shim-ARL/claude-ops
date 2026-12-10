@@ -352,9 +352,26 @@ _PINNED_PERSIST_PATH = os.path.join(_STATE_DIR, "pinned-sessions.json")
 # Module level so a test can redirect it: as a local it could not be, and test
 # runs really did move the user's editor by writing a session name into it --
 # a file write, so nothing about the tmux guard could catch it.
-_FOCUS_SIGNAL_PATH = "/tmp/ctb-focus-signal.json"
+#
+# Per user, because several Linux users can share one server: a fixed /tmp name
+# belongs to whoever created it first, and everyone else would either fail to
+# write it or act on someone else's signal.
+def _focus_signal_default() -> str:
+    return os.path.join(_STATE_DIR, "focus-signal.json")
+
+
+_FOCUS_SIGNAL_PATH = _focus_signal_default()
 _LEGACY_PINNED_PATH = "/tmp/ctb-pinned-sessions.json"
 _LEGACY_TS_PATH = "/tmp/ctb-session-timestamps.json"
+
+
+def _legacy_is_mine(path: str) -> bool:
+    """A /tmp file is only ours to trust if we created it: in a shared /tmp
+    another user may have planted (or simply own) a file of the same name."""
+    try:
+        return os.stat(path).st_uid == os.getuid()
+    except OSError:
+        return False
 
 
 def _read_pinned_file(path: str) -> Dict[str, Any] | None:
@@ -366,9 +383,13 @@ def _read_pinned_file(path: str) -> Dict[str, Any] | None:
     return data if all(k in data for k in ("Q1", "Q2", "Q3", "Q4")) else None
 
 
+def _read_legacy_pinned(path: str) -> Dict[str, Any] | None:
+    return _read_pinned_file(path) if _legacy_is_mine(path) else None
+
+
 def _load_pinned() -> Dict[str, Any]:
     return (_read_pinned_file(_PINNED_PERSIST_PATH)
-            or _read_pinned_file(_LEGACY_PINNED_PATH)
+            or _read_legacy_pinned(_LEGACY_PINNED_PATH)
             or {"Q1": [], "Q2": [], "Q3": [], "Q4": []})
 
 
@@ -380,6 +401,8 @@ def _load_timestamps() -> Dict[str, float]:
         try:
             f = open(_TS_PERSIST_PATH)
         except FileNotFoundError:
+            if not _legacy_is_mine(_LEGACY_TS_PATH):
+                return {}
             f = open(_LEGACY_TS_PATH)
         with f:
             data = json.load(f)
@@ -3260,13 +3283,7 @@ async def focus_session(req: FocusRequest, request: Request):
 
     # 4. Write focus signal for VSCode extension (file-based IPC)
     # The extension watches this file and calls terminal.show() + focus to switch tabs
-    try:
-        import json as _json
-        import time as _time
-        with open(_FOCUS_SIGNAL_PATH, "w") as f:
-            _json.dump({"session": req.session, "ts": _time.time()}, f)
-    except Exception as e:
-        logger.warning(f"Failed to write focus signal: {e}")
+    _write_focus_signal(req.session)
 
     # Audited at the end, with the outcome: switch-client moves the terminal out
     # from under whoever is at it, and there was no record of who asked or
@@ -3405,6 +3422,22 @@ async def review_gate(
     return response
 
 
+def _write_focus_signal(session: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(_FOCUS_SIGNAL_PATH), mode=0o700, exist_ok=True)
+        with open(_FOCUS_SIGNAL_PATH, "w") as f:
+            json.dump({"session": session, "ts": time.time()}, f)
+    except Exception as e:
+        logger.warning(f"Failed to write focus signal: {e}")
+
+
+def _pid_uid(pid: int) -> int | None:
+    try:
+        return os.stat(f"/proc/{pid}").st_uid
+    except OSError:
+        return None
+
+
 def _cmdline(pid: int) -> str:
     """The process's command line, or "" if it cannot be read."""
     try:
@@ -3441,6 +3474,10 @@ def _kill_previous_on_port(port: int):
         if not pid_str.isdigit() or int(pid_str) == my_pid:
             continue
         pid = int(pid_str)
+        owner = _pid_uid(pid)
+        if owner is not None and owner != os.getuid():
+            logger.warning(f"Port {port} is held by PID {pid} of another user (uid {owner}); leaving it")
+            continue
         cmd = _cmdline(pid)
         if "ctb-dashboard" not in cmd and "ctb_dashboard" not in cmd:
             logger.warning(f"Port {port} is held by PID {pid} ({cmd.strip() or 'unknown'}); not a dashboard, leaving it")
@@ -3490,6 +3527,34 @@ def resolve_bind_host(requested: str | None, probe=_address_assignable) -> str:
     return "0.0.0.0"
 
 
+def port_in_use_message(port: int) -> str:
+    return (
+        f"포트 {port} 가 이미 사용 중입니다 (다른 사용자의 대시보드일 수 있음). / "
+        f"Port {port} is already in use (possibly another user's dashboard). "
+        f"Set a different CTB_BIND_PORT in your .env (and re-run deploy/install-dashboard.sh); "
+        f"the port is not changed automatically because phones bookmark the URL."
+    )
+
+
+def _port_is_free(host: str, port: int) -> bool:
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+# EX_CONFIG: the unit sets RestartPreventExitStatus=78 so a taken port does not
+# become a restart loop.
+EXIT_PORT_IN_USE = 78
+
+
 def run_server(host: str = BIND_HOST, port: int = BIND_PORT):
     """Run the dashboard server (blocking). Auto-kills previous instance."""
     import uvicorn
@@ -3501,7 +3566,12 @@ def run_server(host: str = BIND_HOST, port: int = BIND_PORT):
         raise SystemExit(1)
 
     _kill_previous_on_port(port)
-    uvicorn.run(app, host=resolve_bind_host(host), port=port, log_level="info")
+    bind = resolve_bind_host(host)
+    if not _port_is_free(bind, port):
+        logger.error(port_in_use_message(port))
+        print(port_in_use_message(port), file=_sys.stderr)
+        raise SystemExit(EXIT_PORT_IN_USE)
+    uvicorn.run(app, host=bind, port=port, log_level="info")
 
 
 if __name__ == "__main__":
