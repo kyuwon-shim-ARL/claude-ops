@@ -80,6 +80,25 @@ def input_index(lines: list[str]) -> int | None:
     return None
 
 
+# codex-cli 0.176 draws the box between two full-width rules; the footer sits
+# directly under the bottom one, with no blank row (measured 2026-12-11).
+_RULE_RE = re.compile(r"^\u2500{5,}\s*$")
+
+
+def _bottom_rule(lines: list[str], start: int) -> int | None:
+    """Index of the rule closing the box that starts at `start`, if it is ruled."""
+    for i in range(start + 1, len(lines)):
+        if _RULE_RE.match(lines[i]):
+            return i
+    return None
+
+
+def box_end_index(lines: list[str], box: int) -> int | None:
+    """End (exclusive) of the box's own rows: its bottom rule, else the footer."""
+    rule = _bottom_rule(lines, box)
+    return rule if rule is not None else footer_index(lines, box)
+
+
 def footer_index(lines: list[str], start: int) -> int | None:
     """Index of the footer's first row after the box starting at `start`.
 
@@ -93,6 +112,13 @@ def footer_index(lines: list[str], start: int) -> int | None:
     hold blank rows of its own. A dialog's key hint sits in the same place
     under its menu and is not a footer.
     """
+    rule = _bottom_rule(lines, start)
+    if rule is not None:
+        foot = rule + 1
+        if foot >= len(lines) or not lines[foot].startswith("  ") \
+                or _KEY_HINT_RE.match(lines[foot]):
+            return None
+        return foot
     end = len(lines)
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1

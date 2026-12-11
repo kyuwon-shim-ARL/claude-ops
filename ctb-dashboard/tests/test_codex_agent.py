@@ -92,6 +92,13 @@ def test_probing_a_codex_pane_does_not_borrow_claude_context(monkeypatch):
     # the footer here has no cwd ("Context 99% left · weekly 99% left · …").
     ("idle_statusline_no_cwd.txt", SessionState.IDLE),
     ("working_statusline_no_cwd.txt", SessionState.WORKING),
+    # codex-cli 0.176 rules the box above and below, and the footer sits right
+    # under the bottom rule with no blank row. idle_0176_ruled is a real screen
+    # (generative-antibiotic-pa, 2026-12-11); the _synth ones are that screen
+    # with a status line, or typed text, put in.
+    ("idle_0176_ruled.txt", SessionState.IDLE),
+    ("working_0176_ruled_synth.txt", SessionState.WORKING),
+    ("typed_0176_ruled_synth.txt", SessionState.IDLE),
 ])
 def test_codex_state_from_a_real_screen(monkeypatch, name, expected):
     analyzer = SessionStateAnalyzer()
@@ -217,3 +224,24 @@ def test_claude_box_reading_is_unchanged(monkeypatch):
     screen = "x\n" + "─" * 40 + "\n❯ hello there\n" + "─" * 40 + "\n"
     monkeypatch.setattr(si, "_capture", lambda name: screen)
     assert si._box_text("claude_demo") == "hellothere"
+
+
+def test_a_ruled_box_has_its_footer_under_the_bottom_rule():
+    """codex-cli 0.176 draws the box between two rules and puts the footer
+    straight under the bottom one. Read as "no blank row, so no footer", every
+    such session was dead -- cf refused to hand off (codex=DEAD/none)."""
+    from ctb_dashboard import codex_state as cs
+    for name in ("idle_0176_ruled.txt", "working_0176_ruled_synth.txt", "typed_0176_ruled_synth.txt"):
+        lines = fixture(name).rstrip().split("\n")
+        box = cs.input_index(lines)
+        foot = cs.footer_index(lines, box)
+        assert foot is not None and "Context" in lines[foot], name
+        assert cs._layout_is_live(lines, box), name
+        end = cs.box_end_index(lines, box)
+        assert end is not None and end < foot
+        assert not any(l.startswith("\u2500") for l in lines[box:end]), name
+
+
+def test_the_ruled_box_text_leaves_the_rule_out(monkeypatch):
+    monkeypatch.setattr(si, "_capture", lambda name: fixture("typed_0176_ruled_synth.txt"))
+    assert si._box_text("codex_demo") == "hellotheresecondline"

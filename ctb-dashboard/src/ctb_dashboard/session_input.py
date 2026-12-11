@@ -21,7 +21,7 @@ import time
 from typing import Callable
 
 from .session_readiness import free_text_row
-from .codex_state import footer_index, input_index
+from .codex_state import box_end_index, input_index
 from .sessions import agent_of
 
 logger = logging.getLogger(__name__)
@@ -344,7 +344,7 @@ def _box_text(name: str) -> str | None:
             return None
         # Stop at the footer: its first row shows the cwd, so a prompt that
         # ends in the cwd's tail would match it and look unsent.
-        end = footer_index(lines, box)
+        end = box_end_index(lines, box)
         if end is None:
             # A menu row ("› 1. Yes, proceed (y)") in an approval dialog also
             # starts with '›', but a dialog has no footer under it.
