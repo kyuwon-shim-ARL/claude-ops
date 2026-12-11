@@ -1166,6 +1166,32 @@
       e.preventDefault();
       submit('beforeinput:' + e.inputType);
     });
+    /* A copied image (a screenshot) pasted into the box goes up like a
+     * dropped file, and its path lands in the box. Text on the clipboard
+     * wins: copying cells or a web page puts an image there beside the text,
+     * and the text is what was meant. Browsers name every clipboard image
+     * "image.png", so it is renamed with the time -- two screenshots must not
+     * share a name. A copied file keeps its own. */
+    input.addEventListener('paste', function (e) {
+      var cd = e.clipboardData;
+      if (!cd || !state.session) return;
+      if ((cd.getData('text/plain') || '').length) return;
+      var files = Array.prototype.slice.call(cd.files || []);
+      if (!files.length) return;
+      e.preventDefault();
+      var d = new Date();
+      var p = function (n) { return (n < 10 ? '0' : '') + n; };
+      var stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-'
+        + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+      var n = 0;
+      files = files.map(function (f) {
+        if (!/^image\//.test(f.type) || !/^image\.\w+$/i.test(f.name || 'image.png')) return f;
+        var ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\W.*$/, '');
+        n++;
+        return new File([f], 'paste-' + stamp + (n > 1 ? '-' + n : '') + '.' + ext, { type: f.type });
+      });
+      uploadFiles(state.session, files);
+    });
     input.addEventListener('input', function () {
       if (!state.session) return;
       noteActed();
