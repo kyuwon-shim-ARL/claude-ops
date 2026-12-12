@@ -5,6 +5,7 @@ InlineKeyboard 기반 텔레그램 모니터링 시스템
 """
 
 import os
+import subprocess
 import time
 import logging
 import asyncio
