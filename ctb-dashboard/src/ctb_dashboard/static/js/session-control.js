@@ -8883,11 +8883,30 @@
     var style = document.createElement('style');
     style.id = 'ctb-gaze-style';
     style.textContent = [
-      '.ctb-gaze{display:inline-flex;align-items:center;align-self:center;gap:4px;flex-shrink:0;white-space:nowrap;',
-      "font:700 13px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;color:#6b7280}",
-      '.ctb-gaze svg{width:30px;height:18px;flex-shrink:0;overflow:visible}',
-      '.ctb-gaze[data-gaze-level="1"]{color:#d97706}',
-      '.ctb-gaze[data-gaze-level="2"]{color:#dc2626}',
+      /* Dressed like its neighbours rather than shouting beside them: in the
+       * console a key-sized chip (same height, radius and surface as the
+       * buttons), on the board the same pill as the session count. The text
+       * stays the surface's own colour; how long it has been is carried by
+       * the liquid in the eye and, from 3 minutes, a faint tint of the chip. */
+      '.ctb-gaze{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:0;',
+      'white-space:nowrap;box-sizing:border-box;--gz:#9ca3af;',
+      'font:600 12px/1 ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums;',
+      'transition:background-color .3s ease,box-shadow .3s ease}',
+      '.ctb-gaze svg{width:20px;height:12px;flex-shrink:0;overflow:visible;opacity:.85}',
+      '.ctb-gaze[data-gaze-level="1"]{--gz:#f59e0b}',
+      '.ctb-gaze[data-gaze-level="2"]{--gz:#ef4444}',
+      '#ctb-console .ctb-gaze{min-height:44px;padding:0 8px;border-radius:12px;',
+      'background:var(--con-btn);color:var(--con-text);cursor:default;align-self:center}',
+      '#ctb-console .ctb-gaze[data-gaze-level="1"]{background:color-mix(in srgb,var(--con-btn) 82%,#f59e0b)}',
+      '#ctb-console .ctb-gaze[data-gaze-level="2"]{background:color-mix(in srgb,var(--con-btn) 78%,#ef4444)}',
+      /* Phone: the gauge wraps to a row of its own under the tools, so a
+       * key-height chip there would take 44px from the log. A slim pill of
+       * the same surface keeps that row as thin as it was. */
+      '@media(max-width:480px){#ctb-console .ctb-gaze{min-height:18px;height:18px;border-radius:999px;padding:0 8px;font-size:11px}#ctb-console .ctb-gaze svg{width:18px;height:11px}}',
+      'body .ctb-gaze:not(#ctb-console *){height:22px;padding:0 10px;border-radius:999px;font-size:12px;',
+      'background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);color:inherit}',
+      'body .ctb-gaze[data-gaze-level="1"]:not(#ctb-console *){border-color:rgba(245,158,11,.45)}',
+      'body .ctb-gaze[data-gaze-level="2"]:not(#ctb-console *){border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.12)}',
     ].join('');
     document.head.appendChild(style);
   }
@@ -8899,7 +8918,7 @@
         + '<defs><clipPath id="' + id + '"><circle cx="12" cy="7" r="4.5"></circle></clipPath></defs>'
         + '<path d="M1 7Q12 -3 23 7Q12 17 1 7Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"></path>'
         + '<circle cx="12" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.2"></circle>'
-        + '<rect x="7" y="11.5" width="10" height="0" fill="currentColor" clip-path="url(#' + id + ')"></rect>'
+        + '<rect x="7" y="11.5" width="10" height="0" style="fill:var(--gz)" clip-path="url(#' + id + ')"></rect>'
         + '</svg><span></span>';
       node._gz = { rect: node.querySelector('rect'), text: node.querySelector('span') };
       node.title = '마지막 전송 이후 보고만 있던 시간';
