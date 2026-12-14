@@ -46,7 +46,8 @@ from . import ten_seconds as _ten_seconds
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
-from .codex_state import HookState, combine, hook_state_path, read_hook_state, title_state
+from .codex_state import (HookState, answering_questions, combine, hook_state_path,
+                          queued_questions, read_hook_state, title_state)
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
 from .session_delete import check_delete_safety, delete_session
@@ -950,6 +951,82 @@ def _push_completions(session_list: list) -> None:
         logger.warning("Completion push failed: %s", e)
 
 
+def _codex_questions(name: str) -> int:
+    """How many questions a Codex session has queued for the user (0 when none).
+
+    Read from the screen the probe just captured. While the answer view is open
+    the queue notice is gone, so its "k of n" total keeps the count.
+    """
+    screen = _state_analyzer.get_screen_content(name, use_cache=True) or ""
+    lines = screen.rstrip().split("\n")
+    answering = answering_questions(lines)
+    return answering[1] if answering else queued_questions(lines)
+
+
+# The question count we last pushed about, per session. Persisted like
+# _pushed_completions: after a restart a steady count must not ring again.
+_PUSHED_Q_PATH = os.path.join(_STATE_DIR, "pushed-questions.json")
+
+
+def _load_pushed_questions() -> Dict[str, int]:
+    try:
+        with open(_PUSHED_Q_PATH) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, int)}
+
+
+def _save_pushed_questions() -> None:
+    try:
+        os.makedirs(_STATE_DIR, exist_ok=True)
+        tmp = _PUSHED_Q_PATH + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(_pushed_questions, fh)
+        os.replace(tmp, _PUSHED_Q_PATH)
+    except OSError as e:
+        logger.warning("Could not persist pushed questions: %s", e)
+
+
+_pushed_questions: Dict[str, int] = _load_pushed_questions()
+
+
+def _push_questions(session_list: list) -> None:
+    """Push when a pinned Codex session's queued questions appear or increase.
+
+    A steady count is not repeated; a fall (answered) is remembered, so the next
+    rise pushes again. Never raises, like _push_completions.
+    """
+    try:
+        pinned = pinned_session_names()
+        changed = False
+        for entry in session_list:
+            name = entry.get("name")
+            if "questions" not in entry or name not in pinned:
+                continue
+            n = entry["questions"]
+            last = _pushed_questions.get(name, 0)
+            if n == last:
+                continue
+            changed = True
+            if n:
+                _pushed_questions[name] = n
+            else:
+                del _pushed_questions[name]
+            if n > last:
+                short = re.sub(r"^(?:claude|codex)_", "", name)
+                delivered = push.notify(name, f"질문 {n}개가 답을 기다립니다",
+                                        title=f"❓ {short}")
+                logger.info("Question push for %s (%d): delivered to %d subscriber(s)",
+                            name, n, delivered)
+        if changed:
+            _save_pushed_questions()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Question push failed: %s", e)
+
+
 def _content_hash(session_list: list) -> str:
     """What the stream compares to decide a push is worth sending.
 
@@ -963,7 +1040,8 @@ def _content_hash(session_list: list) -> str:
         (s["name"], s["state"], bool(s.get("completed_at")),
          s.get("context_percent"), s.get("last_prompt", ""), s.get("work_context", ""),
          s.get("recap", ""), s.get("progress"), s.get("last_reply", ""),
-         s.get("pending_count"), s.get("working_since"), s.get("state_source"))
+         s.get("pending_count"), s.get("working_since"), s.get("state_source"),
+         s.get("questions", 0))
         for s in session_list
     ], sort_keys=True)
     return hashlib.md5(content_key.encode()).hexdigest()[:8]
@@ -1100,9 +1178,12 @@ def _poll_sessions() -> Dict[str, Any]:
             "completion_note": (_completion_notes.get(name, "")
                                 if _completion_sources.get(name) == "hook" else ""),
         }
+        if entry["agent"] == "codex" and name not in shell_names:
+            entry["questions"] = _codex_questions(name)
         session_list.append(entry)
 
     _push_completions(session_list)
+    _push_questions(session_list)
     _push_unsent_drafts(session_list)
 
     content_hash = _content_hash(session_list)
@@ -1115,6 +1196,8 @@ def _poll_sessions() -> Dict[str, Any]:
     # on the next good poll.
     for gone in (set(_pushed_completions) - active_names) if active_names else ():
         del _pushed_completions[gone]
+    for gone in (set(_pushed_questions) - active_names) if active_names else ():
+        del _pushed_questions[gone]
     for gone in set(_screen_idle_since) - active_names:
         del _screen_idle_since[gone]
     for gone in set(_unsent_seen) - active_names:

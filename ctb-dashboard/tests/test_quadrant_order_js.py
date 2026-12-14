@@ -41,7 +41,7 @@ def _fn(html: str, name: str) -> str:
     raise AssertionError(f"unbalanced braces in {name}")
 
 
-NAMES = ["_isBusyState", "parseSessionName", "groupQuadrantSessions", "_bySessionState",
+NAMES = ["_isBusyItem", "parseSessionName", "groupQuadrantSessions", "_bySessionState",
          "_byRecency", "_queueNumbers", "_quadrantOrder", "_railOrder",
          "_removeFromQuads", "_cloneQuads", "_queueInsert", "_queueRemove",
          "_queueSlotAt", "_queueDead", "_queuePrune"]
@@ -54,7 +54,8 @@ def _source(html: str | None = None) -> str:
     # so the real one is cut out of session-control.js and installed there.
     js = CONSOLE_JS.read_text()
     busy = (re.search(r"var BUSY_STATES = \{[^}]*\};", js).group(0) + "\n"
-            + _fn(js, "isBusyState") + "\nconst window = { ctbIsBusyState: isBusyState };\n")
+            + _fn(js, "isBusyState") + "\n" + _fn(js, "isBusyItem")
+            + "\nconst window = { ctbIsBusyState: isBusyState, ctbIsBusyItem: isBusyItem };\n")
     return busy + state_order + "\n" + "\n".join(_fn(html, n) for n in NAMES)
 
 
@@ -410,8 +411,8 @@ def test_slot_at(rects, x, y, expected):
 def test_mutation_without_the_working_partition_the_queue_leads_again():
     html = INDEX_HTML.read_text()
     fn = _fn(html, "_railOrder")
-    assert "_isBusyState(s.state)" in fn, "expected the busy partition in _railOrder"
-    mutated_fn = fn.replace("!_isBusyState(s.state)", "true").replace("_isBusyState(s.state)", "false")
+    assert "_isBusyItem(s)" in fn, "expected the busy partition in _railOrder"
+    mutated_fn = fn.replace("!_isBusyItem(s)", "true").replace("_isBusyItem(s)", "false")
     sessions = [_s("claude_w", "working", 1), _s("claude_q", "idle", 1)]
     quads = {"Q1": [], "Q2": [], "Q3": [], "Q4": [], "queue": ["claude_q"]}
     assert _rail(sessions, quads, html.replace(fn, mutated_fn)) != ["claude_w", "claude_q"]
@@ -449,3 +450,13 @@ def test_mutation_the_rail_puts_the_queue_before_the_quadrants():
     sessions = [_s("claude_a", "idle", 1), _s("claude_b", "idle", 2)]
     quads = {"Q1": ["claude_a"], "Q2": [], "Q3": [], "Q4": [], "queue": ["claude_b"]}
     assert _rail(sessions, quads, html.replace(fn, mutated_fn)) != ["claude_b", "claude_a"]
+
+
+def test_a_working_codex_with_questions_keeps_its_queue_place_on_the_rail():
+    """Queued questions make a working Codex session wait on you: it leaves the
+    working block at the front and sits at its 처리 순서 place instead."""
+    sessions = [_s("codex_w", "working", 9), _s("codex_q", "working", 5),
+                _s("claude_a", "idle", 1)]
+    sessions[1]["questions"] = 2
+    quads = {"Q1": [], "Q2": [], "Q3": [], "Q4": [], "queue": ["claude_a", "codex_q"]}
+    assert _rail(sessions, quads) == ["codex_w", "claude_a", "codex_q"]

@@ -105,3 +105,25 @@ def test_allowlist_covers_permission_prompt_answers():
     """The reason this endpoint exists."""
     required = {"y", "n", "Enter", "Escape", "1", "2", "Up", "Down"}
     assert required <= session_input.ALLOWED_KEYS
+
+
+# --- Codex 0.176 queued-question answer view ---------------------------------
+
+def test_allowlist_covers_the_codex_answer_view_keys():
+    """Shift+Left opens/steps, Shift+Right returns to the prompt, Ctrl+] skips."""
+    assert {"S-Left", "S-Right", "C-]"} <= session_input.ALLOWED_KEYS
+
+
+@pytest.mark.parametrize("key", ["S-Left", "S-Right", "C-]"])
+def test_answer_view_keys_pass_through_the_endpoint(keys, client, key):
+    r = client.post("/api/sessions/claude_demo/key", json={"key": key}, headers=AUTH)
+    assert r.status_code == 200
+    assert keys == [("claude_demo", key)]
+
+
+def test_send_key_hands_answer_view_keys_to_tmux_verbatim(monkeypatch):
+    calls = []
+    monkeypatch.setattr(session_input.subprocess, "run",
+                        lambda argv, **kw: calls.append(argv) or type("R", (), {"returncode": 0, "stderr": "", "stdout": ""})())
+    session_input.send_key("codex_demo", "S-Left")
+    assert calls == [["tmux", "send-keys", "-t", "codex_demo", "S-Left"]]

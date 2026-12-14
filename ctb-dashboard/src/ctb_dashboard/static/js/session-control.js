@@ -1604,6 +1604,11 @@
     root.appendChild(header);
     root.appendChild(tailWrap);
     root.appendChild(status);
+    /* Codex's queued questions: contextual keys, empty (and hidden) otherwise. */
+    var qbar = document.createElement('div');
+    qbar.className = 'con-qbar';
+    qbar.style.cssText = 'display:none;flex-wrap:wrap;gap:8px;margin-bottom:10px;flex-shrink:0;';
+    root.appendChild(qbar);
     root.appendChild(keys);
     root.appendChild(grip);
     root.appendChild(row);
@@ -1611,7 +1616,7 @@
     bindDrop(root);
     document.body.appendChild(root);
 
-    el = { keys: keys, keysMore: more, clip: clip, picker: picker, endPill: endPill, prevPill: prevPill, prevLabel: prevLabel,
+    el = { qbar: qbar, keys: keys, keysMore: more, clip: clip, picker: picker, endPill: endPill, prevPill: prevPill, prevLabel: prevLabel,
            root: root, strip: strip, railHome: railHome, railSkip: railSkip, title: title, status: status, tail: tail, mic: mic,
            frozen: frozen, input: input,
            send: send, next: next, silent: silent, quad: quad, quadNum: quadNum,
@@ -1934,6 +1939,15 @@
   function isBusyState(st) { return BUSY_STATES[st] === true; }
   window.ctbIsBusyState = isBusyState;
 
+  /* A Codex session that has queued questions for you is working AND waiting
+   * on you. For every question of "does this need me", the questions win; the
+   * state word and dot still say 작업중, because that is true too. One
+   * predicate on items (catalogue entries or raw /api/sessions rows). */
+  function isBusyItem(item) {
+    return isBusyState(item && item.state) && !(item && item.questions > 0);
+  }
+  window.ctbIsBusyItem = isBusyItem;
+
   /* Transitions worth interrupting for: the ones that end with the session
    * wanting something from you, plus work finishing. Everything else --
    * 유휴 → 작업중 most of all, which is just the machine getting on with it --
@@ -2057,6 +2071,13 @@
       '.ctb-skip[data-skip="2"]{background:rgba(245,158,11,.18);color:#b45309;box-shadow:inset 0 0 0 1.5px rgba(245,158,11,.6)}',
       '.ctb-skip[data-skip="3"]{background:#dc2626;color:#fff;box-shadow:0 0 0 2px rgba(220,38,38,.25)}',
       '#ctb-console .con-chip .ctb-skip{margin-right:0}',
+      /* ❓ N: Codex has questions queued for you. Amber, solid: it is the one
+       * badge that means "this working session is waiting on you". */
+      '.ctb-q{display:inline-flex;align-items:center;gap:2px;flex-shrink:0;box-sizing:border-box;',
+      'height:18px;padding:0 6px;border-radius:999px;vertical-align:1px;margin-right:6px;',
+      "font:700 11px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;",
+      'background:#d97706;color:#fff;box-shadow:0 0 0 2px rgba(217,119,6,.25)}',
+      '#ctb-console .con-chip .ctb-q{margin-right:0}',
       '@media(prefers-reduced-motion:reduce){',
       '[data-rank-host][data-rank-nag],[data-rank-host][data-rank-arrive]{animation:none;outline-color:var(--ctb-nag,#818cf8)}',
       '.ctb-rank[data-rank]{animation:none!important}}',
@@ -2065,6 +2086,14 @@
     style.id = 'ctb-rank-style';
     style.textContent = css;
     document.head.appendChild(style);
+  }
+
+  /* name -> when its questions were first seen (epoch s). A session that has
+   * been working for an hour and only now asked has not "waited" an hour:
+   * its state clock (since) says when it began working, not when it asked. */
+  var questionsSeen = {};
+  function waitSince(item) {
+    return item.questions > 0 && item.name in questionsSeen ? questionsSeen[item.name] : item.since;
   }
 
   function topRank(name) {
@@ -2085,7 +2114,12 @@
     var now = Date.now();
     var any = false;
     for (var i = 0; i < live.length; i++) {
-      var busy = isBusyState(live[i].state);
+      if (live[i].questions > 0) {
+        if (!(live[i].name in questionsSeen)) questionsSeen[live[i].name] = now / 1000;
+      } else {
+        delete questionsSeen[live[i].name];
+      }
+      var busy = isBusyItem(live[i]);
       if (rankBusy[live[i].name] === true && !busy && topRank(live[i].name)) {
         rankArrived[live[i].name] = now;
         any = true;
@@ -2103,6 +2137,7 @@
     if (typeof document.querySelectorAll !== 'function') return;
     injectRankStyle();
     paintSkips();
+    paintQuestions();
     paintGaze();
     if (!rankTicking && typeof window.setInterval === 'function') {
       rankTicking = true;
@@ -2119,12 +2154,12 @@
     var head = null;
     for (var q in queued) {
       if (!Object.prototype.hasOwnProperty.call(queued, q) || queued[q] > RANK_TOP) continue;
-      if (!map[q] || isBusyState(map[q].state)) continue;
+      if (!map[q] || isBusyItem(map[q])) continue;
       if (head === null || queued[q] < queued[head]) head = q;
     }
     var level = 0, headWait = 0;
-    if (head !== null && head !== viewing && typeof map[head].since === 'number') {
-      headWait = Math.max(0, nowMs / 1000 - map[head].since);
+    if (head !== null && head !== viewing && typeof waitSince(map[head]) === 'number') {
+      headWait = Math.max(0, nowMs / 1000 - waitSince(map[head]));
       for (var k = 0; k < RANK_NAG_AFTER.length; k++) {
         if (headWait >= RANK_NAG_AFTER[k]) level = k + 1;
       }
@@ -2138,8 +2173,8 @@
       var item = map[name];
       if (r) node.setAttribute('data-rank', String(r));
       else node.removeAttribute('data-rank');
-      var waited = r && item && !isBusyState(item.state) && typeof item.since === 'number'
-        ? nowMs / 1000 - item.since : -1;
+      var waited = r && item && !isBusyItem(item) && typeof waitSince(item) === 'number'
+        ? nowMs / 1000 - waitSince(item) : -1;
       if (waited >= 60) node.setAttribute('data-rank-wait', waitWord(waited));
       else node.removeAttribute('data-rank-wait');
 
@@ -2304,6 +2339,7 @@
             label: wt === -1 ? stripped : stripped.slice(0, wt),
             branch: wt === -1 ? null : stripped.slice(wt + 4),
             context_percent: (typeof s.context_percent === 'number') ? s.context_percent : null,
+            questions: s.questions > 0 ? s.questions : 0,
             since: (typeof s.updated_at === 'number') ? s.updated_at : null,
             // Carried over so isShellSession works from this fallback too --
             // it is consulted (via sessionCatalog -> sessionOrder) before the
@@ -2754,7 +2790,49 @@
    * there, adds chips for sessions that appeared, and drops the ones that
    * went away. The ORDER is settled when the rail is built and left alone
    * until something else rebuilds it. */
+  /* Codex 0.176 queued questions (2026-12-14). With questions waiting, one
+   * button opens the answer view (Shift+Left). Once it is open the footer
+   * says so, and the keys that matter there are offered: submit, skip, next
+   * question, back to the main prompt (Shift+Right). The choices themselves
+   * are the tray's 1-4. Escape is deliberately not among them: it does not
+   * close this view, and with a turn running it interrupts the work. */
+  var ANSWER_VIEW_RE = /^\s*enter\s+submit\b.*shift\+\u2192\s+main prompt/i;
+  function answerViewOpen(lines) {
+    for (var i = (lines || []).length - 1; i >= 0; i--) {
+      if (String(lines[i]).trim()) return ANSWER_VIEW_RE.test(lines[i]);
+    }
+    return false;
+  }
+
+  function paintQBar() {
+    if (!el || !el.qbar) return;
+    var item = state.session ? catalogMap()[state.session] : null;
+    var n = item && item.questions > 0 ? item.questions : 0;
+    var open = answerViewOpen(state.lines);
+    var mode = open ? 'answer' : (n ? 'ask:' + n : '');
+    if (el.qbar.getAttribute('data-mode') === mode) return;
+    el.qbar.setAttribute('data-mode', mode);
+    el.qbar.textContent = '';
+    el.qbar.style.display = mode ? 'flex' : 'none';
+    var specs = open
+      ? [['제출', 'Enter', '답을 제출'], ['건너뛰기', 'C-]', '이 질문 건너뛰기 (Ctrl+])'],
+         ['다음 질문', 'S-Left', '다음 질문 (Shift+←)'], ['본 입력창으로', 'S-Right', '질문 보기를 닫고 본 입력창으로 (Shift+→)']]
+      : n ? [['질문 답하기 (' + n + ')', 'S-Left', 'Codex가 답을 기다리는 질문 ' + n + '개 열기 (Shift+←)']] : [];
+    specs.forEach(function (spec, i) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = spec[0];
+      b.title = spec[2];
+      b.setAttribute('aria-label', spec[2] + ' 키 전송');
+      b.setAttribute('data-qkey', spec[1]);
+      styleBtn(b, !open || i === 0 ? 'primary' : '');
+      b.addEventListener('click', function () { sendKey(spec[1], spec[0], 'qbar'); });
+      el.qbar.appendChild(b);
+    });
+  }
+
   function syncSurfaces() {
+    paintQBar();
     /* Worked out once, before either surface is touched: both have to flash
      * the same sessions, and the reckoning also records what was seen, so it
      * can only happen once per publication. */
@@ -2813,7 +2891,7 @@
       paintChipName(chip, item);
       paintChipQueue(chip);
       chip.setAttribute('data-chip-state', item.state);
-      if (isBusyState(item.state)) chip.setAttribute('data-busy', '');
+      if (isBusyItem(item)) chip.setAttribute('data-busy', '');
       else chip.removeAttribute('data-busy');
       var quad = chip.getAttribute('data-quad');
       var ctxW = ctxWord(item.context_percent);
@@ -2932,7 +3010,7 @@
     chip.setAttribute('data-chip-state', item.state);
     /* Recedes the chip via CSS (see .con-chip[data-busy]) -- working needs no
      * attention, so it is the one state the rail now dims instead of lights. */
-    if (isBusyState(item.state)) chip.setAttribute('data-busy', '');
+    if (isBusyItem(item)) chip.setAttribute('data-busy', '');
     var quad = window.ctbQuadOf && window.ctbQuadOf[item.name];
     if (quad) chip.setAttribute('data-quad', quad);
     chip.title = quad ? item.name + ' · ' + (QUAD_LABELS[quad] || quad) : item.name;
@@ -2980,6 +3058,12 @@
     skip.setAttribute('aria-hidden', 'true');
     skip.style.display = 'none';
     chip.appendChild(skip);
+    var qBadge = document.createElement('b');
+    qBadge.className = 'ctb-q';
+    qBadge.setAttribute('data-q-name', item.name);
+    qBadge.setAttribute('aria-hidden', 'true');
+    qBadge.style.display = 'none';
+    chip.appendChild(qBadge);
     chip.appendChild(makeStateLabel(item.state));
     chip.appendChild(makeCtxSlot(item.context_percent));
     paintChipName(chip, item);
@@ -3998,7 +4082,7 @@
     var map = catalogMap();
     for (var name in justSent) {
       var live = map[name];
-      if (!live || isBusyState(live.state)) clearJustSent(name);
+      if (!live || isBusyItem(live)) clearJustSent(name);
     }
   }
 
@@ -4010,8 +4094,7 @@
     return function (it) {
       if (justSent[it.name]) return false;
       var live = map[it.name];
-      var st = live ? live.state : it.state;
-      return !isBusyState(st);
+      return !isBusyItem(live || it);
     };
   }
 
@@ -4027,7 +4110,7 @@
     if (hintOrder) {
       for (var k = 0; k < hintOrder.length; k++) {
         var it = hintOrder[k];
-        if (!isBusyState(it.state) && !justSent[it.name] && inCatalog(it.name)) return it;
+        if (!isBusyItem(it) && !justSent[it.name] && inCatalog(it.name)) return it;
       }
       return null;
     }
@@ -6262,6 +6345,7 @@
   function renderTail(text, sty) {
     var lines = text.split('\n');
     state.lines = lines;
+    paintQBar();
     state.pending = findPendingInput(lines);
     el.tail.textContent = '';
     var frag = document.createDocumentFragment();
@@ -8757,6 +8841,7 @@
     state.session = name;
     try { localStorage.setItem(LAST_KEY, name); } catch (e) { /* not remembered */ }
     closeFind();
+    paintQBar();
     /* The armed key was meant for the session that was open when it was
      * armed, not for whatever is open by the time it is pressed. */
     disarmSend(true);
@@ -9393,6 +9478,22 @@
     }
   }
   window.ctbPaintSkips = paintSkips;
+
+  function paintQuestions() {
+    if (typeof document.querySelectorAll !== 'function') return;
+    var nodes = document.querySelectorAll('.ctb-q[data-q-name]');
+    if (!nodes.length) return;
+    var map = catalogMap();
+    for (var i = 0; i < nodes.length; i++) {
+      var b = nodes[i];
+      var item = map[b.getAttribute('data-q-name')];
+      var n = item && item.questions > 0 ? item.questions : 0;
+      if (!n) { b.style.display = 'none'; b.textContent = ''; continue; }
+      b.style.display = '';
+      b.textContent = '❓ ' + n;
+      b.title = 'Codex가 답을 기다리는 질문 ' + n + '개';
+    }
+  }
 
   function rankOf(name) {
     var n = (window.ctbQueueOf || {})[name];

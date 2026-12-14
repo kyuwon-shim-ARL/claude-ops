@@ -599,6 +599,11 @@ ALLOWED_KEYS = frozenset({
     # conversation and Ctrl+C interrupts the work; neither is what "clear what
     # I was typing" should cost.
     "C-u",
+    # Codex 0.176's answer view for queued questions (2026-12-14): Shift+Left
+    # opens it and steps to the next question, Shift+Right returns to the main
+    # prompt, Ctrl+] skips a question. Esc is deliberately not here for this
+    # view: it does not close it, and with a turn running it interrupts the work.
+    "S-Left", "S-Right", "C-]",
 })
 
 

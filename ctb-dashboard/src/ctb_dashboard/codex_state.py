@@ -71,6 +71,23 @@ _TURN_END_RE = re.compile(r"^\s*(?:Worked for\b|■ )")
 _KEY_HINT_RE = re.compile(r"^\s*(?:press\s+)?enter\s+(?:to\s+)?\w+.*\besc\b", re.IGNORECASE)
 
 
+# codex-cli 0.176: while a turn runs the agent can queue questions for the user.
+# Just above the ruled box:
+#     • Queued follow-up inputs
+#       ? 2 questions
+#         shift+← to answer
+# Shift+← opens an answer view that replaces the box; its footer is
+#     enter submit   ^] skip   shift+→ main prompt   shift+← next question
+# under a "1 of 2" line. Shift+→ returns to the main prompt. Esc does not close
+# it, and with a turn running Esc interrupts the work.
+_QUEUED_HEADER_RE = re.compile(r"^•\s+Queued follow-up inputs\s*$")
+_QUESTIONS_RE = re.compile(r"^\s+\?\s+(\d+)\s+questions?\s*$")
+_ANSWER_FOOTER_RE = re.compile(r"^\s*enter\s+submit\b.*shift\+→\s+main prompt")
+_ANSWER_POS_RE = re.compile(r"^\s+(\d+)\s+of\s+(\d+)\s*$")
+# The notice is a header and two rows; queued messages ("↳ ...") may add some.
+_NOTICE_ROWS = 10
+_ANSWER_ROWS = 20
+
 
 def input_index(lines: list[str]) -> int | None:
     """Index of the input box's first row: the last '›' line."""
@@ -132,6 +149,46 @@ def footer_index(lines: list[str], start: int) -> int | None:
     return foot
 
 
+def queued_questions(lines: list[str]) -> int:
+    """N from the "? N questions" notice sitting directly above the input box, else 0.
+
+    The header must be the last bullet above the box with only blank or
+    indented rows between it and the box's top rule, so transcript prose that
+    says "? 2 questions" is not read as a notice.
+    """
+    box = input_index(lines)
+    if box is None:
+        return 0
+    end = box - 1 if box > 0 and _RULE_RE.match(lines[box - 1]) else box
+    for i in range(end - 1, max(end - 1 - _NOTICE_ROWS, -1), -1):
+        line = lines[i]
+        if _QUEUED_HEADER_RE.match(line):
+            for row in lines[i + 1:end]:
+                m = _QUESTIONS_RE.match(row)
+                if m:
+                    return int(m.group(1))
+            return 0
+        if line.strip() and not line.startswith(" "):
+            return 0
+    return 0
+
+
+def answering_questions(lines: list[str]) -> tuple[int, int] | None:
+    """(k, n) while the answer view ("k of n") is open, else None.
+
+    The view's footer is the last line on screen and a "k of n" row sits above it.
+    """
+    nonblank = [i for i, line in enumerate(lines) if line.strip()]
+    if not nonblank or not _ANSWER_FOOTER_RE.match(lines[nonblank[-1]]):
+        return None
+    foot = nonblank[-1]
+    for i in range(foot - 1, max(foot - 1 - _ANSWER_ROWS, -1), -1):
+        m = _ANSWER_POS_RE.match(lines[i])
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
 def _layout_is_live(lines: list[str], box: int) -> bool:
     """Is the footer the last thing on screen, right under the box?
 
@@ -155,6 +212,9 @@ def detect_codex_state(screen: str) -> SessionState:
     # A dialog owns the foot: its footer is the last line, nothing is drawn
     # below it.
     if _KEY_HINT_RE.match(nonblank[-1]):
+        return SessionState.WAITING_INPUT
+    # The answer view replaces the box, so no live layout is found below.
+    if answering_questions(lines) is not None:
         return SessionState.WAITING_INPUT
 
     box = input_index(lines)

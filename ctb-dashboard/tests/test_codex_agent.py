@@ -99,6 +99,10 @@ def test_probing_a_codex_pane_does_not_borrow_claude_context(monkeypatch):
     ("idle_0176_ruled.txt", SessionState.IDLE),
     ("working_0176_ruled_synth.txt", SessionState.WORKING),
     ("typed_0176_ruled_synth.txt", SessionState.IDLE),
+    # codex-cli 0.176 (2026-12-14): questions queued for the user while the turn
+    # runs stay WORKING; the answer view replaces the box and waits on the user.
+    ("working_0176_queued_questions.txt", SessionState.WORKING),
+    ("question_0176_answering.txt", SessionState.WAITING_INPUT),
 ])
 def test_codex_state_from_a_real_screen(monkeypatch, name, expected):
     analyzer = SessionStateAnalyzer()
