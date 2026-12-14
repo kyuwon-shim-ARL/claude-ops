@@ -8981,7 +8981,7 @@
       '.ctb-gaze[data-gaze-level="1"]{--gz:#f59e0b}',
       '.ctb-gaze[data-gaze-level="2"]{--gz:#ef4444}',
       '#ctb-console .ctb-gaze{min-height:44px;padding:0 8px;border-radius:12px;',
-      'background:var(--con-btn);color:var(--con-text);cursor:default;align-self:center}',
+      'background:var(--con-btn);color:var(--con-text);cursor:default}',
       '#ctb-console .ctb-gaze[data-gaze-level="1"]{background:color-mix(in srgb,var(--con-btn) 82%,#f59e0b)}',
       '#ctb-console .ctb-gaze[data-gaze-level="2"]{background:color-mix(in srgb,var(--con-btn) 78%,#ef4444)}',
       /* Phone: the gauge wraps to a row of its own under the tools, so a

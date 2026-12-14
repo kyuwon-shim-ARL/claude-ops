@@ -257,3 +257,18 @@ def test_board_top_bar_gauge_fits_on_a_phone(board):
             .filter(r => !(g.right <= r.left || r.right <= g.left || g.bottom <= r.top || r.bottom <= g.top)).length;
         }""")
     assert over == 0
+
+
+def test_on_a_wide_screen_the_gauge_sits_on_the_keys_line(board):
+    """Same top and bottom as the key beside it -- it used to centre itself on
+    the taller composer row and float 11px above the keys."""
+    board.set_viewport_size({"width": 1280, "height": 800})
+    board.evaluate("n => window.ctbConsole.open(n)", "claude_alpha")
+    board.wait_for_selector("#ctb-console [data-line]")
+    board.wait_for_timeout(200)
+    g, k = board.evaluate("""() => {
+      const r = e => { const b = e.getBoundingClientRect(); return [b.top, b.bottom]; };
+      const g = document.querySelector('#ctb-console .ctb-gaze');
+      return [r(g), r(document.querySelector('#ctb-console .con-clip'))];
+    }""")
+    assert abs(g[0] - k[0]) <= 1 and abs(g[1] - k[1]) <= 1, (g, k)
