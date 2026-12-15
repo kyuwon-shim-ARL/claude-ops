@@ -79,7 +79,10 @@
         return 'Ctrl+Shift+Tab / ' + (mac ? 'Option' : 'Alt') + '+Shift+\\';
       } },
     { id: 'queue-first', group: '세션 이동', desc: '현재 세션을 처리 순서 맨 앞으로',
-      display: function (mac) { return (mac ? 'Option' : 'Alt') + '+Shift+↑'; } },
+      aria: 'Alt+Shift+ArrowUp',
+      display: function (mac) {
+        return this.aria.replace('Alt', mac ? 'Option' : 'Alt').replace('ArrowUp', '↑');
+      } },
     { id: 'queue-step', group: '세션 이동', desc: '처리 순서에서 한 칸 앞·뒤로',
       display: function (mac) { return (mac ? 'Option' : 'Alt') + '+Shift+←/→'; } },
     { id: 'session-switch-back', group: '세션 이동',
@@ -3620,8 +3623,9 @@
     first.title = isFirst ? '\uc774\ubbf8 \ub9e8 \uc55e\uc785\ub2c8\ub2e4'
       : (already ? '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc73c\ub85c \uc62c\ub9ac\uae30'
                  : '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc5d0 \ucd94\uac00');
-    first.title += ' (' + keysLabel(SHORTCUT_BY_ID['queue-first']) + ')';
-    first.setAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowUp');
+    var queueFirst = SHORTCUT_BY_ID['queue-first'];
+    first.title += ' (' + keysLabel(queueFirst) + ')';
+    first.setAttribute('aria-keyshortcuts', queueFirst.aria);
     el.queue.appendChild(first);
     /* Closed sessions keep their place so a restore puts them back, which
      * also means nothing ever clears them; this does, on request. */

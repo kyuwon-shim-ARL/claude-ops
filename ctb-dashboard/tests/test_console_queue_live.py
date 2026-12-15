@@ -149,7 +149,11 @@ def test_add_is_disabled_for_a_session_already_queued(board):
 def test_add_first_puts_current_session_at_the_front(board):
     open_console(board, "claude_one")
     board.click(TOGGLE)
-    board.click("#ctb-console-queue [data-queue-add-first]")
+    first = board.locator("#ctb-console-queue [data-queue-add-first]")
+    chord = first.get_attribute("aria-keyshortcuts")
+    assert chord == "Alt+Shift+ArrowUp"
+    assert first.get_attribute("title").endswith(("(Alt+Shift+↑)", "(Option+Shift+↑)"))
+    first.click()
     assert last_write(board)["queue"] == ["claude_one", "claude_two", "claude_gone", "claude_beta"]
     board.wait_for_function(
         "() => document.querySelectorAll('#ctb-console-queue [data-queue-open]').length === 3")
