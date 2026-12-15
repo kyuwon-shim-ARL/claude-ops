@@ -177,3 +177,46 @@ def test_button_is_hidden_for_shell_sessions_and_shown_for_agents():
     """
     out = _run(body)
     assert out == {"shell": "none", "agent": ""}
+
+
+def test_delayed_terminal_copy_cannot_offer_the_old_answer_in_another_session():
+    body = _PRE + _NO_ITEM + """
+      EXEC_OK = false;
+      var deliver;
+      global.fetch = function () {
+        return new Promise(function (resolve) {
+          deliver = function () { resolve({ok:true, json:function(){return Promise.resolve(ANSWER);}}); };
+        });
+      };
+      c._copyAnswer();
+      c._state.session = 'claude_b';
+      deliver();
+      tick().then(function () {
+        process.stdout.write(JSON.stringify({cache:c._answerCache(), toast:toast(), data:setData}));
+      });
+    """
+    assert _run(body) == {'cache': None, 'toast': '', 'data': {}}
+
+
+def test_late_response_cannot_replace_the_result_copied_after_it():
+    body = _PRE + _NO_ITEM + """
+      c._copyAnswer();
+      c._els().tail = {inert:true};
+      var result = {answer:'화면에 있는 답변', html:'<p>화면에 있는 답변</p>'};
+      c._els().results = {visibleAnswer:function(){return result;}};
+      c._copyAnswer();
+      tick().then(function () { process.stdout.write(JSON.stringify(setData)); });
+    """
+    assert _run(body)['text/plain'] == '화면에 있는 답변'
+
+
+def test_rejected_rich_clipboard_constructor_still_copies_the_current_result():
+    body = _PRE + _NO_ITEM + """
+      window.ClipboardItem = function(){throw Error('unsupported');};
+      navigator.clipboard = {write:function(){}};
+      c._els().tail = {inert:true};
+      c._els().results = {visibleAnswer:function(){return {answer:'화면 그대로', html:'<p>화면 그대로</p>'};}};
+      c._copyAnswer();
+      process.stdout.write(JSON.stringify(setData));
+    """
+    assert _run(body)['text/plain'] == '화면 그대로'

@@ -23,11 +23,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import AsyncGenerator, Dict, Any, Optional, Literal
 from pathlib import Path
+from urllib.parse import quote
 import markdown as _markdown
 import bleach as _bleach
 
 import filelock as _filelock
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,13 +42,21 @@ from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
 from .ansi_style import parse_capture
 from . import answer_source as _answer_source
+from . import artifacts as _artifacts
+from . import turns as _turns
+from . import questions as _questions
+from . import question_store as _question_store
+from . import question_context as _question_context
+from . import question_handoff as _question_handoff
+from . import session_models as _session_models
+from . import session_choices as _session_choices
 from . import visualize as _visualize
 from . import ten_seconds as _ten_seconds
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
 from .codex_state import (HookState, answering_questions, combine, hook_state_path,
-                          queued_questions, read_hook_state, title_state)
+                          new_queued_prompt, queued_questions, read_hook_state, title_state)
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
 from .session_delete import check_delete_safety, delete_session
@@ -73,6 +82,8 @@ from .session_create import (
     create_session,
     list_projects,
     list_worktrees,
+    open_peer,
+    session_workspace,
 )
 from .session_input import (
     ALLOWED_KEYS,
@@ -1041,7 +1052,7 @@ def _content_hash(session_list: list) -> str:
          s.get("context_percent"), s.get("last_prompt", ""), s.get("work_context", ""),
          s.get("recap", ""), s.get("progress"), s.get("last_reply", ""),
          s.get("pending_count"), s.get("working_since"), s.get("state_source"),
-         s.get("questions", 0))
+         s.get("questions", 0), s.get("path"), s.get("shell"))
         for s in session_list
     ], sort_keys=True)
     return hashlib.md5(content_key.encode()).hexdigest()[:8]
@@ -1430,6 +1441,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    expose_headers=["X-CTB-Pages", "X-CTB-Snapshot"],
 )
 _SESSION_SECRET_KEY = os.environ.get("SESSION_SECRET_KEY") or secrets.token_hex(32)
 app.add_middleware(SessionMiddleware, secret_key=_SESSION_SECRET_KEY, max_age=72 * 3600)
@@ -2029,7 +2041,24 @@ async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> 
     }
 
 
-@app.post("/api/sessions/{name}/prompt", dependencies=[Depends(require_control_token)])
+_structured_input: set[str] = set()
+_manual_writers: dict[str, int] = {}
+
+
+async def _manual_input(name: str):
+    """Don't interleave a model picker or a batch of answers with hand-typed input."""
+    if name in _structured_input:
+        raise HTTPException(status_code=409, detail="이 세션에 입력을 보내고 있습니다.")
+    _manual_writers[name] = _manual_writers.get(name, 0) + 1
+    try:
+        yield
+    finally:
+        _manual_writers[name] -= 1
+        if not _manual_writers[name]:
+            del _manual_writers[name]
+
+
+@app.post("/api/sessions/{name}/prompt", dependencies=[Depends(require_control_token), Depends(_manual_input)])
 async def session_prompt(name: str, req: PromptRequest, request: Request):
     """Type a prompt into a session and submit it."""
     client = request.client.host if request.client else None
@@ -2135,13 +2164,18 @@ async def session_prompt(name: str, req: PromptRequest, request: Request):
     if via_field:
         reason = f"free_text|{reason}" if reason else "free_text"
     _audit("prompt", name, client, True, reason)
-    return {
+    result = {
         "session": name,
         "status": "sent",
         "state": state.value,
         "confirmed": confirmed,
         "submitted": submitted is not False,
     }
+    if via_field:
+        result["answer_field"] = True
+    elif submitted is not False and name.startswith("codex_") and new_queued_prompt(before, after, req.text):
+        result["queued"] = True
+    return result
 
 
 class KeyRequest(BaseModel):
@@ -2152,7 +2186,7 @@ class KeyRequest(BaseModel):
     via: str | None = None
 
 
-@app.post("/api/sessions/{name}/key", dependencies=[Depends(require_control_token)])
+@app.post("/api/sessions/{name}/key", dependencies=[Depends(require_control_token), Depends(_manual_input)])
 async def session_key(name: str, req: KeyRequest, request: Request):
     """Send one allowlisted key -- how a phone answers Claude's prompts.
 
@@ -2537,6 +2571,272 @@ async def api_project_worktrees(name: str):
     except CreateError as e:
         raise HTTPException(status_code=404 if e.code == "no_project" else 422,
                             detail=e.message)
+
+
+def _workspace_error(exc: CreateError) -> HTTPException:
+    status = {"no_session": 404, "bad_request": 422, "tmux_failed": 502}.get(exc.code, 409)
+    return HTTPException(status_code=status, detail=exc.message)
+
+
+async def _private_read(read):
+    if not _project_read_limiter.allow():
+        raise HTTPException(status_code=429, detail="잠시 후 다시 시도하세요")
+    try:
+        return await asyncio.to_thread(read)
+    except CreateError as exc:
+        raise _workspace_error(exc)
+    except _answer_source.AnswerError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+
+
+@app.get("/api/sessions/{name}/controls", dependencies=[Depends(require_control_token)])
+async def session_controls(name: str):
+    return await _private_read(lambda: _session_models.describe(name))
+
+
+async def _session_action(name, request, action, operation, body):
+    client = request.client.host if request.client else None
+    if not _rate_limiter.allow():
+        _audit(action, name, client, False, "rate_limited")
+        raise HTTPException(status_code=429, detail="잠시 후 다시 시도하세요.")
+    if name in _structured_input or name in _manual_writers:
+        _audit(action, name, client, False, "busy")
+        raise HTTPException(status_code=409, detail="이 세션에 다른 입력을 보내고 있습니다.")
+    _structured_input.add(name)
+    try:
+        result = await asyncio.to_thread(operation, name, body, lambda: _state_analyzer.get_state(name, None, False))
+    except _answer_source.AnswerError as exc:
+        _audit(action, name, client, False, str(exc.status))
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
+        _audit(action, name, client, False, "input_failed")
+        raise HTTPException(status_code=502, detail="입력 결과를 확인할 수 없습니다. 터미널을 확인하세요.")
+    finally:
+        _structured_input.discard(name)
+        _state_analyzer.invalidate(name)
+        _kick_poller()
+    _audit(action, name, client, True, result["status"])
+    return result
+
+
+@app.post("/api/sessions/{name}/model", dependencies=[Depends(require_control_token)])
+async def update_session_model(name: str, body: _session_models.ModelChange, request: Request):
+    return await _session_action(name, request, "model", _session_models.change, body)
+
+
+@app.post("/api/sessions/{name}/answer-choice", dependencies=[Depends(require_control_token)])
+async def answer_choice(name: str, body: _session_choices.Answers, request: Request):
+    return await _session_action(name, request, "answer_choice", _session_choices.answer, body)
+
+
+@app.post("/api/sessions/{name}/handoff", dependencies=[Depends(require_control_token)])
+async def handoff_questions(name: str, body: _question_handoff.Handoff, request: Request):
+    return await _session_action(name, request, "handoff", _question_handoff.send, body)
+
+
+@app.get("/api/sessions/{name}/turns", dependencies=[Depends(require_control_token)])
+async def list_turns(name: str, since: str = "", copy: str | None = None):
+    def read():
+        if copy is not None:
+            return _turns.selected_answers(name, copy)
+        listing = _turns.listing(name, since, live=True,
+                                 annotate=lambda turns: _question_store.annotate(_STATE_DIR, name, turns))
+        if not listing.get("unchanged"):
+            listing.update(_questions.model_options())
+        return listing
+
+    return await _private_read(read)
+
+
+def _with_result_files(name: str, data: dict, turn=""):
+    html = data.get("html", "")
+    if "<a " not in html:
+        return data
+    try:
+        root = session_workspace(name)
+    except CreateError:
+        return data  # The answer remains readable when its project is unavailable.
+    issues = {}
+    files = _artifacts.library(root, _STATE_DIR).answer_links(html, turn, issues)
+    return {**data, "files": files, "file_issues": issues}
+
+
+@app.get("/api/sessions/{name}/turns/{uid}", dependencies=[Depends(require_control_token)])
+async def read_turn(name: str, uid: str):
+    return await _private_read(lambda: _with_result_files(name, _turns.detail(name, uid), uid))
+
+
+_question_limiter = _RateLimiter(max_events=10, window=60)
+
+
+@app.post("/api/question-search", dependencies=[Depends(require_control_token)])
+async def search_questions(body: _question_store.Search):
+    # A private read. Search terms must not appear in URLs or access logs.
+    return await _private_read(lambda: _question_store.search(_STATE_DIR, body))
+
+
+@app.get("/api/sessions/{name}/turns/{uid}/questions/{entry}", dependencies=[Depends(require_control_token)])
+async def preview_exchange(name: str, uid: str, entry: int, archived: bool = False):
+    if not 0 < entry < 2**63:
+        raise HTTPException(status_code=422, detail="문답 번호를 확인하세요.")
+    return await _private_read(lambda: _question_store.exchange(_STATE_DIR, name, uid, entry, archived))
+
+
+def _question_page(name, uid, *, before=0, change=None):
+    if change:
+        _turns.context(name, uid, change.version)
+    else:
+        _turns.require_turn(name, uid)
+    page = _question_store.page(_STATE_DIR, name, uid, before=before, change=change)
+    page["items"] = [_with_result_files(name, {**row, "html": _turns.render(row["answer"])})
+                     for row in page["items"]]
+    return page
+
+
+@app.get("/api/sessions/{name}/turns/{uid}/questions", dependencies=[Depends(require_control_token)])
+async def read_questions(name: str, uid: str, before: int = Query(0, ge=0, le=2**63 - 1)):
+    return await _private_read(lambda: _question_page(name, uid, before=before))
+
+
+@app.post("/api/sessions/{name}/turns/{uid}/questions", dependencies=[Depends(require_control_token)])
+async def manage_questions(name: str, uid: str, body: _question_store.HistoryChange, request: Request):
+    client = request.client.host if request.client else None
+    try:
+        result = await _private_read(lambda: _question_page(name, uid, change=body))
+    except HTTPException as exc:
+        _audit("question_history", name, client, False, str(exc.status_code))
+        raise
+    _audit("question_history", name, client, True, body.action)
+    return result
+
+
+@app.post("/api/sessions/{name}/turns/{uid}/context", dependencies=[Depends(require_control_token)])
+async def preview_context(name: str, uid: str, body: _question_context.Preview):
+    return await _private_read(lambda: _question_context.preview(_STATE_DIR, name, uid, body))
+
+
+@app.post("/api/sessions/{name}/turns/{uid}/context/search", dependencies=[Depends(require_control_token)])
+async def context_search(name: str, uid: str, body: _question_context.Search):
+    return await _private_read(lambda: _question_context.search(_STATE_DIR, name, uid, body))
+
+
+@app.get("/api/sessions/{name}/turns/{uid}/context/status/{token}", dependencies=[Depends(require_control_token)])
+async def question_status(name: str, uid: str, token: str):
+    return await _private_read(lambda: _question_context.status(_STATE_DIR, name, uid, token))
+
+
+@app.get("/api/sessions/{name}/turns/{uid}/context/source/{entry}/{code}",
+         dependencies=[Depends(require_control_token)])
+async def question_reference(name: str, uid: str, entry: int, code: str):
+    if not 0 < entry < 2**63:
+        raise HTTPException(status_code=422, detail="문답 번호를 확인하세요.")
+    return await _private_read(lambda: _question_context.source(_STATE_DIR, name, uid, entry, code))
+
+
+def _answer_question(name, uid, body):
+    if body.context is not None:
+        if body.purpose != "question" or body.history:
+            raise _answer_source.AnswerError(422, "문답 본문 대신 선택한 원문 번호를 사용하세요.")
+        _questions.validate(body)
+        result = _question_context.run(_STATE_DIR, name, uid, body, _questions.generate)
+        return _with_result_files(name, result)
+    # Finish persisting in the same worker, even if the client navigates away.
+    result = _questions.ask(name, uid, body)
+    if body.purpose == "question":
+        try:
+            record = _question_store.record(_STATE_DIR, name, uid, body, result["answer"])
+            result.update(record, saved=True)
+        except _answer_source.AnswerError:
+            # The model already answered. Don't lose or rerun a paid call.
+            result["saved"] = False
+    return _with_result_files(name, result)
+
+
+@app.post("/api/sessions/{name}/turns/{uid}/question", dependencies=[Depends(require_control_token)])
+async def result_question(name: str, uid: str, body: _questions.Question, request: Request):
+    client = request.client.host if request.client else None
+    headers = getattr(request, "headers", {})
+    browser = any(headers.get(k) for k in ("sec-fetch-mode", "origin", "referer")) or (
+        headers.get("user-agent", "").startswith("Mozilla/")
+    )
+    if browser and body.context is None and (body.purpose == "question" or body.history):
+        # An open old tab would resend a cached conversation after archive/restore.
+        raise HTTPException(status_code=409, detail="전송 방식이 변경되었습니다. 초안을 보관하고 새로고침하세요.")
+    if not _question_limiter.allow():
+        _audit("result_question", name, client, False, "rate_limited")
+        raise HTTPException(status_code=429, detail="잠시 후 다시 시도하세요.")
+    try:
+        result = await asyncio.to_thread(_answer_question, name, uid, body)
+    except _answer_source.AnswerError as exc:
+        _audit("result_question", name, client, False, str(exc.status))
+        raise HTTPException(status_code=exc.status, detail=exc.message)
+    _audit("result_question", name, client, True, body.provider if result.get("saved", True) else "history_unavailable")
+    return result
+
+
+async def _artifact_read(name: str, read):
+    return await _private_read(lambda: read(_artifacts.library(session_workspace(name), _STATE_DIR)))
+
+
+@app.get("/api/sessions/{name}/artifacts", dependencies=[Depends(require_control_token)])
+async def list_artifacts(name: str, since: str = ""):
+    return await _artifact_read(name, lambda lib: lib.listing(since))
+
+
+@app.get("/api/sessions/{name}/artifacts/{uid}/history", dependencies=[Depends(require_control_token)])
+async def artifact_versions(name: str, uid: str):
+    return await _artifact_read(name, lambda lib: lib.versions(uid))
+
+
+@app.get("/api/sessions/{name}/artifacts/{uid}/download", dependencies=[Depends(require_control_token)])
+async def download_artifact(name: str, uid: str, revision: str = "", turn: str = ""):
+    def read(lib):
+        html = _turns.detail(name, turn)["html"] if turn else ""
+        return lib.download(uid, revision, turn, html)
+
+    filename, content = await _artifact_read(name, read)
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+    })
+
+
+@app.get("/api/sessions/{name}/artifacts/{uid}", dependencies=[Depends(require_control_token)])
+async def artifact_preview(name: str, uid: str, revision: str = "", page: int = Query(1, ge=1, le=1_000_000),
+                           sheet: str = Query("", max_length=128), turn: str = ""):
+    def read(lib):
+        html = _turns.detail(name, turn)["html"] if turn else ""
+        return lib.preview(uid, revision, page, sheet, turn, html)
+
+    media, content, saved, pages = await _artifact_read(name, read)
+    headers = {"X-Content-Type-Options": "nosniff", "X-CTB-Snapshot": "none" if turn else "ok" if saved else "failed"}
+    if pages:
+        headers["X-CTB-Pages"] = str(pages)
+    if media == "application/json":
+        return JSONResponse(content, headers=headers)
+    headers["Content-Security-Policy"] = (
+        "sandbox allow-scripts" if media == "text/html" else "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+    return Response(content, media_type=media, headers=headers)
+
+
+@app.post("/api/sessions/{name}/peer", dependencies=[Depends(require_control_token)])
+async def api_open_peer(name: str, request: Request):
+    client = request.client.host if request.client else None
+    if not _rate_limiter.allow():
+        _audit("peer", name, client, False, "rate_limited")
+        raise HTTPException(status_code=429, detail="Too many control requests")
+    try:
+        result = await asyncio.to_thread(open_peer, name)
+    except CreateError as exc:
+        _audit("peer", name, client, False, exc.code)
+        raise _workspace_error(exc)
+    except Exception:
+        _audit("peer", name, client, False, "error")
+        logger.exception("peer launch failed")
+        raise HTTPException(status_code=502, detail="세션을 열지 못했습니다")
+    _audit("peer", result["session"], client, True, result["status"])
+    return result
 
 
 @app.post("/api/sessions/create", dependencies=[Depends(require_control_token)])

@@ -6,13 +6,23 @@
 // state of live sessions -- serving a stale session list from cache would be
 // worse than showing nothing, because it looks authoritative.
 
-const CACHE = 'ctb-shell-v3';
+const CACHE = 'ctb-shell-v17';
 
 // Deliberately small: the shell, not the data.
 const SHELL = [
   '/',
   '/static/js/control-token.js',
+  '/static/js/question-handoff.js',
+  '/static/js/question-finder.js',
+  '/static/js/question-context.js',
+  '/static/js/result-questions.js',
+  '/static/js/result-listen.js',
+  '/static/js/session-tools.js',
+  '/static/js/reading.js',
+  '/static/js/document-view.js',
+  '/static/js/artifacts.js',
   '/static/js/session-control.js',
+  '/static/js/session-create.js',
   '/static/manifest.json',
   '/static/icon-192.png',
   '/static/icon-512.png',
@@ -70,7 +80,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let data = {};
   try { data = e.data ? e.data.json() : {}; } catch (_) {}
-  const title = data.title || 'Claude 작업 완료';
+  const title = data.title || '작업 완료';
   e.waitUntil(self.registration.showNotification(title, {
     body: data.body || '',
     icon: '/static/icon-192.png',

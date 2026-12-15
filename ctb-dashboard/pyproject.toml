@@ -34,6 +34,10 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "bleach==6.1.0",
     "pywebpush>=2.0.0",
+    "python-calamine>=0.5",
+    "pypdfium2>=4.30",
+    "pillow>=11.2.1",
+    "regex>=2024.11.6",
 ]
 
 [project.urls]

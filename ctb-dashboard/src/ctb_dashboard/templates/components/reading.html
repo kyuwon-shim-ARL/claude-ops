@@ -1,0 +1,203 @@
+<section id="ctb-requests" role="tabpanel" aria-labelledby="ctb-tab-requests" hidden>
+  <div class="rd-count">
+    <div><span data-history-count>요청 목록</span><strong data-percent></strong></div>
+    <progress value="0" max="1" aria-label="답변이 도착한 요청 비율"></progress>
+  </div>
+  <div class="rd-filters" role="group" aria-label="답변 상태">
+    <button data-status="all" aria-pressed="true">전체</button>
+    <button data-status="pending">진행 중</button>
+    <button data-status="answered">답변 있음</button>
+    <button data-status="attention">확인 필요</button>
+  </div>
+  <div class="rd-tools">
+    <input id="ctb-history-search" type="text" inputmode="search" autocomplete="off" aria-label="요청 검색" placeholder="요청 내용 검색">
+    <button data-order>최신순 ↓</button>
+    <button data-history-refresh title="요청 새로고침" aria-label="요청 새로고침">
+      <svg viewBox="0 0 20 20"><path d="M17 8a7 7 0 1 0-.8 6M17 3v5h-5"/></svg>
+    </button>
+  </div>
+  <div data-history-note aria-live="polite" hidden></div>
+  <div data-history aria-label="보낸 요청"></div>
+  <div class="rd-selection" hidden>
+    <span data-copy-status role="status"></span>
+    <button data-copy-turns aria-keyshortcuts="Control+c Meta+c" title="시간순으로 요청과 답변 복사 (Ctrl+C)">요청·답변 복사</button>
+    <button data-clear-turns title="선택 해제 (Esc)">해제</button>
+  </div>
+</section>
+
+<section id="ctb-questions" aria-labelledby="ctb-panel-heading" hidden>
+  <div class="rd-settings">
+    <div class="rd-chat-tools">
+      <label for="ctb-question-target">질문 대상</label>
+      <span data-chat-count role="status"></span>
+      <button data-export-chat hidden title="이 결과의 문답을 텍스트 파일로 받기">내보내기</button>
+      <button data-clear-chat hidden title="문답을 보관하고 새로 시작합니다. 보관한 문답은 다시 열 수 있습니다.">보관</button>
+      <button data-restore-chat hidden title="보관한 문답을 이 대화에 다시 표시합니다">복원</button>
+    </div>
+    <select id="ctb-question-target" data-question-target></select>
+    <details data-context-preview>
+      <summary><span data-scope-label>함께 보낼 내용 </span><span data-scope></span></summary>
+      <div data-material></div>
+    </details>
+    <div data-quote hidden><span></span><button aria-label="인용 제거" title="인용 제거">×</button></div>
+  </div>
+  <div data-chat role="log" aria-label="이 요청에 대한 추가 질문"></div>
+  <div class="rd-send">
+    <div class="rd-model">
+      <div role="group" aria-label="질문할 AI">
+        <button data-provider="codex" aria-label="Codex" title="Codex">Codex</button>
+        <button data-provider="claude" aria-label="Claude" title="Claude">Claude</button>
+      </div>
+      <select data-model aria-label="질문할 모델"></select>
+      <select data-effort aria-label="질문 추론 강도 (Effort)" title="추론 강도 (Effort)" hidden></select>
+    </div>
+    <div class="rd-send-tools" hidden>
+      <label><input type="checkbox" data-include checked> <span></span></label>
+      <label hidden data-extend-option title="이전 인용과 더 오래된 문답을 최대 12,000자까지 함께 보냅니다"><input type="checkbox" data-extend> 인용까지 더 잇기</label>
+      <button data-open-context hidden>근거 붙이기</button>
+      <button data-handoff hidden>작업에 전달</button>
+    </div>
+    <div class="rd-context" hidden>
+      <div data-pins hidden></div>
+      <div data-context-note role="status" hidden></div>
+      <label data-share-option hidden><input type="checkbox" data-share-confirm> <span></span></label>
+    </div>
+    <div data-ask-status aria-live="polite" hidden></div>
+    <div data-mic-status hidden></div>
+    <button data-review-change hidden>요청이나 답변이 바뀌었습니다 · 변경 내용 확인</button>
+    <div class="rd-question">
+      <textarea rows="2" spellcheck="false" maxlength="3000" autocomplete="off"
+        aria-label="추가 질문" aria-describedby="ctb-ask-hint" placeholder="이 결과에 관해 질문하세요" disabled></textarea>
+      <button type="button" class="con-mic" data-question-mic aria-label="추가 질문 받아쓰기"
+        title="추가 질문 받아쓰기 · 녹음을 OpenAI로 전사합니다. 확인한 뒤 직접 보내세요." hidden></button>
+      <button data-ask-send disabled>질문 보내기</button>
+    </div>
+    <div data-ask-hint id="ctb-ask-hint"></div>
+  </div>
+</section>
+<dialog id="ctb-context" aria-labelledby="ctb-context-title">
+  <header>
+    <h3 id="ctb-context-title">근거 붙이기</h3>
+    <button data-close-context aria-label="닫고 질문으로 돌아가기">돌아가기</button>
+  </header>
+  <div data-context-body></div>
+</dialog>
+<dialog id="ctb-handoff" aria-labelledby="ctb-handoff-title">
+  <h3 id="ctb-handoff-title">작업 세션에 전달</h3>
+  <div class="rd-handoff-options">
+    <label>받을 세션<select data-handoff-session autofocus></select></label>
+    <label>포함할 문답<select data-handoff-scope></select></label>
+  </div>
+  <label>부탁할 작업
+    <textarea data-handoff-task rows="2" maxlength="3000" autocomplete="off"
+      placeholder="받을 세션에서 어떤 작업을 할까요?"></textarea>
+  </label>
+  <label>함께 보낼 내용
+    <textarea data-handoff-material rows="7" spellcheck="false" autocomplete="off"></textarea>
+  </label>
+  <p>필요한 부분만 남겨 주세요. 전달하면 받는 세션에서 작업을 시작하고 그곳에서 답변을 확인합니다.</p>
+  <p data-handoff-status role="status" hidden></p>
+  <div class="rd-handoff-actions">
+    <button data-handoff-cancel>취소</button>
+    <button data-handoff-confirm disabled>전달하고 이동</button>
+  </div>
+</dialog>
+<div class="rd-empty" hidden>
+  <p aria-live="polite"></p>
+  <button data-retry>다시 시도</button>
+</div>
+
+<template id="ctb-reading-template">
+  <div id="ctb-request-dock" role="group" aria-label="답변 보기" hidden>
+    <button data-read-toggle aria-pressed="false" aria-controls="ctb-reader">결과만</button>
+    <div id="ctb-request-text" data-full-request hidden></div>
+    <button data-request aria-expanded="false" aria-controls="ctb-request-text">
+      <b>내 요청</b><span></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
+    </button>
+    <div class="rd-bar">
+      <button data-read-prev title="이전 답변" aria-label="이전 답변"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+      <span data-position></span>
+      <button data-read-next title="다음 답변" aria-label="다음 답변"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
+      <button data-read-latest>최신</button>
+    </div>
+    <div class="rd-panel-links" role="group" aria-label="오른쪽 패널">
+      <button data-open-artifacts aria-controls="ctb-figures" aria-expanded="false" aria-keyshortcuts="Control+.">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="m3 14 4-5 4 4 2-2 4 4"/><circle cx="13" cy="7" r="1"/></svg>그림·표
+      </button>
+      <button data-open-requests aria-controls="ctb-requests" aria-expanded="false" aria-keyshortcuts="Control+Shift+.">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.5M3 10h.5M3 15h.5"/></svg>요청 목록
+      </button>
+      <button data-open-choices aria-controls="ctb-choices" aria-expanded="false" aria-keyshortcuts="Control+Shift+/">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="3"/><path d="m6.5 10 2.5 2.5 5-5"/></svg>답할 질문<b id="ctb-choice-alert" hidden></b>
+      </button>
+      <button data-open-questions aria-controls="ctb-questions" aria-expanded="false">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h14v11H9l-4 3v-3H3zM8 7a2 2 0 1 1 3.5 1.3L10 9.7M10 12h.01"/></svg>
+        <span>이 결과에 질문</span>
+      </button>
+    </div>
+  </div>
+  <section id="ctb-reader" aria-label="요청과 최종 답변" hidden>
+    <div data-read-banner aria-live="polite" hidden>
+      <div class="rd-update">
+        <div class="rd-status-line"><strong data-delivery></strong><time></time>
+          <button data-jump-live hidden>요청 보기</button>
+          <button data-dismiss-send hidden></button>
+        </div>
+        <p data-sent-prompt></p>
+        <p data-sent-info></p>
+      </div>
+    </div>
+    <div class="rd-scroll" tabindex="0">
+      <article>
+        <div data-original></div>
+        <section data-read-progress aria-label="현재 요청 진행 상황" aria-live="polite" hidden>
+          <div class="rd-status-line"><strong>접수됨 · 진행 중</strong><time></time></div>
+          <div data-plan hidden><progress aria-label="완료한 계획 단계"></progress><b></b></div>
+          <p data-step></p>
+          <p data-update></p>
+        </section>
+        <div class="rd-label" data-final-heading hidden>최종 답변<time></time><button data-copy-result disabled>답변 복사</button></div>
+        <div data-final></div>
+      </article>
+    </div>
+    <section id="ctb-result-listen" aria-label="답변 낭독" hidden>
+      <div class="rd-spoken">
+        <b data-voice-progress></b>
+        <div data-voice-line tabindex="0"></div>
+        <button data-voice-close aria-label="낭독 종료" title="낭독 종료">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+        </button>
+      </div>
+      <div class="rd-playback">
+        <button data-voice-prev aria-label="이전 문장" title="이전 문장">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12M16 4 7 10l9 6z"/></svg>
+        </button>
+        <button data-voice-play></button>
+        <button data-voice-next aria-label="다음 문장" title="다음 문장">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 4v12M4 4l9 6-9 6z"/></svg>
+        </button>
+        <button data-voice-options aria-label="낭독 속도와 목소리" aria-expanded="false">1×</button>
+        <button data-voice-step aria-pressed="false" title="문장이 끝날 때마다 멈춤">한 문장씩</button>
+        <button data-voice-easy aria-expanded="false">쉽게 듣기</button>
+        <button data-voice-ask>이 문장에 질문</button>
+      </div>
+      <div data-voice-settings hidden>
+        <label>배속
+          <select data-voice-rate>
+            <option value="0.75">0.75×</option><option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+          </select>
+        </label>
+        <label>목소리 <select data-voice-name></select></label>
+      </div>
+      <div data-voice-confirm hidden>
+        <span data-easy-info></span>
+        <select aria-label="쉬운 설명을 만들 AI" data-easy-provider>
+          <option value="codex">Codex</option><option value="claude">Claude</option>
+        </select>
+        <button data-easy-send></button>
+      </div>
+      <div data-voice-notice aria-live="polite" hidden></div>
+    </section>
+  </section>
+</template>

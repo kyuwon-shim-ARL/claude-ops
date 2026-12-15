@@ -1,0 +1,329 @@
+"""Conversation history must never pair a prompt with a neighbouring task."""
+
+import json
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ctb_dashboard import answer_source, server, turns
+from ctb_dashboard.answer_source import AnswerError
+
+STAMP = '2026-12-14T03:10:00.000Z'
+SESSION = 'codex_alpha'
+BASE = '/api/sessions/codex_alpha/turns'
+
+
+def event(kind, **payload):
+    return {'type': 'event_msg', 'payload': {'type': kind, **payload}}
+
+
+def item(kind, text):
+    return event('item_completed', item={'type': kind, 'content': [{'type': 'text', 'text': text}]})
+
+
+def response(text, phase='final_answer', role='assistant'):
+    return {'type': 'response_item', 'payload': {'type': 'message', 'role': role, 'phase': phase,
+                                                'content': [{'type': 'output_text', 'text': text}]}}
+
+
+def user(text, **props):
+    return {'type': 'user', 'message': {'content': text}, **props}
+
+
+def assistant(text, stop='end_turn', mid='id', **props):
+    return {'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'text': 'hidden'},
+                                                        {'type': 'text', 'text': text}],
+                                           'stop_reason': stop, 'id': mid}, **props}
+
+
+def write(path, *rows, mode='a'):
+    with path.open(mode) as out:
+        for row in rows:
+            out.write(json.dumps(dict(timestamp=STAMP, **row), ensure_ascii=False) + '\n')
+
+
+@pytest.fixture()
+def log(monkeypatch, tmp_path):
+    path = tmp_path / 'main.jsonl'
+    write(path, {'type': 'session_meta', 'payload': {'source': 'cli'}})
+
+    def resolve(name):
+        assert name == '=codex_alpha:'
+        return '%1', 100, [str(path)]
+
+    monkeypatch.setattr(answer_source, 'owned_codex_rollouts', resolve)
+    return path
+
+
+def test_codex_exact_prompt_and_final_answer_only(log):
+    write(log, event('task_started', turn_id='x'),
+          response('hidden developer', None, 'developer'), response('hidden system', None, 'user'),
+          item('UserMessage', '첫 요청'), item('Reasoning', 'hidden'),
+          response('hidden progress', 'commentary'),
+          {'type': 'response_item', 'payload': {'type': 'function_call_output', 'output': 'hidden'}},
+          event('user_message', message='방향 수정'), response('**완료**\n\n<script>alert(1)</script>'),
+          event('task_complete', last_agent_message='not the actual answer'),
+          event('task_started', turn_id='y'), item('UserMessage', '다음 요청'),
+          response('hidden work', 'commentary'))
+    listing = turns.listing(SESSION)
+    first, second = listing['turns']
+    assert [p['text'] for p in first['requests']] == ['첫 요청', '방향 수정']
+    assert first['requests'][0]['time'] == STAMP
+    assert 'hidden' not in json.dumps(listing)
+    assert first['status'] == 'answered' and second['status'] == 'pending'
+    assert 'answer' not in first
+    result = turns.detail(SESSION, first['id'])
+    assert '<strong>완료</strong>' in result['html'] and '<script' not in result['html']
+    assert result['answer'].startswith('**완료**')
+    assert 'hidden' not in json.dumps(result)
+    assert turns.detail(SESSION, second['id'])['answer'] == ''
+    assert turns.listing(SESSION, listing['revision']) == {'unchanged': True}
+
+
+def test_old_phaseless_and_stopped_or_incomplete_turns(log):
+    write(log, event('user_message', message='a'), response('a answer', None))
+    first = turns.listing(SESSION)['turns'][0]
+    assert first['status'] == 'pending'
+    write(log, event('task_complete'), event('task_started'), item('UserMessage', 'b'),
+          response('scratch', None), event('turn_aborted'), response('late'),
+          event('task_started'), item('UserMessage', 'c'), response('scratch', 'commentary'),
+          event('task_complete', last_agent_message='scratch'), event('task_started'),
+          item('UserMessage', 'd'), event('task_complete', last_agent_message='d answer'))
+    all_turns = turns.listing(SESSION)['turns']
+    assert [t['status'] for t in all_turns] == ['answered', 'stopped', 'incomplete', 'answered']
+    assert first['id'] == all_turns[0]['id']
+    assert first['version'] != all_turns[0]['version']
+    assert [turns.detail(SESSION, t['id'])['answer'] for t in all_turns] == ['a answer', '', '', 'd answer']
+
+
+def test_claude_split_response_wrappers_hooks_and_interrupt(tmp_path, monkeypatch):
+    path = tmp_path / 'claude.jsonl'
+    running = False
+
+    def transcript(name, **kw):
+        assert name == '=claude_alpha:'
+        return str(path), running
+
+    monkeypatch.setattr(answer_source, 'claude_transcript', transcript)
+    write(path, user('<command-name>/resume</command-name>'), user('hidden', isMeta=True),
+          user('hidden', isCompactSummary=True), user('hidden', isSidechain=True),
+          user([{'type': 'text', 'text': 'please'}]), user('<task-notification>hidden'),
+          assistant('hidden progress', 'tool_use'), user([{'type': 'tool_result', 'content': 'hidden'}]),
+          assistant('hidden', isSidechain=True), assistant('one'), assistant('two'),
+          user('stop'), user('[Request interrupted by user]'),
+          user('try'), assistant('hidden', isApiErrorMessage=True))
+    listing = turns.listing('claude_alpha')
+    assert 'hidden' not in json.dumps(listing)
+    first, interrupted, latest = listing['turns']
+    assert [t['status'] for t in (first, interrupted, latest)] == ['answered', 'stopped', 'incomplete']
+    assert turns.detail('claude_alpha', first['id'])['answer'] == 'one\n\ntwo'
+    running = True
+    assert turns.listing('claude_alpha', listing['revision'])['turns'][-1]['status'] == 'pending'
+
+
+def test_codex_no_cross_thread_guessing(log, monkeypatch):
+    other = log.with_name('other.jsonl')
+    write(log, item('UserMessage', 'main'))
+    write(other, {'type': 'session_meta', 'payload': {'source': {'subagent': 'agent'}}},
+          item('UserMessage', 'hidden'))
+    monkeypatch.setenv('CTB_CODEX_HOOK_DIR', str(log.parent))
+    monkeypatch.setattr(answer_source, 'owned_codex_rollouts', lambda name: ('%1', 100, [str(log), str(other)]))
+    assert turns.listing(SESSION)['turns'][0]['requests'][0]['text'] == 'main'
+    write(other, {'type': 'session_meta', 'payload': {'source': 'cli'}}, mode='w')
+    with pytest.raises(AnswerError) as err:
+        turns.listing(SESSION)
+    assert err.value.status == 409
+    monkeypatch.setattr(answer_source, 'owned_codex_rollouts', lambda name: ('%1', 100, [str(other)]))
+    write(other, {'type': 'session_meta', 'payload': {'source': 'cli', 'parent_thread_id': 'X'}}, mode='w')
+    with pytest.raises(AnswerError):
+        turns.listing(SESSION)
+
+
+def test_incremental_only_complete_lines_and_history_bounds(log, monkeypatch):
+    monkeypatch.setattr(turns, 'MAX_REQUESTS', 3)
+    write(log, item('UserMessage', 'old'), response('old answer'), item('UserMessage', 'new'))
+    saved = turns.listing(SESSION)
+    uid = saved['turns'][0]['id']
+    line = json.dumps(response('new answer')).encode()
+    with log.open('ab') as out:
+        out.write(line[:40])
+    assert turns.listing(SESSION, saved['revision']) == {'unchanged': True}
+    with log.open('ab') as out:
+        out.write(line[40:] + b'\nBAD\n{}\n{"payload":[]}\n')
+    assert turns.listing(SESSION)['turns'][-1]['status'] == 'answered'
+    write(log, item('UserMessage', 'more'), item('UserMessage', 'steer'))
+    clipped = turns.listing(SESSION)
+    assert clipped['truncated'] and clipped['turns'][0]['requests'][0]['text'] == 'new'
+    with pytest.raises(AnswerError):
+        turns.detail(SESSION, uid)
+    other = log.with_name('new.jsonl')
+    write(other, {'type': 'session_meta', 'payload': {'source': 'cli'}}, item('UserMessage', 'old'))
+    os.replace(other, log)
+    refreshed = turns.listing(SESSION)
+    assert refreshed['turns'][0]['id'] != uid and not refreshed['truncated']
+
+
+def test_progress_only_from_recorded_plan(log):
+    plan = [{'step': 'check', 'status': 'completed'}, {'step': 'ship', 'status': 'in_progress'}]
+    write(log, item('UserMessage', 'a'), response('50/100', 'commentary'),
+          {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'update_plan',
+                                                'arguments': json.dumps({'plan': plan})}})
+    assert turns.listing(SESSION)['turns'][0]['plan'] == {'done': 1, 'total': 2}
+
+
+def test_selected_answers_in_one_private_read(log, monkeypatch):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app)
+    long_answer = '**내용**\n' + '원문' * 10000
+    write(log, item('UserMessage', '첫 요청'), response(long_answer), event('task_complete'),
+          event('task_started'), item('UserMessage', '제외'), response('다른 답변'), event('task_complete'),
+          event('task_started'), item('UserMessage', '대기'), response('진행 설명', 'commentary'))
+    first, _, last = turns.listing(SESSION)['turns']
+    query = {'copy': last['id'] + ',' + first['id']}
+    assert client.get(BASE, params=query).status_code == 403
+    client.headers.update({'X-CTB-Secret': 'test'})
+    result = client.get(BASE, params=query)
+    assert result.status_code == 200 and 'no-store' in result.headers['cache-control']
+    assert result.json() == {'answers': {
+        first['id']: {'answer': long_answer, 'version': first['version']},
+        last['id']: {'answer': '', 'version': last['version']},
+    }}
+    assert client.get(BASE, params={'copy': first['id'] + ',' + '0' * 24}).status_code == 409
+    for invalid in ['', 'bad', first['id'] + ',' + first['id'], ','.join([first['id']] * 121)]:
+        assert client.get(BASE, params={'copy': invalid}).status_code == 422
+    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: False)
+    assert client.get(BASE, params=query).status_code == 429
+
+
+def test_private_read_routes(log, monkeypatch):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app)
+    write(log, item('UserMessage', 'hello'), response('ok'))
+    assert client.get(BASE).status_code == 403
+    assert client.get(BASE + '/first').status_code == 403
+    client.headers.update({'X-CTB-Secret': 'test'})
+    assert client.get('/api/sessions/codex_alpha:2/turns').status_code == 422
+    listing = client.get(BASE)
+    assert listing.status_code == 200
+    assert 'no-store' in listing.headers['cache-control']
+    uid = listing.json()['turns'][0]['id']
+    assert client.get(BASE + '/' + uid).json()['answer'] == 'ok'
+    assert client.get(BASE + '/missing').status_code == 404
+    assert client.get(BASE, params={'since': listing.json()['revision']}).json() == {'unchanged': True}
+    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: False)
+    assert client.get(BASE).status_code == 429
+
+
+def test_use_live_claude_registration_with_pane_and_process_checks(tmp_path, monkeypatch):
+    from test_answer_source import _fake_proc, _tmux_for
+
+    proc = tmp_path / 'proc'
+    _fake_proc(proc, {100: ('bash', 1, 1), 101: ('claude', 100, 5)})
+    config = tmp_path / 'claude'
+    (config / 'sessions').mkdir(parents=True)
+    project = config / 'projects' / 'same-project'
+    project.mkdir(parents=True)
+    write(project / 'active.jsonl', user('active'))
+    write(project / 'newer.jsonl', user('hidden'))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
+    monkeypatch.setenv('CTB_CLAUDE_HOOK_DIR', str(tmp_path / 'no-hooks'))
+    original = answer_source.claude_transcript
+    monkeypatch.setattr(answer_source, 'claude_transcript', lambda name, **kw: original(
+        name, tmux=_tmux_for(), proc_root=str(proc), **kw))
+    reg = config / 'sessions' / '101.json'
+    data = {'sessionId': 'active', 'tmux': 'claude_alpha:@5.%7', 'pid': 101, 'procStart': '5',
+            'status': 'running'}
+    reg.write_text(json.dumps(data))
+    current, = turns.listing('claude_alpha')['turns']
+    assert current['requests'][0]['text'] == 'active' and current['status'] == 'pending'
+    for mismatch in ({'pid': 201}, {'procStart': 3}, {'tmux': 'claude_alpha:@5.%8'},
+                     {'tmux': 'claude_other:@5.%7'}, {'sessionId': '../active'}):
+        reg.write_text(json.dumps({**data, **mismatch}))
+        with pytest.raises(AnswerError):
+            turns.listing('claude_alpha')
+    reg.write_text(json.dumps(data))
+    ambiguous = project.parent / 'different-project'
+    ambiguous.mkdir()
+    write(ambiguous / 'active.jsonl', user('wrong project'))
+    with pytest.raises(AnswerError) as error:
+        turns.listing('claude_alpha')
+    assert error.value.status == 409
+
+
+def test_multiple_primary_rollouts_require_live_pane_hook(tmp_path, monkeypatch):
+    from test_answer_source import _fake_proc, _tmux_for, _hook
+
+    proc = tmp_path / 'proc'
+    _fake_proc(proc, {100: ('bash', 1, 1), 101: ('codex', 100, 5)})
+    day = tmp_path / 'sessions' / '2026' / '12' / '14'
+    day.mkdir(parents=True)
+    for fd, sid in enumerate(['active', 'other', 'child'], 4):
+        path = day / ('rollout-' + sid + '.jsonl')
+        write(path, {'type': 'session_meta', 'payload': {'source': 'cli', 'id': sid,
+                                                        'parent_thread_id': 'active' if sid == 'child' else None}},
+              item('UserMessage', sid))
+        os.symlink(path, proc / '101' / 'fd' / str(fd))
+    monkeypatch.setenv('CTB_CODEX_HOOK_DIR', str(tmp_path / 'hooks'))
+    original = answer_source.owned_codex_rollouts
+    monkeypatch.setattr(answer_source, 'owned_codex_rollouts', lambda name: original(
+        name, tmux=_tmux_for(), proc_root=str(proc)))
+    _hook(tmp_path / 'hooks', '%7', 101, 'active')
+    entry, = turns.listing(SESSION)['turns']
+    assert entry['requests'][0]['text'] == 'active'
+    for bad_sid in ('child', 'not-open'):
+        _hook(tmp_path / 'hooks', '%7', 101, bad_sid)
+        with pytest.raises(AnswerError):
+            turns.listing(SESSION)
+
+
+def test_live_summary_changes_without_retargeting_conversation_or_leaking_tools(log, monkeypatch):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app, headers={'X-CTB-Secret': 'test'})
+    write(log, event("task_started", turn_id="t"), item('UserMessage', '표 정리'))
+    before = client.get(BASE).json()
+    row = before["turns"][0]
+    write(log, item("Reasoning", "hidden"), response("hidden", "analysis"),
+          response("hidden", "commentary", "developer"),
+          dict(type="response_item", payload=dict(type="function_call", name="exec", arguments="hidden")),
+          dict(type="response_item", payload=dict(type="function_call_output", output="hidden")),
+          response("표를 읽고 있습니다.", "commentary"),
+          response("두 표를 대조하고 있습니다.", "commentary"),
+          dict(type="response_item", payload=dict(type="function_call", name="update_plan",
+               arguments=json.dumps(dict(plan=[dict(step="준비", status="completed"),
+                                        dict(step="셀 비교", status="in_progress")])))))
+    r = client.get(BASE, params={'since': before["revision"]})
+    assert "no-store" in r.headers["cache-control"]
+    active = r.json()["turns"][0]
+    assert active["version"] == row["version"]
+    assert active["progress"] == dict(text="두 표를 대조하고 있습니다.", time=STAMP, step="셀 비교")
+    assert active["plan"] == dict(done=1, total=2)
+    assert "hidden" not in str(active)
+    assert "progress" not in turns.detail(SESSION, row["id"])
+    assert turns.context(SESSION, row["id"], row["version"])["answer"] == ""
+    write(log, event("user_message", message="추가 요청"))
+    assert "progress" not in client.get(BASE).json()["turns"][0]
+    write(log, response("문장 " * 400, "commentary"))
+    assert len(client.get(BASE).json()["turns"][0]["progress"]["text"]) <= 360
+    write(log, response("최종", "final_answer"))
+    finished = client.get(BASE).json()["turns"][0]
+    assert finished["status"] == "answered" and "progress" not in finished
+
+
+def test_claude_progress_exposes_only_public_text_and_active_todo(tmp_path, monkeypatch):
+    path = tmp_path / "claude.jsonl"
+    monkeypatch.setattr(turns, "_source", lambda name: (str(path), True))
+    interim = assistant("먼저 표를 확인합니다.", stop="tool_use")
+    interim["message"]["content"].extend([
+        dict(type="tool_use", name="Bash", input=dict(command="hidden")),
+        dict(type="tool_use", name="TodoWrite", input=dict(todos=[
+             dict(content="다음 순서", status="pending"),
+             dict(content="표 점검", activeForm="표 점검 중", status="in_progress")]))])
+    write(path, user("표 정리"), interim, assistant("hidden", stop=None, isSidechain=True))
+    live = turns.listing("claude_alpha", live=True)["turns"][0]
+    assert live["plan"] == dict(done=0, total=2)
+    assert live["progress"] == dict(text="먼저 표를 확인합니다.", time=STAMP, step="표 점검 중")
+    assert "hidden" not in str(live)
+    write(path, user("[Request interrupted by user]"))
+    ended = turns.listing("claude_alpha", live=True)["turns"][0]
+    assert "progress" not in ended and ended["status"] == "stopped"

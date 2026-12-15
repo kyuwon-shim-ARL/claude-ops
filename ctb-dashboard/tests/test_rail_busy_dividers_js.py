@@ -92,6 +92,7 @@ global.window = {{ location: {{search:'', pathname:'/'}}, addEventListener(){{}}
 global.document = {{
   addEventListener(){{}}, removeEventListener(){{}}, readyState:'complete',
   createElement: (t) => new El(t), getElementById: () => null,
+  createElementNS: (_, t) => new El(t),
   head: new El('head'), body: new El('body'), documentElement: new El('html'),
 }};
 global.navigator = {{}};

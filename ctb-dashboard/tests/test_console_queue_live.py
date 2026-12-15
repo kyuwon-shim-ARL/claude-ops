@@ -512,3 +512,72 @@ def test_the_rail_holds_still_while_the_numbers_are_up(walk):
     walk.ctb_set_state("claude_alpha", "idle")
     assert rail(walk) == before
     walk.keyboard.up("Control")
+
+
+def test_queue_chords_keep_the_current_session_and_move_around_closed_rows(board):
+    p = board
+    open_console(p, "claude_one")
+    p.fill(".con-input", "임시 초안")
+    assert not panel_shown(p)
+    p.keyboard.press("Alt+Shift+ArrowUp")
+    p.wait_for_function("window.ctbQueue[0] === 'claude_one'", timeout=1500)
+    assert last_write(p)["queue"] == ["claude_one", "claude_two", "claude_gone", "claude_beta"]
+    p.keyboard.press("Alt+Shift+ArrowRight")
+    p.keyboard.press("Alt+Shift+ArrowRight")
+    p.wait_for_function("window.ctbQueue[2] === 'claude_one'", timeout=1500)
+    p.keyboard.press("Alt+Shift+ArrowLeft")
+    p.wait_for_function("window.ctbQueue[1] === 'claude_one'", timeout=1500)
+    p.keyboard.press("Alt+Shift+ArrowUp")
+    p.wait_for_function("window.ctbQueue[0] === 'claude_one'", timeout=1500)
+    for _ in range(50):
+        if len(p.ctb_accepted) >= 5:
+            break
+        p.wait_for_timeout(50)
+    assert [q["queue"] for q in p.ctb_accepted] == [
+        ["claude_one", "claude_two", "claude_gone", "claude_beta"],
+        ["claude_two", "claude_gone", "claude_one", "claude_beta"],
+        ["claude_two", "claude_gone", "claude_beta", "claude_one"],
+        ["claude_two", "claude_gone", "claude_one", "claude_beta"],
+        ["claude_one", "claude_two", "claude_gone", "claude_beta"]]
+    assert all(q["Q1"] == live_board.QUADS["Q1"] for q in p.ctb_accepted)
+    assert p.input_value(".con-input") == "임시 초안"
+    assert p.evaluate("window.ctbConsole._state.session") == "claude_one"
+    assert not panel_shown(p) and not p.ctb_keys
+
+
+def test_queue_chords_do_not_write_at_an_edge_or_inside_a_dialog(board):
+    p = board
+    open_console(p, "claude_two")
+    p.keyboard.press("Alt+Shift+ArrowUp")
+    p.keyboard.press("Alt+Shift+ArrowLeft")
+    open_console(p, "claude_beta")
+    p.keyboard.press("Alt+Shift+ArrowRight")
+    p.evaluate("document.querySelector('#ctb-model-dialog').showModal()")
+    p.keyboard.press("Alt+Shift+ArrowUp")
+    p.keyboard.press("Escape")
+    open_console(p, "claude_one")
+    p.keyboard.press("Alt+Shift+ArrowLeft")
+    p.keyboard.press("Alt+Shift+ArrowRight")
+    p.wait_for_timeout(150)
+    assert not p.ctb_posted and not p.ctb_keys
+    p.click(TOGGLE)
+    assert "Alt+Shift+↑" in p.get_attribute("[data-queue-add-first]", "title")
+    assert "Alt+Shift" in p.get_attribute(TOGGLE, "title")
+
+
+def test_queue_chords_work_from_tabs_and_grip_without_selecting_or_resizing(board):
+    p = board
+    p.set_viewport_size({"width": 1450, "height": 910})
+    open_console(p, "claude_beta")
+    p.click("#ctb-artifacts-toggle")
+    p.focus("#ctb-tab-artifacts")
+    p.keyboard.press("Alt+Shift+ArrowLeft")
+    p.wait_for_function("window.ctbQueue[0] === 'claude_beta'", timeout=1500)
+    assert p.is_visible("#ctb-figures")
+    grip = "#ctb-artifacts-grip"
+    before = p.get_attribute(grip, "aria-valuenow")
+    p.focus(grip)
+    p.keyboard.press("Alt+Shift+ArrowRight")
+    p.wait_for_function("window.ctbQueue[1] === 'claude_beta'", timeout=1500)
+    assert p.get_attribute(grip, "aria-valuenow") == before
+    assert not p.ctb_keys

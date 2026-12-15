@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>자료 미리보기</title>
+<script>
+  // A srcdoc directly under the dashboard inherits its script nonce policy.
+  // Start a fresh document, only inside an opaque sandbox. Opening this
+  // URL directly or embedding it with same-origin access does nothing.
+  if (self !== top && self.origin === 'null') {
+    addEventListener('message', event => {
+      if (event.source !== parent || typeof event.data !== 'string') return;
+      const html = event.data;
+      const port = event.ports[0];
+      const post = port?.postMessage.bind(port);
+      // Finish the message event before any embedded script can see window.event.
+      setTimeout(() => {
+        document.open();
+        if (post) bindNavigation(post);
+        document.write(html);
+        document.close();
+      }, 0);
+    }, { once: true });
+  }
+
+  function bindNavigation(post) {
+    // Key events do not bubble out of an opaque frame. Keep ordinary typing
+    // here and relay only trusted navigation chords over this frame's port.
+    const mac = /Mac|iPhone|iPad|iPod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+    const modifier = key => key === 'Control' || key === 'Meta' || key === 'Alt';
+    addEventListener('keydown', e => {
+      if (!e.isTrusted || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const {ctrlKey, altKey, metaKey, shiftKey, code} = e;
+      if (altKey && (ctrlKey || metaKey)) return;
+      const accel = altKey || (mac ? metaKey : ctrlKey);
+      const tab = code === 'Tab' && !altKey && (shiftKey ? ctrlKey && !metaKey : ctrlKey || metaKey);
+      const panel = code === 'Backquote' && shiftKey && !metaKey && (ctrlKey || altKey);
+      const queue = altKey && shiftKey && /^Arrow(Up|Left|Right)$/.test(code);
+      const section = (ctrlKey && !metaKey && (code === 'Slash' || code === 'Period')) ||
+        (altKey && !shiftKey && code === 'Slash');
+      const held = accel && modifier(e.key);
+      const navigate = accel && (/^(BracketLeft|BracketRight)$/.test(code) ||
+        (code === 'Backslash' && (!shiftKey || altKey)) ||
+        (!shiftKey && /^(Digit[1-9]|Backquote)$/.test(code)));
+      if (!held && !tab && !panel && !queue && !section && !navigate) return;
+      if (!held) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      post({type:'navigate', key:held ? e.key : code, code, ctrlKey, altKey, metaKey, shiftKey, repeat:e.repeat});
+    }, true);
+    addEventListener('keyup', e => { if (e.isTrusted && modifier(e.key)) post('release'); }, true);
+    addEventListener('blur', () => post('release'));
+  }
+</script>

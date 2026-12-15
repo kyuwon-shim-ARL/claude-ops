@@ -62,8 +62,8 @@
       desc: '누르고 있으면 세션 번호 힌트 표시',
       display: function (mac) { return (mac ? 'Cmd/Option' : 'Ctrl/Alt') + ' 길게'; } },
     { id: 'session-digit', group: '세션 이동',
-      desc: '힌트에 뜨 번호로 해당 세션으로 전환',
-      display: function (mac) { return (mac ? 'Cmd' : 'Ctrl') + '+1~9'; } },
+      desc: '표시된 번호로 세션 전환',
+      display: function (mac) { return mac ? 'Cmd+1~9 / Option+1~9' : 'Ctrl+1~9 / Alt+1~9'; } },
     { id: 'rail-prev', group: '세션 이동',
       desc: '레일의 이전 세션으로 (Shift: 긴급만)',
       keys: { mod: true, key: '[' } },
@@ -73,6 +73,15 @@
     { id: 'rail-idle', group: '세션 이동',
       desc: '가장 왼쪽의 유휴 세션으로 이동',
       keys: { mod: true, key: '\\' } },
+    { id: 'switch-agent', group: '세션 이동',
+      desc: '같은 폴더에서 Codex ↔ Claude 전환 (없으면 시작) · 브라우저 탭이 바뀌면 두 번째 키 조합 사용',
+      display: function (mac) {
+        return 'Ctrl+Shift+Tab / ' + (mac ? 'Option' : 'Alt') + '+Shift+\\';
+      } },
+    { id: 'queue-first', group: '세션 이동', desc: '현재 세션을 처리 순서 맨 앞으로',
+      display: function (mac) { return (mac ? 'Option' : 'Alt') + '+Shift+↑'; } },
+    { id: 'queue-step', group: '세션 이동', desc: '처리 순서에서 한 칸 앞·뒤로',
+      display: function (mac) { return (mac ? 'Option' : 'Alt') + '+Shift+←/→'; } },
     { id: 'session-switch-back', group: '세션 이동',
       desc: '직전 세션으로 전환 (PWA/VSCode)',
       /* A browser tab keeps Ctrl/Cmd+Tab for its own tab switching and the
@@ -101,6 +110,18 @@
     { id: 'prev-prompt', group: '출력 탐색',
       desc: '이전 요청으로 이동',
       keys: { mod: true, key: ';' } },
+    { id: 'artifact-list', group: '출력 탐색', desc: '그림·표 열기/닫기',
+      display: function () { return 'Ctrl+.'; } },
+    { id: 'request-list', group: '출력 탐색', desc: '요청 목록 열기/닫기',
+      display: function () { return 'Ctrl+Shift+.'; } },
+    { id: 'answer-choices', group: '출력 탐색', desc: '답할 질문 열기/닫기',
+      display: function () { return 'Ctrl+Shift+/'; } },
+    { id: 'result-question', group: '출력 탐색', desc: '이 결과에 질문 열기/닫기',
+      display: function () { return 'Ctrl+/'; } },
+    { id: 'find-questions', group: '출력 탐색', desc: '내 추가 질문과 답변 찾기',
+      display: function (mac) { return mac ? 'Option+/' : 'Alt+/'; } },
+    { id: 'copy-requests', group: '출력 탐색', desc: '요청 목록에서 Shift·Ctrl로 선택한 요청과 답변 복사',
+      keys: { mod: true, key: 'C' } },
     { id: 'goto-end', group: '출력 탐색',
       desc: '끝으로 이동 (실시간 추적 재개)',
       keys: { mod: true, key: '\'' } },
@@ -115,7 +136,7 @@
       keys: { shift: true, key: 'Escape' } },
     { id: 'arm-send', group: '입력',
       desc: '키 하나 보내기 모드 (y/n/숫자/화살표/Tab/Enter/Esc/Backspace/Space)',
-      keys: { mod: true, key: '.' } },
+      display: function () { return 'Ctrl+,'; } },
     { id: 'kill-line', group: '입력',
       desc: '입력창 또는 세션의 현재 줄 지우기',
       display: function () { return 'Ctrl+U'; } },
@@ -137,6 +158,9 @@
       /* Cmd+` cycles a Mac's windows before the page sees it, so the Mac
        * label names Option, which the handler accepts too. */
       display: function (mac) { return (mac ? 'Option' : 'Ctrl') + '+`'; } },
+    { id: 'panel-toggle', group: '기타',
+      desc: '오른쪽 자료 패널 펼치기/접기',
+      display: function (mac) { return (mac ? 'Option' : 'Ctrl') + '+Shift+`'; } },
     { id: 'help-panel', group: '기타',
       desc: '단축키 도움말 열기/닫기',
       keys: { key: '?' } },
@@ -147,7 +171,7 @@
 
   /* Mac-aware label for one entry's `keys` (or its own `display`, for the
    * handful that do not fit the mod/shift/alt+key shape). Plain words, not
-   * glyphs -- the file's own status-line chords already read "Cmd+." / "Ctrl+."
+   * glyphs -- the file's own status-line chords already use plain text
    * (see armSend below), so tooltips and the help panel match that. */
   function keysLabel(entry) {
     if (!entry) return '';
@@ -176,6 +200,7 @@
   var THEMES = {
     dark: {
       scheme: 'dark',
+      codex: '#72b7ff', claude: '#ff996a',
       sheet: '#0b1220', well: '#020617', text: '#e5e7eb', muted: '#9ca3af',
       dim: '#6b7280', line: '#1f2937', 'tail-weight': '400',
       btn: '#1a2333', 'btn-hover': '#243044', active: '#1e3a8a', tray: '#070c18',
@@ -203,6 +228,7 @@
     },
     light: {
       scheme: 'light',
+      codex: '#165eba', claude: '#b44618',
       /* Monospace that reads fine on black goes pale on paper: light-on-dark
        * bleeds and looks heavier than it is. So the light tail is ink on
        * off-white -- not pure white, which glares on an OLED at full
@@ -233,6 +259,7 @@
      * are the muted pigments of an old map so they still mean the same. */
     parchment: {
       scheme: 'light',
+      codex: '#1d5799', claude: '#ac4319',
       sheet: '#efe6d3', well: '#fbf6ea', text: '#2a1f14', muted: '#6b5a45',
       dim: '#7d6a52', line: '#cdbfa5', 'tail-weight': '600',
       btn: '#fbf6ea', 'btn-hover': '#fffbf1', active: '#e6d3c0', tray: '#e3d7c0',
@@ -285,9 +312,11 @@
    * at three weights and were most of what made the sheet look assembled.
    * 24-unit grid, 1.75 stroke, round joins; sized by the CSS around it. */
   var ICONS = {
+    codex: 'M6 3.5h12q3 0 3 3v11q0 3-3 3H6q-3 0-3-3v-11q0-3 3-3zM7 8.5l3.5 3.5L7 15.5M13 15.5h4',
+    claude: 'M12 2v20M2 12h20M7 3.34l10 17.32M3.34 7l17.32 10M3.34 17 20.66 7M7 20.66 17 3.34',
     search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.4-4.4',
     copy: 'M9 9h10v11H9zM5 15V4h10',
-    answer: 'M5 4h14v16H5zM9 9h6M9 13h6',
+    trash: 'M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7',
     close: 'M6 6l12 12M18 6L6 18',
     up: 'M12 19V5M5 12l7-7 7 7',
     down: 'M12 5v14M5 12l7 7 7-7',
@@ -354,6 +383,28 @@
       '#ctb-console .con-btn:focus-visible{outline:2px solid var(--con-accent);outline-offset:2px}',
       '@media(hover:hover){#ctb-console .con-btn:hover{background:var(--con-btn-hover)}}',
       '#ctb-console .con-btn--icon{width:44px;padding:0}',
+      '#ctb-console [data-end-session]{color:var(--con-err)}',
+      '#ctb-console [data-end-session][data-armed]{box-shadow:inset 0 0 0 2px currentColor;',
+      'background:color-mix(in srgb,var(--con-err) 18%,var(--con-well))}',
+      '#ctb-console :is([data-end-session],[data-copy-answer]):disabled{opacity:.55;cursor:default}',
+      '.con-agents{display:flex;align-items:center;gap:2px;padding:3px;border-radius:12px;background:var(--con-tray)}',
+      '.con-agents button{font:600 13px system-ui;cursor:pointer;padding:0 7px;min-width:42px;height:38px;',
+      'display:inline-flex;align-items:center;justify-content:center;color:var(--con-muted);background:none;border:0;border-radius:9px}',
+      '.con-agents button:not(:disabled):hover{background:var(--con-btn-hover);color:var(--agent-ink)}',
+      '.con-agents button[aria-pressed="true"]{color:var(--agent-ink);background:var(--con-btn);',
+      'box-shadow:inset 0 0 0 1.5px currentColor;cursor:default}',
+      '.con-agents button:focus-visible{outline:2px solid var(--con-accent)}',
+      '[data-agent-tag=codex],[data-switch-agent=codex],[data-active-agent=codex]{--agent-ink:var(--con-codex)}',
+      '[data-agent-tag=claude],[data-switch-agent=claude],[data-active-agent=claude]{--agent-ink:var(--con-claude)}',
+      '.con-agent-tag,[data-active-agent]{font:650 11px system-ui;color:var(--agent-ink,var(--con-muted));flex-shrink:0}',
+      '#ctb-search-list .con-agent-tag{display:inline-flex;justify-content:center;width:26px}',
+      ':is(.con-agent-tag,[data-switch-agent],[data-active-agent]) svg path{stroke-width:2.25}',
+      '#ctb-console [data-agent-label]{position:relative}',
+      '#ctb-console [data-agent-label]:focus-visible::after{content:attr(data-agent-label);position:absolute;top:100%;',
+      'left:0;z-index:5;background:var(--con-text);color:var(--con-sheet);font:600 12px system-ui;',
+      'padding:4px 8px;border-radius:6px;white-space:nowrap;pointer-events:none}',
+      '#ctb-console [data-peer-answer]{padding:3px 8px;border:none;border-radius:6px;background:var(--con-accent-soft);',
+      'white-space:nowrap;cursor:pointer;font:600 12px system-ui;color:var(--con-text)}',
       /* Keys are rounded squares, not pills: a pill row reads as a calculator,
        * a row of soft squares reads as keys. One radius for every control. */
       "#ctb-console .con-btn--key{min-width:44px;padding:0 13px;",
@@ -766,9 +817,12 @@
 
     var header = document.createElement('div');
     header.style.cssText =
-      'display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-shrink:0;';
+      'display:flex;align-items:center;gap:clamp(2px,4vw - 14px,8px);margin-bottom:10px;flex-shrink:0;';
 
     var title = document.createElement('div');
+    var activeAgent = document.createElement('span');
+    activeAgent.setAttribute('role', 'img');
+    activeAgent.tabIndex = 0;
     title.style.cssText =
       'flex:1;min-width:0;font-size:16px;font-weight:700;letter-spacing:-0.01em;' +
       'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
@@ -801,8 +855,13 @@
      * poll's "is the reader at the bottom" check said no from then on -- the
      * console froze on the first status message. Reserving the space keeps
      * the pane's geometry constant. */
+    var feedback = document.createElement('div');
+    feedback.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;margin:-4px 2px 8px;';
     status.style.cssText = 'display:flex;visibility:hidden;align-items:center;gap:6px;min-height:22px;' +
-      'margin:-4px 2px 8px;font-size:12px;font-weight:600;color:var(--con-muted);flex-shrink:0;';
+      'font-size:12px;font-weight:600;color:var(--con-muted);flex:1;min-width:0;';
+    var peerSlot = document.createElement('span');
+    feedback.appendChild(status);
+    feedback.appendChild(peerSlot);
 
     /* The palette had one entrance and it was a chord. On a phone there is no
      * Ctrl and no Cmd unless a keyboard is attached, so with seventy sessions
@@ -854,21 +913,13 @@
     styleBtn(findText, 'icon');
     findText.addEventListener('click', function () { openFind(); });
 
-    var copy = document.createElement('button');
-    copy.type = 'button';
-    copy.appendChild(icon('copy'));
-    copy.title = '\ud654\uba74 \ub0b4\uc6a9 \ubcf5\uc0ac';
-    copy.setAttribute('aria-label', '\ud654\uba74 \ub0b4\uc6a9 \ubcf5\uc0ac');
-    styleBtn(copy, 'icon');
-    copy.addEventListener('click', copyTail);
-
-    /* The agent's own last answer, with its formatting -- a table pastes into
-     * Docs or Notion as a table. Shell sessions have no answer (paintAnswerBtn). */
+    /* The selected result in the reader, the latest answer in the terminal. */
     var answerBtn = document.createElement('button');
     answerBtn.type = 'button';
-    answerBtn.appendChild(icon('answer'));
-    answerBtn.title = '\ub9c8\uc9c0\ub9c9 \ub2f5\ubcc0 \ubcf5\uc0ac';
-    answerBtn.setAttribute('aria-label', '\ub9c8\uc9c0\ub9c9 \ub2f5\ubcc0 \ubcf5\uc0ac');
+    answerBtn.setAttribute('data-copy-answer', '');
+    answerBtn.appendChild(icon('copy'));
+    answerBtn.title = '마지막 답변 복사';
+    answerBtn.setAttribute('aria-label', answerBtn.title);
     styleBtn(answerBtn, 'icon');
     answerBtn.addEventListener('click', copyAnswer);
 
@@ -904,8 +955,19 @@
     close.type = 'button';
     close.appendChild(icon('close'));
     close.setAttribute('aria-label', '콘솔 닫기');
+    close.title = '콘솔만 닫기 · 세션은 계속 실행됩니다';
     styleBtn(close, 'icon');
     close.addEventListener('click', hide);
+
+    var trash = document.createElement('button');
+    trash.type = 'button';
+    trash.setAttribute('data-end-session', '');
+    trash.appendChild(icon('trash'));
+    styleBtn(trash, 'icon');
+    trash.addEventListener('keydown', function (e) {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+    });
+    trash.addEventListener('click', function () { closeSession(true); });
 
     /* On a phone the row of tools left the session's own name a few pixels
      * -- "u…" on an iPhone 12. When the name would be cut, everything but
@@ -915,15 +977,29 @@
      * the order it always had. */
     var headTools = document.createElement('span');
     headTools.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;';
+    var agents = document.createElement('span');
+    agents.className = 'con-agents';
+    agents.setAttribute('role', 'group');
+    agents.setAttribute('aria-label', '같은 작업 폴더에서 에이전트 전환');
+    ['codex', 'claude'].forEach(function (agent) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-switch-agent', agent);
+      b.appendChild(document.createElement('span'));
+      b.appendChild(icon(agent, 21));
+      b.addEventListener('click', function () { switchAgent(agent); });
+      agents.appendChild(b);
+    });
+    headTools.appendChild(agents);
     headTools.appendChild(silent);
     headTools.appendChild(quad);
     var headTools2 = document.createElement('span');
     headTools2.style.cssText = headTools.style.cssText;
     headTools2.appendChild(newBtn);
     headTools2.appendChild(findText);
-    headTools2.appendChild(copy);
     headTools2.appendChild(answerBtn);
     headTools2.appendChild(helpBtn);
+    headTools2.appendChild(trash);
 
     var headMore = document.createElement('button');
     headMore.type = 'button';
@@ -940,6 +1016,7 @@
     var headBreak = document.createElement('span');
     headBreak.style.cssText = 'display:none;flex-basis:100%;height:0;';
 
+    header.appendChild(activeAgent);
     header.appendChild(title);
     header.appendChild(headBreak);
     header.appendChild(headTools);
@@ -1194,8 +1271,7 @@
     });
     input.addEventListener('input', function () {
       if (!state.session) return;
-      noteActed();
-      gaze.typedAt = Date.now();
+      noteDraft();
       state.drafts[state.session] = input.value;
       saveDrafts();
     });
@@ -1595,32 +1671,104 @@
     /* Opening, rotating, the keyboard and a split view all change the console's
      * height; the saved fraction is re-read against the new one each time
      * (and never rewritten by it, so the keyboard closing restores the choice). */
-    if (window.ResizeObserver) new ResizeObserver(applyGrip).observe(root);
-    else window.addEventListener('resize', applyGrip);
+    function sizeConsole() {
+      if (!root.clientHeight) return;
+      /* The keyboard can shorten a sheet without resizing the page. */
+      var compact = root.clientHeight <= 540;
+      // Below this height the session strip can leave less than two lines
+      // of terminal text above the native question and acknowledgement.
+      root.toggleAttribute('data-shallow', root.clientHeight <= 420);
+      if (compact !== root.hasAttribute('data-short')) {
+        root.toggleAttribute('data-short', compact);
+        fitKeys();
+      }
+      applyGrip();
+    }
+    if (window.ResizeObserver) new ResizeObserver(sizeConsole).observe(root);
+    else window.addEventListener('resize', sizeConsole);
 
     root.appendChild(stripRow);
     root.appendChild(queuePanel);
     sttInit();
-    root.appendChild(header);
-    root.appendChild(tailWrap);
-    root.appendChild(status);
+    var headerSlot = document.createElement('div');
+    headerSlot.className = 'con-header-slot';
+    headerSlot.appendChild(header);
+    root.appendChild(headerSlot);
+    var workspace = document.createElement('div');
+    workspace.className = 'con-workspace';
+    var main = document.createElement('div');
+    main.className = 'con-main';
+    root.appendChild(workspace);
+    workspace.appendChild(main);
+    main.appendChild(tailWrap);
+    var notices = document.createElement('div');
+    notices.className = 'con-notices';
+    main.appendChild(notices);
+    notices.appendChild(feedback);
     /* Codex's queued questions: contextual keys, empty (and hidden) otherwise. */
     var qbar = document.createElement('div');
     qbar.className = 'con-qbar';
     qbar.style.cssText = 'display:none;flex-wrap:wrap;gap:8px;margin-bottom:10px;flex-shrink:0;';
-    root.appendChild(qbar);
-    root.appendChild(keys);
-    root.appendChild(grip);
-    root.appendChild(row);
+    notices.appendChild(qbar);
+    main.appendChild(keys);
+    main.appendChild(grip);
+    main.appendChild(row);
+    var results = window.ctbArtifacts && window.ctbArtifacts(workspace, close, function (settled) {
+      if (!state.session || !el.tail) return;
+      if (settled) {
+        state.fitted = false;   /* fit the tmux pane once, after dragging */
+        fitKeys();
+        applyGrip();
+      }
+      keepTailFollowing(state.pinned);
+    }, {
+      tail: tail, answerBtn: answerBtn, copyAnswer: copyAnswer, writePlain: writePlain, promptHead: PROMPT_HEAD,
+      listen: listen, koreanVoices: koreanVoices, koVoice: koVoice, cancelBrief: cancelBrief,
+      recording: function () { return !!stt.rec || stt.busy; },
+      noteDraft: noteDraft, noteSend: noteSend,
+      sessionCatalog: sessionCatalog, icon: icon,
+      openExchange: function (hit) { show(hit.session, false, hit); },
+      afterHandoff: function (name) {
+        noteSend();
+        markJustSent(name);
+        if (name !== state.session) show(name, false);
+        setStatus('문답을 전달했습니다', 'var(--con-ok)');
+      },
+      cancelQuestionMic: function () { if (stt.target && stt.target.question) sttAbort(); },
+      panelShortcut: keysLabel(SHORTCUT_BY_ID['panel-toggle']),
+      artifactShortcut: keysLabel(SHORTCUT_BY_ID['artifact-list']),
+      requestShortcut: keysLabel(SHORTCUT_BY_ID['request-list']),
+      choiceShortcut: keysLabel(SHORTCUT_BY_ID['answer-choices']),
+      questionShortcut: keysLabel(SHORTCUT_BY_ID['result-question']),
+      sessionKey: sessionKey, hideHints: hideHints, blocked: navigationBlocked,
+      reflow: function () { paintQBar(); fitKeys(); applyGrip(); fitViewport(); },
+      beforeRead: function () { if (findOpen()) closeFind(true); },
+      submitted: function () {
+        var lines = state.lines || [];
+        return submittedLines(lines).map(function (i) {
+          return {line:i, text:lines[i].slice(1).trim()};
+        });
+      }
+    });
+    if (results) {
+      workspace.querySelectorAll('#ctb-questions [data-provider]').forEach(function (button) {
+        button.replaceChildren(icon(button.dataset.provider));
+      });
+    }
+    var questionMic = workspace.querySelector('[data-question-mic]');
+    if (questionMic) {
+      questionMic.appendChild(icon('mic'));
+      bindMic(questionMic);
+    }
     keepCaret(root, input);
     bindDrop(root);
     document.body.appendChild(root);
 
-    el = { qbar: qbar, keys: keys, keysMore: more, clip: clip, picker: picker, endPill: endPill, prevPill: prevPill, prevLabel: prevLabel,
+    el = { results: results, agents: agents, activeAgent: activeAgent, peerSlot: peerSlot, qbar: qbar, keys: keys, keysMore: more, clip: clip, picker: picker, endPill: endPill, prevPill: prevPill, prevLabel: prevLabel,
            root: root, strip: strip, railHome: railHome, railSkip: railSkip, title: title, status: status, tail: tail, mic: mic,
-           frozen: frozen, input: input,
+           frozen: frozen, input: input, listen: listen, questionMic: questionMic,
            send: send, next: next, silent: silent, quad: quad, quadNum: quadNum,
-           headTools: headTools, headTools2: headTools2, answerBtn: answerBtn, headMore: headMore, headBreak: headBreak,
+           headTools: headTools, headTools2: headTools2, answerBtn: answerBtn, trash: trash, headMore: headMore, headBreak: headBreak,
            queue: queuePanel, qToggle: qToggle, qCount: qCount };
 
     /* The keyboard shrinks the visual viewport, and iOS does not always fire a
@@ -1635,9 +1783,7 @@
       window.visualViewport.addEventListener('resize', fitViewport);
       window.visualViewport.addEventListener('scroll', fitViewport);
     }
-    /* Rotation and a split view change the pad's width, and with it how many
-     * keys a row holds. The visual viewport moves for the keyboard too, which
-     * does not, so this listens to the layout viewport only. */
+    /* Rotation and a split view change the number of keys a row holds. */
     var fitPending = 0;
     window.addEventListener('resize', function () {
       if (!state.session || fitPending) return;
@@ -1748,6 +1894,7 @@
         if (visOpen()) closeVisual();
         else if (findOpen()) closeFind(true);
         else if (searchOpen()) closeSearch();
+        else if (el.results && el.results.escape()) return;
         else if (state.held) unhold();
         else hide();
       }
@@ -1763,6 +1910,7 @@
   function keepCaret(root, input) {
     root.addEventListener('mousedown', function (e) {
       if (document.activeElement !== input) return;
+      if (e.target.closest && e.target.closest('#ctb-artifacts')) return;
       var btn = e.target.closest && e.target.closest('button');
       if (btn) e.preventDefault();
     });
@@ -1778,10 +1926,11 @@
   function fitViewport() {
     if (!el.root || !state.session) return;
     var vv = window.visualViewport;
-    /* Only the textarea can raise a keyboard. With it unfocused there is no
+    /* Only text inputs can raise a keyboard. With them unfocused there is no
      * overlap by definition, so ignore a visual viewport that iOS left short
      * after dismissing the keyboard -- otherwise the sheet stays squeezed. */
     var typing = document.activeElement === el.input
+      || !!document.querySelector('#ctb-artifacts :is(textarea,input):focus')
       || (findOpen() && document.activeElement === fnd.input);
     var overlap = typing && vv
       ? Math.max(0, window.innerHeight - (vv.height + vv.offsetTop))
@@ -2331,10 +2480,11 @@
       .then(function (data) {
         if (!data || !data.sessions) return;
         state.order = data.sessions.map(function (s) {
-          var stripped = String(s.name).replace(/^claude[_-]/, '');
+          var stripped = String(s.name).replace(/^(?:claude|codex)[_-]/, '');
           var wt = stripped.indexOf('_wt_');
           return {
             name: s.name,
+            path: s.path || '',
             state: s.state,
             label: wt === -1 ? stripped : stripped.slice(0, wt),
             branch: wt === -1 ? null : stripped.slice(wt + 4),
@@ -2379,6 +2529,8 @@
     /* Open on a narrow screen: name, ⋯, search and close stay on the first
      * row; the break and both tool groups are ordered after them. */
     var row = cut && state.headOpen;
+    el.headTools.style.flexWrap = row ? 'wrap' : '';
+    el.headTools.style.maxWidth = row ? '100%' : '';
     el.headBreak.style.display = row ? 'block' : 'none';
     el.headBreak.parentNode.style.flexWrap = row ? 'wrap' : 'nowrap';
     el.headBreak.parentNode.style.rowGap = row ? '6px' : '';
@@ -2584,8 +2736,8 @@
     return !!(ns && ns.isOpen && ns.isOpen());
   }
 
-  function keysTaken() {
-    return searchOpen() || sheetOpen() || findOpen() || helpOpen();
+  function keysTaken(readerNavigation) {
+    return searchOpen() || sheetOpen() || findOpen() || helpOpen() || !!(el.results && el.results.ownsKeys(readerNavigation));
   }
 
   /* --- shortcut hints and the "?" help panel ------------------------------
@@ -2632,8 +2784,9 @@
     panel.setAttribute('aria-label', '단축키 도움말');
     panel.style.cssText = [
       'background:var(--con-sheet)', 'color:var(--con-text)',
-      'border-radius:16px', 'max-width:460px', 'width:100%', 'max-height:80vh',
-      'overflow:auto', 'padding:20px 22px', 'box-shadow:var(--con-shadow,0 18px 48px rgba(0,0,0,0.4))',
+      'border-radius:16px', 'max-width:504px', 'width:100%', 'max-height:80vh',
+      'box-sizing:border-box', 'overflow:auto', 'padding:0 22px 18px',
+      'box-shadow:var(--con-shadow,0 18px 48px rgba(0,0,0,0.4))',
     ].join(';');
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
     /* A minimal focus trap: the close button is the panel's only focusable
@@ -2647,10 +2800,22 @@
       help.closeBtn.focus();
     });
 
+    var header = document.createElement('div');
+    header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;'
+      + 'position:sticky;top:0;background:var(--con-sheet);padding:16px 0 10px;';
     var h = document.createElement('h2');
     h.textContent = '단축키 도움말';
-    h.style.cssText = 'margin:0 0 14px;font-size:16px;font-weight:700;';
-    panel.appendChild(h);
+    h.style.cssText = 'margin:0;font-size:16px;font-weight:700;';
+    header.appendChild(h);
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '닫기';
+    closeBtn.style.cssText = 'border:0;border-radius:10px;'
+      + 'background:var(--con-accent);color:#fff;padding:8px 16px;cursor:pointer;'
+      + 'font:600 13px/1 ui-sans-serif,system-ui,sans-serif;';
+    closeBtn.addEventListener('click', closeHelp);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
 
     var groups = ['세션 이동', '출력 탐색', '입력', '기타'];
     groups.forEach(function (g) {
@@ -2664,28 +2829,20 @@
       items.forEach(function (s) {
         var row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;'
-          + 'gap:14px;padding:6px 0;font-size:13px;border-bottom:1px solid var(--con-line);';
+          + 'flex-wrap:wrap;gap:5px 14px;padding:6px 0;font-size:13px;border-bottom:1px solid var(--con-line);';
         var desc = document.createElement('span');
         desc.textContent = s.desc;
+        desc.style.cssText = 'flex:1 1 165px;word-break:keep-all;overflow-wrap:anywhere;';
         var keys = document.createElement('kbd');
         keys.textContent = keysLabel(s);
         keys.style.cssText = 'flex-shrink:0;color:var(--con-muted);background:var(--con-well);'
           + 'border-radius:6px;padding:2px 8px;font:600 12px/1.4 ui-monospace,"SF Mono",Menlo,monospace;'
-          + 'white-space:nowrap;';
+          + 'box-sizing:border-box;max-width:100%;white-space:normal;overflow-wrap:anywhere;';
         row.appendChild(desc);
         row.appendChild(keys);
         panel.appendChild(row);
       });
     });
-
-    var closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = '닫기';
-    closeBtn.style.cssText = 'margin-top:16px;border:0;border-radius:10px;'
-      + 'background:var(--con-accent);color:#fff;padding:8px 16px;cursor:pointer;'
-      + 'font:600 13px/1 ui-sans-serif,system-ui,sans-serif;';
-    closeBtn.addEventListener('click', function () { closeHelp(); });
-    panel.appendChild(closeBtn);
 
     overlay.appendChild(panel);
     document.body.appendChild(overlay);
@@ -2698,7 +2855,7 @@
 
   function openHelp() {
     buildHelpPanel();
-    /* The armed Ctrl/Cmd+. listener captures on window and does not check
+    /* The armed Ctrl+, listener captures on window and does not check
      * keysTaken() -- it means to win against every other handler, the help
      * panel included. Left armed, the very next key the reader presses to
      * read the panel (y, n, a digit, an arrow, Escape...) would instead fire
@@ -2707,6 +2864,7 @@
     help.lastFocus = document.activeElement;
     help.root.style.display = 'flex';
     help.open = true;
+    help.panel.scrollTop = 0;
     help.closeBtn.focus();
   }
 
@@ -2758,7 +2916,7 @@
    * exists. */
   function paintChipName(chip, item) {
     var who = item.branch ? item.label + ' 워크트리 ' + item.branch : item.label;
-    chip.setAttribute('data-who', who);
+    chip.setAttribute('data-who', who + ' ' + agentLabel(item));
     var known = typeof item.context_percent === 'number' && isFinite(item.context_percent);
     if (known) chip.setAttribute('data-ctx', String(item.context_percent));
     else chip.removeAttribute('data-ctx');
@@ -2796,7 +2954,7 @@
    * question, back to the main prompt (Shift+Right). The choices themselves
    * are the tray's 1-4. Escape is deliberately not among them: it does not
    * close this view, and with a turn running it interrupts the work. */
-  var ANSWER_VIEW_RE = /^\s*enter\s+submit\b.*shift\+\u2192\s+main prompt/i;
+  var ANSWER_VIEW_RE = /^\s*enter\s+submit\b.*shift\+\u2192\s+(?:main prompt|prev question)/i;
   function answerViewOpen(lines) {
     for (var i = (lines || []).length - 1; i >= 0; i--) {
       if (String(lines[i]).trim()) return ANSWER_VIEW_RE.test(lines[i]);
@@ -2809,15 +2967,33 @@
     var item = state.session ? catalogMap()[state.session] : null;
     var n = item && item.questions > 0 ? item.questions : 0;
     var open = answerViewOpen(state.lines);
-    var mode = open ? 'answer' : (n ? 'ask:' + n : '');
-    if (el.qbar.getAttribute('data-mode') === mode) return;
+    var footer = open ? state.lines.join('\n').trimEnd().split('\n').pop() : '';
+    var mode = open ? (el.tail.inert ? 'reveal' : 'answer') : (n ? 'ask:' + n : '');
+    if (el.qbar.getAttribute('data-mode') === mode && el.qbar._footer === footer) return;
+    el.qbar._footer = footer;
     el.qbar.setAttribute('data-mode', mode);
     el.qbar.textContent = '';
     el.qbar.style.display = mode ? 'flex' : 'none';
-    var specs = open
-      ? [['제출', 'Enter', '답을 제출'], ['건너뛰기', 'C-]', '이 질문 건너뛰기 (Ctrl+])'],
-         ['다음 질문', 'S-Left', '다음 질문 (Shift+←)'], ['본 입력창으로', 'S-Right', '질문 보기를 닫고 본 입력창으로 (Shift+→)']]
-      : n ? [['질문 답하기 (' + n + ')', 'S-Left', 'Codex가 답을 기다리는 질문 ' + n + '개 열기 (Shift+←)']] : [];
+    // A picker may already be open under the reader. Reveal its choices
+    // before offering Submit or Skip. Opening it again would advance it.
+    if (mode === 'reveal') {
+      var reveal = document.createElement('button');
+      reveal.type = 'button';
+      reveal.textContent = '질문 보기';
+      styleBtn(reveal, 'primary');
+      reveal.onclick = el.results.showLog;
+      el.qbar.appendChild(reveal);
+      return;
+    }
+    var specs = [];
+    if (open) {
+      specs.push(['제출', 'Enter', '답을 제출'], ['건너뛰기', 'C-]', '이 질문 건너뛰기 (Ctrl+])']);
+      if (/next question/i.test(footer)) specs.push(['다음 질문', 'S-Left', '다음 질문 (Shift+←)']);
+      specs.push(/prev question/i.test(footer) ? ['이전 질문', 'S-Right', '이전 질문 (Shift+→)']
+        : ['본 입력창으로', 'S-Right', '질문 보기를 닫고 본 입력창으로 (Shift+→)']);
+    } else if (n) {
+      specs.push(['질문 답하기 (' + n + ')', 'S-Left', 'Codex가 답을 기다리는 질문 ' + n + '개 열기 (Shift+←)']);
+    }
     specs.forEach(function (spec, i) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -2826,12 +3002,17 @@
       b.setAttribute('aria-label', spec[2] + ' 키 전송');
       b.setAttribute('data-qkey', spec[1]);
       styleBtn(b, !open || i === 0 ? 'primary' : '');
-      b.addEventListener('click', function () { sendKey(spec[1], spec[0], 'qbar'); });
+      b.addEventListener('click', function () {
+        if (el.results) el.results.showLog();
+        sendKey(spec[1], spec[0], 'qbar');
+      });
       el.qbar.appendChild(b);
     });
   }
 
   function syncSurfaces() {
+    paintAgents();
+    if (el.results && state.session) el.results.bind(state.session, catalogMap()[state.session]);
     paintQBar();
     /* Worked out once, before either surface is touched: both have to flash
      * the same sessions, and the reckoning also records what was seen, so it
@@ -2992,7 +3173,7 @@
   /* The display name for a session the catalogue no longer carries: the same
    * trimming the board does, done here because there is nothing left to ask. */
   function shortLabel(name) {
-    var stripped = String(name).replace(/^claude[_-]/, '');
+    var stripped = String(name).replace(/^(?:claude|codex)[_-]/, '');
     var wt = stripped.indexOf('_wt_');
     return wt === -1 ? stripped : stripped.slice(0, wt);
   }
@@ -3050,6 +3231,7 @@
     qb.setAttribute('aria-hidden', 'true');
     chip.appendChild(qb);
     paintChipQueue(chip);
+    chip.appendChild(agentTag(item));
     chip.appendChild(text);
     /* How many times it was opened and left without a word (읽고 도망). */
     var skip = document.createElement('b');
@@ -3204,6 +3386,7 @@
   }
 
   function renderStrip() {
+    paintAgents();
     paintSilentBadge();
     paintQuadBtn();
     fitHead();
@@ -3301,6 +3484,26 @@
     renderQueue();
   }
 
+  // Use the same live rows and insertion anchors as drag-and-drop. Closed
+  // sessions stay in the stored queue so they can be restored later.
+  function moveQueue(dir) {
+    if (!state.session || cq.drag) return;
+    var names = queueNames(), at = names.indexOf(state.session);
+    if (dir && at === -1) {
+      setStatus('처리 순서에 없습니다 · ' + keysLabel(SHORTCUT_BY_ID['queue-first']) + '로 맨 앞에 추가',
+                'var(--con-muted)');
+      return;
+    }
+    var to = dir ? at + dir : 0;
+    if (to === at || to < 0 || (dir && to >= names.length)) {
+      setStatus(to <= 0 ? '이미 맨 앞입니다' : '이미 맨 뒤입니다', 'var(--con-muted)');
+      return;
+    }
+    var before = names[dir > 0 ? to + 1 : to] || null;
+    setStatus('처리 순서 #' + (to + 1), 'var(--con-muted)');
+    queueWrite(window.ctbQueueInsert, [state.session, before]);
+  }
+
   /* Opening the panel takes height from the pane, and the pane reads its
    * own height to decide whether the reader is at the bottom. A reader who
    * was following must still be following afterwards, so the pane is put
@@ -3316,7 +3519,9 @@
     el.qCount.textContent = names.length ? String(names.length) : '';
     el.qToggle.setAttribute('aria-expanded', cq.open ? 'true' : 'false');
     el.qToggle.title = '처리 순서 ' + names.length + '개 — ' + (cq.open ? '접기' : '펼치기')
-      + ' (' + keysLabel(SHORTCUT_BY_ID['queue-toggle']) + ')';
+      + ' (' + keysLabel(SHORTCUT_BY_ID['queue-toggle']) + ')'
+      + ' · 최우선 ' + keysLabel(SHORTCUT_BY_ID['queue-first'])
+      + ' · 한 칸 이동 ' + keysLabel(SHORTCUT_BY_ID['queue-step']);
     var follow = state.pinned;
     var wasOpen = el.queue.style.display === 'flex';
     if (!cq.open) {
@@ -3381,6 +3586,7 @@
       row.appendChild(grip);
       row.appendChild(num);
       row.appendChild(ring);
+      row.appendChild(agentTag(item));
       row.appendChild(text);
       row.appendChild(makeDot(item.state));
       row.appendChild(x);
@@ -3414,6 +3620,8 @@
     first.title = isFirst ? '\uc774\ubbf8 \ub9e8 \uc55e\uc785\ub2c8\ub2e4'
       : (already ? '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc73c\ub85c \uc62c\ub9ac\uae30'
                  : '\uc9c0\uae08 \ubcf4\uace0 \uc788\ub294 \uc138\uc158\uc744 \ub9e8 \uc55e\uc5d0 \ucd94\uac00');
+    first.title += ' (' + keysLabel(SHORTCUT_BY_ID['queue-first']) + ')';
+    first.setAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowUp');
     el.queue.appendChild(first);
     /* Closed sessions keep their place so a restore puts them back, which
      * also means nothing ever clears them; this does, on request. */
@@ -3666,10 +3874,7 @@
       }
       if (e.target.closest('[data-queue-add-first]')) {
         e.stopPropagation();
-        var head = queueNames()[0] || null;
-        if (state.session && head !== state.session) {
-          queueWrite(window.ctbQueueInsert, [state.session, head]);
-        }
+        moveQueue(0);
         return;
       }
       var row = e.target.closest('[data-queue-open]');
@@ -3741,13 +3946,10 @@
    * the dashboard cards), since the grid is where the choice is usually made.
    *
    * Platform convention decides the accelerator: Cmd on a Mac, Ctrl elsewhere,
-   * which is what every tabbed app on each platform uses. Alt (Option) is bound
-   * as well, and is the one that always arrives: a browser TAB reserves
-   * Ctrl/Cmd+1..8 for its own tab switching and the page never gets to act on
-   * it. An installed PWA window has no tab strip, so there the documented
-   * chord works. Alt is reserved by nobody, so it covers the tab case.
+   * with Alt (Option) as a fallback when the browser reserves Ctrl/Cmd+digit
+   * for switching tabs. Match both "macOS" and "MacIntel".
    */
-  var IS_MAC = /Mac|iPhone|iPad|iPod/.test(
+  var IS_MAC = /Mac|iPhone|iPad|iPod/i.test(
     (navigator.userAgentData && navigator.userAgentData.platform) ||
     navigator.platform || navigator.userAgent);
   /* Nine, not ten: Ctrl/Cmd+0 resets the browser zoom, which is how you undo an
@@ -3762,8 +3964,10 @@
     return (IS_MAC ? e.metaKey : e.ctrlKey) || e.altKey;
   }
 
-  function slotOf(key) {
-    if (key >= '1' && key <= '9') return key.charCodeAt(0) - 49;
+  function slotOf(e) {
+    // Option+digit can produce a symbol. Use the physical number row first.
+    if (/^Digit[1-9]$/.test(e.code)) return Number(e.code.slice(-1)) - 1;
+    if (/^[1-9]$/.test(e.key)) return Number(e.key) - 1;
     return -1;
   }
 
@@ -3886,24 +4090,73 @@
     paintHints();
   }
 
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
-      /* Only the accelerator for THIS platform opens the panel, so a stray
-       * Ctrl on a Mac does not advertise shortcuts that will not fire. */
-      if (e.key === 'Alt' || (IS_MAC ? e.key === 'Meta' : e.key === 'Control')) {
-        showHints();
-      }
-      return;
+  function navigationBlocked() {
+    return searchOpen() || sheetOpen() || findOpen() || helpOpen() || visOpen() ||
+      quadMenuOpen() || !!document.querySelector('dialog[open]');
+  }
+
+  /* Session navigation is safe from a focused result, dock, or side panel.
+   * Keep keysTaken() for actions that could send input to the terminal. */
+  function sessionKey(e) {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) return false;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return false;
+    if (e.altKey && (e.ctrlKey || e.metaKey)) return false;
+    if (navigationBlocked()) return false;
+    if (state.session && el.results && e.altKey && !e.shiftKey && (e.code === 'Slash' || e.key === '/')) {
+      hideHints();
+      return e.repeat || el.results.findQuestions();
     }
-    if (!accelHeld(e) || e.shiftKey) return;
-    /* The palette owns the keyboard while it is up, and so does the
-     * new-session sheet. Without this the digit switched the console
-     * UNDERNEATH the overlay and put the caret in a textarea nobody could
-     * see -- so the next Enter, typed at what looked like a search box,
-     * would send a prompt to a live session. */
-    if (keysTaken()) return;
-    var slot = slotOf(e.key);
-    if (slot === -1) return;
+    if (state.session && e.ctrlKey && !e.metaKey && el.results) {
+      var period = e.code === 'Period' || e.key === '.' || (e.shiftKey && e.key === '>');
+      var slash = e.code === 'Slash' || e.key === '/' || (e.shiftKey && e.key === '?');
+      if (period || slash) {
+        hideHints();
+        if (e.repeat) return true;
+        if (period) return el.results.toggleSection(e.shiftKey ? 'requests' : 'artifacts');
+        if (e.shiftKey) return el.results.toggleSection('choices');
+        return el.results.toggleQuestions();
+      }
+    }
+    if (state.session && e.altKey && e.shiftKey && /^Arrow(Up|Left|Right)$/.test(e.key)) {
+      hideHints();
+      if (!e.repeat) moveQueue(e.key === 'ArrowUp' ? 0 : e.key === 'ArrowLeft' ? -1 : 1);
+      return true;
+    }
+    // Option+digit can itself produce a bracket on some layouts.
+    var accel = accelHeld(e);
+    var slot = accel && !e.shiftKey ? slotOf(e) : -1;
+    if (slot !== -1) return jumpToSlot(slot);
+    if (panelKey(e)) return true;
+    // Browsers may reserve Ctrl+Shift+Tab. Keep Alt+Shift+Backslash (₩) available.
+    var backslash = e.code === 'Backslash' || e.key === '\\' || e.key === '|' || e.key === '₩';
+    if (e.shiftKey && ((e.ctrlKey && !e.metaKey && e.key === 'Tab') || (e.altKey && backslash))) {
+      if (!/^(codex|claude)_/.test(state.session) || isShellSession(state.session)) return false;
+      if (!e.repeat) switchAgent(currentAgent() === 'codex' ? 'claude' : 'codex');
+      return true;
+    }
+    if (e.key === 'Tab' && state.session && !e.shiftKey && !e.altKey) {
+      bounceSession();
+      return true;
+    }
+    if (!accel) return false;
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
+      showHints();
+      return false;
+    }
+    var dir = e.code === 'BracketLeft' || e.key === '[' || e.key === '{' ? -1
+            : e.code === 'BracketRight' || e.key === ']' || e.key === '}' ? 1 : 0;
+    if (dir) {
+      walkSession(dir, e.shiftKey);
+      return true;
+    }
+    if (backslash && !e.shiftKey) {
+      jumpToFirstIdle();
+      return true;
+    }
+    return false;
+  }
+
+  function jumpToSlot(slot) {
     var item = (hintOrder || sessionOrder())[slot];
     /* The snapshot is a moment old, and in that moment a session can end. Open
      * one that is gone and the console sits on a pane that will never answer,
@@ -3912,16 +4165,20 @@
      * list, so a filter typed mid-hold does not read as a disappearance. */
     if (item && hintOrder && !inCatalog(item.name)) item = null;
     hideHints();
-    if (!item) return;          /* fewer sessions than the digit pressed */
-    e.preventDefault();
+    if (!item) return false;          /* fewer sessions than the digit pressed */
     /* In the VSCode webview, switching means bringing that session's terminal
      * up -- the page's own card click already does that, and the console is
      * read-only there because the webview's port proxy forwards only GET.
      * With a console already open the digit switches the console, as
      * everywhere else: that is the surface the user is looking at. */
     if (!state.session && IS_VSCODE && window.ctbFocusSession
-        && window.ctbFocusSession(item.name)) return;
+        && window.ctbFocusSession(item.name)) return true;
     if (item.name !== state.session) show(item.name, true);
+    return true;
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (sessionKey(e)) e.preventDefault();
   });
 
   /* Ctrl/Cmd+[ walks UP the rail one session at a time and Ctrl/Cmd+] walks
@@ -3998,7 +4255,7 @@
   /* Cmd/Ctrl+Shift+Up / Down. Not the bracket keys: those already walk the
    * session rail, and Shift there means "urgent and important only". */
   document.addEventListener('keydown', function (e) {
-    if (!state.session || keysTaken()) return;
+    if (!state.session || e.defaultPrevented || keysTaken()) return;
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     if (e.isComposing || e.keyCode === 229) return;
     if (!accelHeld(e) || !e.shiftKey) return;
@@ -4011,18 +4268,6 @@
     } else {
       setStatus(dir < 0 ? '\ub9e8 \uc704' : '\ub9e8 \uc544\ub798 \u00b7 \uc790\ub3d9 \ub530\ub77c\uac00\uae30', 'var(--con-muted)');
     }
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (keysTaken()) return;
-    /* `code` names the physical key: a shifted US layout reports { and },
-     * and another layout may put something else on the cap entirely. */
-    var dir = e.code === 'BracketLeft' || e.key === '[' || e.key === '{' ? -1
-            : e.code === 'BracketRight' || e.key === ']' || e.key === '}' ? 1 : 0;
-    if (!dir) return;
-    if (!accelHeld(e)) return;
-    e.preventDefault();
-    walkSession(dir, e.shiftKey);
   });
 
   /* One step along the rail: the bracket keys and the input row's ‹ ›. */
@@ -4142,7 +4387,8 @@
     var left = state.session;
     var parked = left && el.input && el.input.value.trim() ? left : null;
     show(item.name, true);
-    if (parked) setStatus('초안 보관됨 · ' + parked.replace(/^claude[_-]/, ''), 'var(--con-warn)');
+    if (parked) setStatus('초안 보관됨 · ' + parked.replace(/^(?:claude|codex)[_-]/, '') +
+      ' · ' + agentLabel({name:parked}), 'var(--con-warn)');
   }
 
   /* The jump as a button. One factory for railSkip and 다음 so the two say
@@ -4164,35 +4410,26 @@
     if (e.target && e.target.closest && e.target.closest('#btn-next-idle')) jumpToFirstIdle();
   });
 
-  /* Ctrl/Cmd+Backslash. Korean layouts print the key as ₩, so it is picked
-   * up by `code`, with `key` as a fallback for a layout this does not
-   * know about. */
-  document.addEventListener('keydown', function (e) {
-    if (keysTaken()) return;
-    if (e.code !== 'Backslash' && e.key !== '\\' && e.key !== '|') return;
-    if (e.isComposing || e.keyCode === 229) return;
-    if (!accelHeld(e)) return;
-    e.preventDefault();
-    jumpToFirstIdle();
-  });
-
   /* Ctrl+` -- the 처리 순서 panel, open and shut, which is toggled often
    * enough to want a key. On `code`: Option+` on a Mac is a dead key whose
    * `key` is 'Dead', and a Korean layout may report something else. */
-  document.addEventListener('keydown', function (e) {
-    if (!state.session || keysTaken()) return;
-    if (e.code !== 'Backquote' && e.key !== '`') return;
-    if (e.isComposing || e.keyCode === 229) return;
-    if (!accelHeld(e) || e.shiftKey) return;
-    e.preventDefault();
-    toggleQueue();
-  });
+  function panelKey(e) {
+    if (!state.session || (e.code !== 'Backquote' && e.key !== '`' && e.key !== '~')) return false;
+    // Shift controls the side panel, including when focus is inside it.
+    if (e.shiftKey) {
+      if (e.metaKey || e.ctrlKey === e.altKey || !el.results) return false;
+      return e.repeat || el.results.togglePanel(true);
+    }
+    if (!accelHeld(e)) return false;
+    if (!e.repeat) toggleQueue();
+    return true;
+  }
 
   /* Ctrl/Cmd+; and Ctrl/Cmd+' -- the "이전 요청" and "끝으로" pills, from the
    * keyboard. Neighbours on the home row: back on the left, end on the right.
    * Bound on `code` like Backslash, `key` as the fallback. */
   document.addEventListener('keydown', function (e) {
-    if (!state.session || keysTaken()) return;
+    if (!state.session || keysTaken(true)) return;
     var back = e.code === 'Semicolon' || e.key === ';' || e.key === ':';
     var end = e.code === 'Quote' || e.key === "'" || e.key === '"';
     if (!back && !end) return;
@@ -4243,14 +4480,36 @@
    * request that is still refused is an error, never another retry. */
   var FORCE_ARM_MS = 3000;
   var forceArm = null;
+  var ignoreTrashUntil = 0;
 
-  function closeStep(r, forced) {
-    if (r.status === 200 && r.body.status === 'deleted') return 'deleted';
-    if (r.status === 409) {
-      if (r.body.check && r.body.check.is_worktree) return 'arm';
-      if (!forced) return 'force';
+  function paintTrash() {
+    if (!el.trash) return;
+    var ready = forceArm && forceArm.button && forceArm.name === state.session;
+    var label = ready ? (forceArm.worktree ? '워크트리를 휴지통으로 이동' : '현재 세션 강제 종료')
+                      : '현재 세션 종료';
+    el.trash.disabled = closing;
+    el.trash.toggleAttribute('data-armed', !!ready);
+    el.trash.setAttribute('aria-label', label);
+    el.trash.title = label + (ready ? ' · 3초 안에 다시 누르세요' : ' · 종료가 보류되면 한 번 더 눌러 강제 종료');
+  }
+
+  function clearCloseArm() {
+    if (forceArm) {
+      clearTimeout(forceArm.timer);
+      if (el.status && el.status.textContent === forceArm.message) setStatus('');
+      forceArm = null;
     }
-    return 'error';
+    paintTrash();
+  }
+
+  function closeStep(r, forced, fromButton) {
+    if (r.status === 200 && r.body.status === 'deleted') return 'deleted';
+    var check = r.body.check;
+    if (r.status !== 409 || r.body.status !== 'blocked' || !check ||
+        typeof check.is_worktree !== 'boolean') return 'error';
+    if (fromButton) return forced ? 'error' : 'arm';
+    if (check.is_worktree) return 'arm';
+    return forced ? 'error' : 'force';
   }
 
   /* allowWorktree=false on the automatic retry: it forces because the first
@@ -4267,48 +4526,64 @@
     });
   }
 
-  function closeSession() {
+  function closeSession(fromButton) {
     if (!state.session || closing || state.busy) return;
-    var name = state.session;
-    var forced = !!(forceArm && forceArm.name === name && Date.now() < forceArm.until);
-    forceArm = null;
+    // A double click on a clean session must not also delete its neighbour.
+    if (fromButton && Date.now() < ignoreTrashUntil) return;
+    var name = state.session, origin = visit;
+    var forced = !!(forceArm && forceArm.button === !!fromButton &&
+      forceArm.name === name && Date.now() < forceArm.until);
+    var allowWorktree = !forced || forceArm.worktree;
     var reasons = [];
     closing = true;
+    clearCloseArm();
     setStatus('닫는 중…', 'var(--con-muted)');
     function settle(r, wasForced) {
-      var step = closeStep(r, wasForced);
+      // Keyboard users retain the single-key close for a plain session.
+      // A button click must never escalate to force by itself.
+      var step = closeStep(r, wasForced, fromButton);
       if (step === 'force') {
         reasons = (r.body.check && r.body.check.reasons) || [];
         return postDelete(name, true, false).then(function (r2) { return settle(r2, true); });
       }
       closing = false;
+      paintTrash();
       if (step === 'deleted') {
+        if (fromButton) ignoreTrashUntil = Date.now() + 650;
         var next = neighbourAfterClose(sessionOrder(), name);
         dropFromOrders(name);
         delete state.drafts[name];
         saveDrafts();
+        if (state.session !== name) return;
         if (next) show(next.name, true); else hide();
+        if (state.prev === name) state.prev = null;
         if (reasons.length) {
           setStatus('닫음 · ' + name + ' · ' + reasons.join(' · ') + ' · 복원은 '
             + (IS_MAC ? 'Option' : 'Alt') + '+Shift+Q', 'var(--con-warn)');
         }
         return;
       }
-      if (state.session !== name) return;
+      if (state.session !== name || visit !== origin) return;
       if (step === 'arm') {
         var why = (r.body.check && r.body.check.reasons) || [];
-        forceArm = { name: name, until: Date.now() + FORCE_ARM_MS };
-        setStatus('닫기 보류 · ' + (why.join(' · ') || '안전하지 않음')
-          + ' · 3초 안에 한 번 더 누르면 워크트리를 휴지통으로 (7일간 '
-          + (IS_MAC ? 'Option' : 'Alt') + '+Shift+Q로 복원)', 'var(--con-warn)');
+        var worktree = !!r.body.check.is_worktree;
+        var action = worktree ? '워크트리를 휴지통으로 이동 (7일간 '
+          + (IS_MAC ? 'Option' : 'Alt') + '+Shift+Q로 복원)' : '세션 강제 종료';
+        var message = '종료 보류 · ' + (why.join(' · ') || name) + ' · 3초 안에 '
+          + (fromButton ? '휴지통을 ' : '') + '다시 누르면 ' + action;
+        forceArm = { name: name, button: !!fromButton, worktree: worktree, message: message,
+          until: Date.now() + FORCE_ARM_MS, timer: setTimeout(clearCloseArm, FORCE_ARM_MS) };
+        paintTrash();
+        setStatus(message, 'var(--con-warn)');
       } else if (r.status === 200) {
         setStatus('닫기 실패 · ' + (r.body.error || r.body.status || ''), 'var(--con-err)');
       } else {
         setStatus('닫기 실패 (' + r.status + ')', 'var(--con-err)');
       }
     }
-    postDelete(name, forced, true).then(function (r) { return settle(r, forced); }).catch(function () {
+    postDelete(name, forced, allowWorktree).then(function (r) { return settle(r, forced); }).catch(function () {
       closing = false;
+      paintTrash();
       if (state.session === name) setStatus('닫기 실패 · 네트워크', 'var(--con-err)');
     });
   }
@@ -4345,27 +4620,15 @@
     /* Restore works with the console closed as well; closing needs one open. */
     if (!e.shiftKey && !state.session) return;
     e.preventDefault();
+    if (e.repeat || e.isComposing || e.keyCode === 229) return;
     if (e.shiftKey) restoreSession(); else closeSession();
   });
 
-  /* Ctrl/Cmd+Tab bounces between the last two sessions, the way Alt+Tab does.
-   * It sits on the same modifier as the Ctrl+[ ] walk on purpose: moving between
-   * sessions is one gesture with the accelerator held down, and the hand never
-   * has to swap modifiers mid-thought to get back to where it was.
-   *
-   * A browser tab keeps this chord for its own tab switching and the page
-   * never sees it; an installed PWA window and the VSCode webview have no tab
-   * strip, so there it arrives. In a plain browser tab the Ctrl+[ ] walk is the
-   * one that always gets through. */
-  document.addEventListener('keydown', function (e) {
-    if (!state.session || keysTaken() || e.key !== 'Tab') return;
-    if (e.shiftKey || e.altKey) return;
-    if (!(e.ctrlKey || e.metaKey)) return;
-    if (e.isComposing || e.keyCode === 229) return;   /* the IME's key, not ours */
-    e.preventDefault();
-    if (!state.prev || state.prev === state.session) return;
-    show(state.prev, true);
-  });
+  /* Ctrl/Cmd+Tab bounces between the last two sessions. Browser tabs usually
+   * reserve this chord, so it mainly reaches the installed app and VSCode. */
+  function bounceSession() {
+    if (state.prev && state.prev !== state.session) show(state.prev, true);
+  }
 
   /* Shift+Tab sends a Tab to the pane from anywhere in the sheet, the prompt
    * box included -- one key that means the same thing wherever the caret is.
@@ -4405,7 +4668,7 @@
    * are typed), it is VoiceOver's modifier on a Mac, and the desktop takes
    * Ctrl+Alt+Tab, Ctrl+Alt+arrows and Ctrl+Alt+Escape before a page sees them.
    *
-   * So the modifier goes on the FIRST key only. Ctrl/Cmd+. arms, the next
+   * So the modifier goes on the FIRST key only. Ctrl+, arms, the next
    * plain key is sent to the session, and the arming ends there. The second
    * keystroke carries no modifier at all, which is why the whole set works --
    * y n 1-9, the arrows, Tab, Enter, Escape, Backspace -- with nothing at the
@@ -4435,7 +4698,7 @@
     armed = true;
     armTimer = setTimeout(function () { disarmSend(false, '\ud0a4 \uc804\uc1a1 \ucde8\uc18c\ub428'); }, ARM_MS);
     setStatus('\ub2e4\uc74c \ud55c \ud0a4\ub97c \uc138\uc158\uc73c\ub85c \ubcf4\ub0c5\ub2c8\ub2e4 \u00b7 \ucde8\uc18c\ub294 \ub2e4\uc2dc '
-      + (IS_MAC ? 'Cmd' : 'Ctrl') + '+.', 'var(--con-warn)');
+      + keysLabel(SHORTCUT_BY_ID['arm-send']), 'var(--con-warn)');
   }
 
   function disarmSend(quiet, why) {
@@ -4449,14 +4712,11 @@
   function sendArmed() { return armed; }
 
   function isArmChord(e) {
-    if (e.key !== '.' && e.code !== 'Period') return false;
-    return (IS_MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey;
+    return (e.key === ',' || e.code === 'Comma') && e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
   }
 
   document.addEventListener('keydown', function (e) {
-    if (!state.session || keysTaken() || quadMenuOpen()) return;
-    if (e.key !== '.' && e.code !== 'Period') return;
-    if (!(IS_MAC ? e.metaKey : e.ctrlKey) || e.shiftKey || e.altKey) return;
+    if (!state.session || !isArmChord(e) || e.defaultPrevented || keysTaken() || navigationBlocked()) return;
     if (e.isComposing || e.keyCode === 229 || e.repeat) return;
     e.preventDefault();
     /* A toggle: the same chord is how you change your mind, since Escape is
@@ -4483,7 +4743,7 @@
      * handler below would re-arm on the same press, and the toggle would
      * never turn anything off. */
     if (e.ctrlKey || e.metaKey || e.altKey) {
-      if (!isArmChord(e)) disarmSend(true);
+      if (!isArmChord(e)) disarmSend(false);
       return;
     }
     if (e.repeat) { e.preventDefault(); return; }
@@ -4496,7 +4756,7 @@
       setStatus('\ubcf4\ub0bc \uc218 \uc5c6\ub294 \ud0a4\uc785\ub2c8\ub2e4 \u2014 \ucde8\uc18c\ub428', 'var(--con-warn)');
       return;
     }
-    sendKey(name, (IS_MAC ? 'Cmd' : 'Ctrl') + '+. \u2192 ' + name);
+    sendKey(name, keysLabel(SHORTCUT_BY_ID['arm-send']) + ' \u2192 ' + name);
   }, true);
 
   /* Alt-tabbing away with the console armed would leave the next key typed on
@@ -4529,21 +4789,21 @@
   /* Pure, so it can be tested without a DOM. */
   function matchSessions(list, query) {
     var q = String(query || '').trim().toLowerCase();
+    var agent = /^(codex|claude|bash)(?:\s+|:\s*)/.exec(q);
+    if (agent) {
+      list = list.filter(function (item) { return agentLabel(item).toLowerCase() === agent[1]; });
+      q = q.slice(agent[0].length);
+    }
     if (!q) return list.slice();
     var scored = [];
     list.forEach(function (item, index) {
-      /* The dashboard strips the shared claude_ prefix when it builds a label;
-       * falling back to the raw name has to strip it too, or the fallback
-       * behaves differently from every other row. Only the fallback -- a
-       * project genuinely called claude-ops keeps its name. */
+      /* Only strip an agent prefix from a raw tmux name. A genuine
+       * project label such as claude-ops keeps its whole name. */
+      var name = String(item.name || '').toLowerCase().replace(/^(?:claude|codex)[_-]/, '');
       var label = (item.label
         ? String(item.label)
-        : String(item.name || '').replace(/^claude[_-]/, '')).toLowerCase();
+        : name).toLowerCase();
       var branch = String(item.branch || '').toLowerCase();
-      /* Every tmux session here is named claude_<something>, so matching the
-       * raw name made 'c', 'cl', 'cla'... match all seventy of them. The
-       * prefix carries no information; strip it before searching. */
-      var name = String(item.name || '').toLowerCase().replace(/^claude[_-]/, '');
       /* What the session is working on -- the board's own description of it
        * and the last prompt it was given. The board's search box read these
        * too, and it is gone; a search that can only match the name cannot
@@ -4634,7 +4894,8 @@
     input.setAttribute('aria-expanded', 'true');
     input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-controls', 'ctb-search-list');
-    input.placeholder = '\uc138\uc158 \uac80\uc0c9 (\u2191\u2193 \uc120\ud0dd \u00b7 Enter \uc774\ub3d9 \u00b7 Esc \ub2eb\uae30)';
+    input.placeholder = '세션 검색';
+    input.title = '모델별 검색 · codex:세션명 / claude:세션명';
     input.style.cssText = [
       'width:100%', 'box-sizing:border-box', 'padding:12px 14px',
       'background:var(--con-well)', 'color:var(--con-text)', 'border:0',
@@ -4727,12 +4988,17 @@
     search.catalog = null;
     /* Give the caret back to the box the user was typing in -- unless the
      * find bar is up, where the caret belongs to the query. */
-    if (findOpen()) { fnd.input.focus(); return; }
-    if (el.input && state.session) { el.input.focus(); return; }
     var name = search.opener;
     var node = search.openerEl;
     search.opener = null;
     search.openerEl = null;
+    if (findOpen()) { fnd.input.focus(); return; }
+    if (el.input && state.session) {
+      if (node && node.closest && node.closest('#ctb-questions') && !node.disabled && node.getClientRects().length) {
+        node.focus({preventScroll:true});
+      } else el.input.focus();
+      return;
+    }
     /* focus() on a node that is not displayed is a no-op that reports
      * nothing, and the board hides cards its age filter has aged out -- so
      * "did it land" has to be asked, not assumed. Otherwise Escape leaves the
@@ -4802,21 +5068,7 @@
       'flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
     text.textContent = item.branch
       ? item.label + ' \u2387' + item.branch : item.label;
-    /* The label strips claude_ and codex_ alike, so claude_main and
-     * codex_main both read "main". Claude stays unmarked, as on the board
-     * card; only Codex is tagged -- before the name, where truncation
-     * cannot cut it off. */
-    if (isCodexSession(item.name)) {
-      var tag = document.createElement('span');
-      tag.setAttribute('data-agent-tag', '');
-      tag.setAttribute('aria-hidden', 'true');
-      tag.textContent = 'codex';
-      tag.style.cssText =
-        'font-size:10px;font-weight:600;color:#10b981;flex-shrink:0;' +
-        'border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.10);' +
-        'padding:0 6px;border-radius:99px;';
-      row.appendChild(tag);
-    }
+    row.appendChild(agentTag(item, 18));
     row.appendChild(text);
 
     if (item.name === state.session) {
@@ -4880,7 +5132,7 @@
    * old label at a comma loses whatever else was in it. */
   function paintRowWho(row, item) {
     var who = item.branch ? item.label + ' \uc6cc\ud06c\ud2b8\ub9ac ' + item.branch : item.label;
-    if (isCodexSession(item.name)) who += ' codex';
+    who += ' ' + agentLabel(item);
     if (item.name === state.session) who += ', \ud604\uc7ac \uc5f4\ub9b0 \uc138\uc158';
     row.setAttribute('data-who', who);
   }
@@ -5131,40 +5383,43 @@
 
   /* --- tail ------------------------------------------------------------- */
 
-  function copyText(text, okLabel) {
-    if (!text) return;
+  async function writePlain(value, current) {
+    // Pass a pending read to the clipboard inside the click on WebKit.
+    if (typeof value !== 'string' && window.ClipboardItem && navigator.clipboard?.write) {
+      var blob = value.then(function (text) { return new Blob([text], {type:'text/plain'}); });
+      blob.catch(function () {}); // A denied write may never consume the blob.
+      try {
+        await navigator.clipboard.write([new window.ClipboardItem({'text/plain':blob})]);
+        return true;
+      } catch (_) { /* Retry with the same validated text below. */ }
+    }
+    var text = typeof value === 'string' ? value : await value;
+    if (!current()) return false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return true; }
+      catch (_) { if (!current()) return false; }
+    }
+    // Plain HTTP on the tailnet has no navigator.clipboard.
+    return legacyCopy(text);
+  }
 
-    /* The dashboard is served over plain http on the tailnet, where
-     * navigator.clipboard does not exist (secure-context only). The legacy
-     * textarea + execCommand path is the one that actually works here; the
-     * async API is tried first for any future https deployment. */
-    function report(ok) {
+  function copyText(text, okLabel, current) {
+    if (!text) return;
+    writePlain(text, current).then(function (ok) {
+      if (!current()) return;
       setStatus(ok ? okLabel : '\ubcf5\uc0ac \uc2e4\ud328 \u2014 \uae38\uac8c \ub20c\ub7ec \uc9c1\uc811 \uc120\ud0dd\ud558\uc138\uc694',
                 ok ? 'var(--con-ok)' : 'var(--con-warn)');
-    }
-
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        function () { report(true); },
-        function () { report(legacyCopy(text)); }
-      );
-      return;
-    }
-    report(legacyCopy(text));
+    });
   }
 
-  function copyTail() {
-    copyText(state.lines ? cleanLines(state.lines.slice()) : '',
-             '\ud654\uba74 \ub0b4\uc6a9 \ubcf5\uc0ac\ub428');
-  }
-
-  /* --- last answer, with formatting ---------------------------------------- */
+  /* --- answer, with formatting ------------------------------------------- */
 
   /* A tap whose copy could not complete (no ClipboardItem and the copy event
    * refused without a fresh gesture) keeps what it fetched, so the next tap
    * can copy with no await in between. */
   var ANSWER_TTL_MS = 30000;
   var answerCache = null;
+  var answerWrite = 0;
 
   function answerCached() {
     if (answerCache && answerCache.session === state.session &&
@@ -5207,7 +5462,7 @@
   }
 
   function fetchAnswer(session) {
-    return fetch('/api/sessions/' + encodeURIComponent(session) + '/answer', { cache: 'no-store' })
+    return fetch(api('/api/sessions/' + encodeURIComponent(session) + '/answer'), { cache: 'no-store' })
       .then(function (r) {
         return r.json().then(function (j) {
           if (!r.ok || j.error) throw new Error(j.error || '\ub2f5\ubcc0\uc744 \ubd88\ub7ec\uc624\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4');
@@ -5224,43 +5479,64 @@
     var session = state.session;
     if (!session) return;
     var useItem = !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write);
-    var cached = answerCached();
-    if (cached) {
-      var a = cached.a;
-      if (useItem) {
-        navigator.clipboard.write([new window.ClipboardItem({
-          'text/html': new Blob([a.html], { type: 'text/html' }),
-          'text/plain': new Blob([a.markdown], { type: 'text/plain' }),
-        })]).then(function () { answerDone(a); }, function () { answerRetry(a); });
-      } else if (copyViaEvent(a)) {
-        answerDone(a);
-      } else {
-        answerRetry(a);
-      }
-      return;
+    var reading = el.results && el.tail.inert;
+    var result = reading && el.results.visibleAnswer();
+    // A pending or still-loading turn must never copy a different result.
+    if (reading && !result) return;
+    var serial = ++answerWrite, origin = visit;
+    function current() {
+      if (serial !== answerWrite || origin !== visit || state.session !== session) return false;
+      if (!result) return !(el.results && el.tail.inert);
+      var visible = el.results.visibleAnswer();
+      return !!visible && visible.id === result.id && visible.version === result.version;
     }
-    var fetched = fetchAnswer(session);
+    function done(a) { if (current()) answerDone(a); }
+    function fail(err) { if (current()) answerFail(err); }
+    function fallback(a) {
+      if (!current()) return;
+      if (copyViaEvent(a)) answerDone(a);
+      else if (result) copyText(a.markdown, '보고 있는 답변 복사됨', current);
+      else answerRetry(a);
+    }
+    var cached = !reading && answerCached();
+    if (result || cached) {
+      var a = result ? {markdown:result.answer, html:result.html || ''} : cached.a;
+      if (useItem && a.html) {
+        try {
+          return navigator.clipboard.write([new window.ClipboardItem({
+            'text/html': new Blob([a.html], { type: 'text/html' }),
+            'text/plain': new Blob([a.markdown], { type: 'text/plain' }),
+          })]).then(function () { done(a); }, function () { fallback(a); });
+        } catch (_) { /* This browser may reject rich formats synchronously. */ }
+      }
+      return fallback(a);
+    }
+    var fetched = fetchAnswer(session).then(function (data) {
+      if (!current()) throw new Error('복사 대상이 변경되었습니다.');
+      return data;
+    });
     if (useItem) {
       /* write() goes out inside the click, before the fetch has answered:
        * iOS Safari ties the clipboard to the gesture, and the blobs are
        * promises of the answer. */
-      var item = new window.ClipboardItem({
+      var formats = {
         'text/html': fetched.then(function (a) { return new Blob([a.html], { type: 'text/html' }); }),
         'text/plain': fetched.then(function (a) { return new Blob([a.markdown], { type: 'text/plain' }); }),
-      });
-      navigator.clipboard.write([item]).then(
-        function () { fetched.then(answerDone); },
-        function (err) { fetched.then(answerRetry, function () { answerFail(err); }); }
-      );
-      fetched.catch(answerFail);
-      return;
+      };
+      // A denied write may never consume the promises passed to ClipboardItem.
+      Promise.all(Object.values(formats)).catch(fail);
+      try {
+        return navigator.clipboard.write([new window.ClipboardItem(formats)]).then(
+          function () { return fetched.then(done, fail); },
+          function () { return fetched.then(function (a) { if (current()) answerRetry(a); }, fail); }
+        );
+      } catch (_) { /* fall back to the copy event */ }
     }
-    fetched.then(function (a) {
-      if (copyViaEvent(a)) answerDone(a); else answerRetry(a);
-    }, answerFail);
+    fetched.then(fallback, fail);
   }
 
   function legacyCopy(text) {
+    var origin = document.activeElement;
     var ta = document.createElement('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');
@@ -5277,6 +5553,7 @@
       ok = false;
     }
     document.body.removeChild(ta);
+    if (origin && origin.isConnected) origin.focus({preventScroll:true});
     return ok;
   }
 
@@ -5776,7 +6053,131 @@
   var CODEX_MENU_RE = /^\u203a[\s\u00a0]*\d+\.[\s\u00a0]/;
 
   function isCodexSession(name) {
-    return /^codex[_-]/.test(name || '');
+    return /^codex(?:[_-]|$)/.test(name || '');
+  }
+
+  function agentLabel(item) {
+    if (item.shell) return 'bash';
+    return isCodexSession(item.name) ? 'Codex' : 'Claude';
+  }
+
+  function agentTag(item, size) {
+    var tag = document.createElement('span');
+    var label = agentLabel(item);
+    tag.className = 'con-agent-tag';
+    tag.setAttribute('data-agent-tag', label.toLowerCase());
+    tag.title = label;
+    if (item.shell) tag.textContent = label;
+    else {
+      tag.setAttribute('role', 'img');
+      tag.setAttribute('aria-label', label);
+      tag.appendChild(icon(label.toLowerCase(), size || 16));
+    }
+    return tag;
+  }
+
+  function currentAgent() { return isCodexSession(state.session) ? 'codex' : 'claude'; }
+
+  var openingPeer = null;
+  function paintAgents() {
+    if (!el.agents || !state.session) return;
+    var all = catalogMap(), here = all[state.session];
+    var current = agentLabel(here || {name:state.session});
+    if (el.activeAgent.title !== current) {
+      el.activeAgent.title = current;
+      el.activeAgent.setAttribute('data-active-agent', current.toLowerCase());
+      el.activeAgent.setAttribute('data-agent-label', current);
+      el.activeAgent.setAttribute('aria-label', '현재 ' + current + ' 세션');
+      el.activeAgent.replaceChildren(current === 'bash' ? current : icon(current.toLowerCase(), 23));
+    }
+    var on = /^(codex|claude)_/.test(state.session) && !(here && here.shell);
+    el.agents.style.display = on ? 'flex' : 'none';
+    if (!on) return;
+    Array.prototype.forEach.call(el.agents.children, function (b) {
+      var agent = b.getAttribute('data-switch-agent');
+      var name = state.session.replace(/^[^_]+/, agent);
+      var active = agent === currentAgent(), target = all[name];
+      var label = agentLabel({name: name});
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      b.disabled = active || !!openingPeer || !!(target && target.shell);
+      b.firstChild.textContent = active ? '' : openingPeer ? '…' : target ? '' : '+';
+      var action = active ? '현재 ' + label + ' 세션' : label + (target ? ' 세션으로 전환' : ' 세션 시작');
+      b.setAttribute('aria-label', action);
+      b.setAttribute('data-agent-label', action);
+      b.title = active ? '현재 ' + label + ' 세션'
+        : target && target.shell ? 'bash 전용 세션입니다'
+        : label + (target ? ' 세션으로 전환 · ' + stateText(target.state) : ' 세션 시작') +
+          ' (' + keysLabel(SHORTCUT_BY_ID['switch-agent']) + ')' +
+          ' · 같은 작업 폴더를 사용합니다. 대화와 초안은 따로 유지됩니다.';
+      if (b.disabled) b.removeAttribute('aria-keyshortcuts');
+      else b.setAttribute('aria-keyshortcuts', 'Control+Shift+Tab Alt+Shift+\\');
+    });
+  }
+
+  function offerPeerAnswer(from, to) {
+    var label = agentLabel({name: from});
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('data-peer-answer', '');
+    button.textContent = label + ' 답변 → 초안';
+    button.title = label + '의 마지막 답변을 현재 초안 끝에 추가합니다. 전송 전에 검토하세요.';
+    button.onclick = function () {
+      if (state.session !== to || isShellSession(from) || isShellSession(to)) return;
+      button.disabled = true;
+      button.textContent = '답변 가져오는 중…';
+      fetchAnswer(from).then(function (answer) {
+        // Only this visit owns the offer, even after a quick round trip.
+        if (!button.isConnected || state.session !== to || isShellSession(to)) return;
+        if (!answer.markdown) throw new Error('가져올 답변이 없습니다.');
+        var intro = '[' + label + (answer.streaming ? ' 작성 중인 답변' : ' 마지막 답변') + ']';
+        el.input.value += (el.input.value ? '\n\n' : '') + intro + '\n' + answer.markdown + '\n\n';
+        el.input.dispatchEvent(new Event('input', {bubbles:true}));
+        button.remove();
+        if (!keysTaken()) el.input.focus();
+        setStatus('초안에 추가했습니다. 확인 후 전송하세요.', 'var(--con-ok)');
+      }).catch(function (error) {
+        if (!button.isConnected || state.session !== to) return;
+        button.disabled = false;
+        button.textContent = label + ' 답변 → 초안';
+        answerFail(error);
+      });
+    };
+    el.peerSlot.appendChild(button);
+  }
+
+  function switchAgent(agent) {
+    var name = state.session;
+    if (!name || openingPeer || agent === currentAgent() || isShellSession(name)) return;
+    var all = catalogMap(), peer = name.replace(/^[^_]+/, agent);
+    if (all[peer] && all[peer].shell) return;
+    function go() {
+      if (window.ctbNewSession) window.ctbNewSession.rememberAgent(agent);
+      show(peer, true);
+      offerPeerAnswer(name, peer);
+      if (all[name] && all[name].state === 'working') {
+        setStatus(agentLabel(all[name]) + '도 같은 폴더에서 작업 중입니다.', 'var(--con-warn)');
+      }
+    }
+    if (all[peer] && all[name] && all[name].path &&
+        all[name].path === all[peer].path) {
+      go();
+      return;
+    }
+    /* The server resolves the actual checkout and can only start its peer.
+     * A later visit (even back to this session) must win a slow start. */
+    var request = openingPeer = {};
+    paintAgents();
+    window.ctbControl.send('/api/sessions/' + encodeURIComponent(name) + '/peer',
+      { method: 'POST' }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok || data.session !== peer) throw new Error(data.detail || '세션을 열지 못했습니다');
+        if (openingPeer === request) go();
+      });
+    }).catch(function (e) {
+      if (openingPeer === request) setStatus(e.message, 'var(--con-err)');
+    }).finally(function () {
+      if (openingPeer === request) { openingPeer = null; paintAgents(); }
+    });
   }
 
   function isCodexSubmitted(lines, i) {
@@ -5924,7 +6325,7 @@
 
   function fitKeys() {
     var tray = el.keys, more = el.keysMore;
-    if (!tray || !more) return;
+    if (!tray || !more || !tray.clientWidth) return;
     var buttons = [];
     var kids = tray.children;
     for (var i = 0; i < kids.length; i++) {
@@ -5956,7 +6357,8 @@
     var moreWidth = more.getBoundingClientRect().width;
     more.style.display = 'none';
 
-    var hidden = planKeys(widths, prios, gap, trayWidth, KEY_MAX_ROWS, moreWidth);
+    var rows = el.root.hasAttribute('data-short') ? 1 : KEY_MAX_ROWS;
+    var hidden = planKeys(widths, prios, gap, trayWidth, rows, moreWidth);
     hidden.forEach(function (idx) { buttons[idx].style.display = 'none'; });
     if (hidden.length) {
       more.style.display = '';
@@ -6377,6 +6779,7 @@
       frag.appendChild(div);
     });
     el.tail.appendChild(frag);
+    if (el.results) el.results.mapLines();
     paintMath();
     paintVisuals();
     paintPending();
@@ -6814,6 +7217,7 @@
 
   function resumeLive() {
     if (!state.session) return;
+    if (el.results) el.results.showLog();
     closeFind();
     /* Whether anything was polling BEFORE the thaw: unhold() restarts
      * the timer only when it was the hold that stopped it, and a timer
@@ -7122,6 +7526,7 @@
   }
 
   function gotoPrevPrompt() {
+    if (el.results && el.results.previous()) return;
     if (!state.session || !state.lines) return;
     /* Already loading towards one. A second press would bump walkAsk and
      * cancel the search it is waiting on. */
@@ -7257,6 +7662,7 @@
   function openFind() {
     build();
     if (!state.session) return;
+    if (el.results) el.results.showLog();
     /* The palette owns the keyboard when it is up, and two overlays claiming
      * Escape is how one press closed both. */
     closeSearch();
@@ -7470,6 +7876,7 @@
     if (!state.session) return;
     if (e.key !== 'f' && e.key !== 'F') return;
     if (!(IS_MAC ? e.metaKey : e.ctrlKey) || !e.shiftKey || e.altKey) return;
+    if (el.results && el.results.ownsKeys()) return;
     if (sheetOpen() || helpOpen() || e.defaultPrevented) return;
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
@@ -7486,7 +7893,7 @@
    * input box as a draft, appended at the caret, and nothing is sent: the
    * transcript can be wrong, and Enter is the check. */
   var stt = { rec: null, stream: null, chunks: [], startedAt: 0, holding: false,
-              enabled: false, busy: false, tick: null,
+              enabled: false, busy: false, tick: null, target: null,
               audio: null, raf: 0, level: 0, quiet: false,
               peak: 0, metered: false,
               cap: null, wake: null, wakePending: false,
@@ -7500,11 +7907,22 @@
    * and it is the honest answer to "is my voice going in", which a canned
    * pulse cannot give. A mic that is connected but dead (a bad earbud) shows
    * a flat ring, and after a second of that the status line says so. */
+  function activeMic() { return stt.target ? stt.target.button : el.mic; }
+
+  function micStatus(text, color) {
+    if (!stt.target || !stt.target.question) return setStatus(text, color);
+    var notice = el.root.querySelector('[data-mic-status]');
+    notice.hidden = !text;
+    notice.style.color = color || 'var(--con-muted)';
+    notice.textContent = text;
+  }
+
   function micLevelStart(stream) {
+    var button = activeMic();
     micLevelStop();
     stt.metered = false;
     var Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx || !el.mic) return;
+    if (!Ctx || !button) return;
     var ctx;
     try { ctx = new Ctx(); } catch (e) { return; }
     if (ctx.resume) { try { ctx.resume(); } catch (e) { /* already running */ } }
@@ -7517,8 +7935,7 @@
     stt.audio = ctx;
     stt.quiet = false;
     stt.peak = 0;
-    stt.metered = true;
-    el.mic.setAttribute('data-level', '');   /* stands down the canned pulse */
+    button.setAttribute('data-level', '');   /* stands down the canned pulse */
 
     var buf = new Uint8Array(analyser.fftSize);
     var loudAt = Date.now();
@@ -7535,11 +7952,13 @@
       stt.level = level;
       if (level > stt.peak) stt.peak = level;
       if (level > 0.12) loudAt = Date.now();
-      stt.quiet = Date.now() - loudAt > 1500;
-      if (el.mic) {
-        el.mic.style.boxShadow = '0 0 0 ' + (2 + level * 12).toFixed(1) + 'px rgba(239,68,68,' +
-          (0.15 + level * 0.35).toFixed(2) + ')';
-      }
+      // The recorder can already hold speech while a cold Web Audio graph
+      // still returns zeros. Require samples for at least half the clip
+      // before using a flat meter as evidence of silence.
+      stt.metered = ctx.currentTime * 1000 >= (performance.now() - stt.recAt) / 2;
+      stt.quiet = stt.metered && Date.now() - loudAt > 1500;
+      button.style.boxShadow = '0 0 0 ' + (2 + level * 12).toFixed(1) + 'px rgba(239,68,68,' +
+        (0.15 + level * 0.35).toFixed(2) + ')';
       stt.raf = requestAnimationFrame(frame);
     };
     stt.raf = requestAnimationFrame(frame);
@@ -7549,7 +7968,8 @@
     if (stt.raf) { cancelAnimationFrame(stt.raf); stt.raf = 0; }
     if (stt.audio) { try { stt.audio.close(); } catch (e) { /* already */ } stt.audio = null; }
     stt.level = 0; stt.quiet = false;
-    if (el.mic) { el.mic.style.boxShadow = ''; el.mic.removeAttribute('data-level'); }
+    var button = activeMic();
+    if (button) { button.style.boxShadow = ''; button.removeAttribute('data-level'); }
   }
 
   /* Neither recording nor transcribing showed the clock running, so a long
@@ -7559,8 +7979,8 @@
     micTickStop();
     var paintMicTick = function () {
       var secs = ((Date.now() - since) / 1000).toFixed(1);
-      if (stt.quiet) { setStatus('소리가 안 들어옵니다 · 마이크 확인 · ' + secs + '초', 'var(--con-warn)'); return; }
-      setStatus(label + ' · ' + secs + '초', color);
+      if (stt.quiet) { micStatus('소리가 안 들어옵니다 · 마이크 확인 · ' + secs + '초', 'var(--con-warn)'); return; }
+      micStatus(label + ' · ' + secs + '초', color);
     };
     paintMicTick();
     stt.tick = setInterval(paintMicTick, 100);
@@ -7571,13 +7991,14 @@
   }
 
   function micPhase(phase) {
-    if (!phase) micTickStop();
+    if (!phase) { micTickStop(); stt.busy = false; }
     if (phase !== 'recording') micLevelStop();
-    if (!el.mic) return;
-    el.mic.removeAttribute('data-listening');
-    el.mic.removeAttribute('data-transcribing');
-    if (phase === 'recording') el.mic.setAttribute('data-listening', '');
-    if (phase === 'transcribing') el.mic.setAttribute('data-transcribing', '');
+    var button = activeMic();
+    if (!button) return;
+    button.removeAttribute('data-listening');
+    button.removeAttribute('data-transcribing');
+    if (phase === 'recording') button.setAttribute('data-listening', '');
+    if (phase === 'transcribing') button.setAttribute('data-transcribing', '');
   }
 
   function sttAvailable() {
@@ -7591,6 +8012,7 @@
       .then(function (cfg) {
         stt.enabled = !!(cfg && cfg.enabled);
         if (el.mic) el.mic.style.display = sttAvailable() ? '' : 'none';
+        if (el.questionMic) el.questionMic.hidden = !sttAvailable();
       })
       .catch(function () { /* no mic, no harm */ });
   }
@@ -7645,8 +8067,12 @@
     wakeDrop(lock);
   }
 
-  function sttStart() {
+  function sttStart(button) {
     if (stt.rec || stt.busy || !state.session) return;
+    cancelBrief();
+    if (el.results) el.results.pauseSpeech();
+    var target = stt.target = {button:button, question:button === el.questionMic};
+    if (target.question) noteDraft();
     stt.busy = true;
     /* Monotonic stamps for the per-phase breakdown: on a phone it is not
      * obvious whether the wait is the mic opening, the recorder closing, the
@@ -7658,17 +8084,22 @@
      * browser cannot say. */
     try {
       navigator.permissions.query({ name: 'microphone' }).then(function (p) {
-        stt.firstGrant = p.state !== 'granted';
+        if (target === stt.target) stt.firstGrant = p.state !== 'granted';
       }).catch(function () { /* unsupported name */ });
     } catch (e) { /* no permissions API */ }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      if (target !== stt.target) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        return;
+      }
       stt.busy = false;
+      stt.stream = stream;
       stt.micOpenMs = performance.now() - stt.pressAt;
       var mime = sttMime();
       var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      stt.rec = rec; stt.stream = stream; stt.chunks = []; stt.startedAt = Date.now();
+      stt.rec = rec; stt.chunks = []; stt.startedAt = Date.now();
       rec.addEventListener('dataavailable', function (e) {
-        if (e.data && e.data.size) stt.chunks.push(e.data);
+        if (stt.rec === rec && e.data && e.data.size) stt.chunks.push(e.data);
       });
       rec.addEventListener('stop', sttFinish);
       rec.start();
@@ -7686,9 +8117,11 @@
       if (navigator.vibrate) { try { navigator.vibrate(15); } catch (e) { /* no haptics */ } }
       micTick('듣는 중', 'var(--con-err)', stt.startedAt);
     }).catch(function (err) {
-      stt.busy = false;
+      if (stt.target !== target) return;
+      sttRelease();
+      micPhase('');
       var denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
-      setStatus(denied ? '마이크 권한이 거부됨' : '마이크를 열 수 없음', 'var(--con-err)');
+      micStatus(denied ? '마이크 권한이 거부됨' : '마이크를 열 수 없음', 'var(--con-err)');
     });
   }
 
@@ -7706,9 +8139,12 @@
    * that is no longer in front of the user. */
   function sttAbort() {
     var rec = stt.rec;
-    if (!rec) return;
+    if (!stt.target) return;
     micPhase('');
+    if (stt.target.question) micStatus('');
+    stt.target = null;
     stt.holding = false;
+    if (!rec) return;
     rec.removeEventListener('stop', sttFinish);
     if (rec.state !== 'inactive') { try { rec.stop(); } catch (e) { /* already */ } }
     sttRelease();
@@ -7724,6 +8160,7 @@
   function sttFinish() {
     var rec = stt.rec;
     if (!rec) return;
+    var target = stt.target;
     var mime = rec.mimeType || sttMime() || 'audio/webm';
     var blob = new Blob(stt.chunks, { type: mime });
     var held = Date.now() - stt.startedAt;
@@ -7741,7 +8178,7 @@
     if (typeof stt.firstGrant === 'boolean') timing.first_grant = stt.firstGrant;
     sttRelease();
     /* A brush of the key, or a clip too short to hold a word. */
-    if (held < 400 || blob.size < 1200) { micPhase(''); setStatus('', ''); return; }
+    if (held < 400 || blob.size < 1200) { micPhase(''); micStatus('', ''); return; }
     /* Silence still costs a full round trip to the transcriber -- ten seconds
      * of waiting, and the money, to be told nothing was said. The meter
      * already knows: if it ran and never saw a peak worth a syllable, answer
@@ -7749,13 +8186,16 @@
      * clip is only dropped when the meter actually ran. */
     if (stt.metered && stt.peak < 0.10) {
       micPhase('');
-      setStatus('소리가 안 들어왔습니다 · 전송 안 함', 'var(--con-warn)');
+      micStatus('소리가 안 들어왔습니다 · 전송 안 함', 'var(--con-warn)');
       return;
     }
+    stt.busy = true;
     micPhase('transcribing');
     micTick('전사 중', 'var(--con-warn)', Date.now());
     var sentAt = performance.now();
-    window.ctbControl.send('/api/stt?session=' + encodeURIComponent(forSession), {
+    // A side conversation has its own context. Do not use live terminal
+    // terms as transcription hints for the question about an older result.
+    window.ctbControl.send('/api/stt?session=' + encodeURIComponent(forSession) + (target.question ? '&hints=0' : ''), {
       method: 'POST', body: blob, headers: { 'Content-Type': mime },
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
@@ -7763,17 +8203,26 @@
         return { status: res.status, body: body };
       });
     }).then(function (r) {
+      if (stt.target !== target) return;
       micPhase('');
       if (state.session !== forSession) return;   /* switched away meanwhile */
       if (r.status !== 200) {
         sttReportTiming(timing, null, null, 'http_' + r.status);
-        setStatus('전사 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
+        micStatus('전사 실패 (' + r.status + ')' + (r.body.detail ? ' · ' + String(r.body.detail).slice(0, 80) : ''), 'var(--con-err)');
         return;
       }
       var text = (r.body.text || '').trim();
       if (!text) {
         sttReportTiming(timing, r.body.server_ms, null, 'empty');
-        setStatus('들리는 말이 없음', 'var(--con-warn)');
+        micStatus('들리는 말이 없음', 'var(--con-warn)');
+        return;
+      }
+      if (target.question) {
+        var box = el.root.querySelector('#ctb-questions textarea');
+        if (box.disabled || box.readOnly) return;
+        if (!sttDraft(text, box)) { micStatus('질문 길이 제한을 초과했습니다.', 'var(--con-warn)'); return; }
+        micStatus('질문 초안에 추가했습니다. 확인 후 보내세요.', 'var(--con-ok)');
+        sttReportTiming(timing, r.body.server_ms, null, 'ok');
         return;
       }
       sttDraft(text);
@@ -7787,10 +8236,11 @@
       setStatus(draftMsg, 'var(--con-ok)');
       sttReportTiming(timing, r.body.server_ms, draftMsg, 'ok');
     }).catch(function () {
+      if (stt.target !== target) return;
       micPhase('');
       if (timing.request_ms === undefined) timing.request_ms = performance.now() - sentAt;
       sttReportTiming(timing, null, null, 'network');
-      if (state.session === forSession) setStatus('전사 실패 · 네트워크', 'var(--con-err)');
+      if (state.session === forSession) micStatus('전사 실패 · 네트워크', 'var(--con-err)');
     });
   }
 
@@ -7834,8 +8284,8 @@
   /* Into the box at the caret, with a space where two pieces of text meet,
    * saved as the session's draft like typed text, and flashed so the eye
    * finds it. Never submitted. */
-  function sttDraft(text) {
-    var box = el.input;
+  function sttDraft(text, box) {
+    box = box || el.input;
     if (!box) return;
     var v = box.value;
     var a = typeof box.selectionStart === 'number' ? box.selectionStart : v.length;
@@ -7843,9 +8293,15 @@
     var before = v.slice(0, a), after = v.slice(b);
     if (before && !/\s$/.test(before)) text = ' ' + text;
     if (after && !/^\s/.test(after)) text = text + ' ';
+    if (box.maxLength > 0 && before.length + text.length + after.length > box.maxLength) return false;
     box.value = before + text + after;
     var caret = before.length + text.length;
     try { box.setSelectionRange(caret, caret); } catch (e) { /* not focusable yet */ }
+    if (box !== el.input) {
+      box.dispatchEvent(new Event('input', {bubbles:true}));
+      box.focus({preventScroll:true});
+      return true;
+    }
     if (state.session) { state.drafts[state.session] = box.value; saveDrafts(); }
     box.classList.remove('con-flash');
     void box.offsetWidth;
@@ -7864,13 +8320,14 @@
       e.preventDefault();
       pressedAt = Date.now();
       if (stt.rec) { sttStop(); pressedAt = 0; return; }   /* tap-toggle: second tap stops */
+      if (stt.busy) return;
       stt.holding = true;
       /* The release must reach us even if the thumb drifts off the key while
        * talking; capture makes pointerup ours wherever it lands. */
       if (btn.setPointerCapture && e.pointerId != null) {
         try { btn.setPointerCapture(e.pointerId); } catch (err) { /* mouse without capture */ }
       }
-      sttStart();
+      sttStart(btn);
     });
     /* Keep the caret -- and the soft keyboard -- in the box. A button press
      * blurs the textarea on iOS unless the touch is claimed here, and the
@@ -7878,17 +8335,21 @@
     btn.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
     btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
     var up = function () {
-      if (!stt.holding) return;
+      if (!stt.holding || activeMic() !== btn) return;
       stt.holding = false;
       /* A short press is a toggle: leave it recording until the next tap. */
       if (Date.now() - pressedAt < 350) {
-        setStatus('녹음 중 · 탭하면 정지', 'var(--con-err)');
+        micStatus('녹음 중 · 탭하면 정지', 'var(--con-err)');
         return;
       }
       sttStop();
     };
     btn.addEventListener('pointerup', up);
     btn.addEventListener('pointercancel', up);
+    btn.addEventListener('click', function (e) {
+      if (e.detail !== 0) return;
+      if (stt.rec) sttStop(); else sttStart(btn);
+    });
     btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
 
@@ -7905,14 +8366,21 @@
     if (phase === 'speaking') btn.setAttribute('data-speaking', '');
   }
 
+  function koreanVoices() {
+    try {
+      return (window.speechSynthesis.getVoices() || []).filter(function (voice) {
+        return /^ko(?:[-_]|$)/i.test(voice.lang || ''); // kok is Konkani
+      });
+    } catch (_) { return []; }
+  }
+
   /* Best Korean voice: premium, then enhanced, then whatever comes first.
    * iOS lists the compact Yuna ahead of the downloaded ones. */
-  function koVoice() {
-    var voices = window.speechSynthesis.getVoices() || [];
+  function koVoice(voices) {
+    voices = voices || koreanVoices();
     var best = null, bestRank = -1;
     for (var i = 0; i < voices.length; i++) {
       var v = voices[i];
-      if (!/^ko/i.test(v.lang || '')) continue;
       var id = String(v.voiceURI || ''), name = String(v.name || '');
       var rank = (/\.premium\./.test(id) || /premium|프리미엄/i.test(name)) ? 2
         : (/\.enhanced\./.test(id) || /enhanced|향상/i.test(name)) ? 1 : 0;
@@ -7921,22 +8389,27 @@
     return best;
   }
 
+  function cancelBrief() {
+    if (!listenState.busy && !listenState.speaking) return;
+    listenState.seq++;
+    if (listenState.ctl) listenState.ctl.abort();
+    listenState.ctl = null;
+    if (listenState.speaking) window.speechSynthesis.cancel();
+    listenState.busy = listenState.speaking = false;
+    listenPhase(el.listen, '');
+  }
+
   function listenToggle(btn) {
-    var synth = window.speechSynthesis;
-    if (listenState.speaking) {
-      synth.cancel();
-      listenState.speaking = false;
-      listenPhase(btn, '');
+    if (stt.busy || stt.rec) { micStatus('녹음을 마친 뒤 들을 수 있습니다.', 'var(--con-warn)'); return; }
+    if (el.results && el.tail.inert) {
+      el.results.listen();
       return;
     }
-    if (listenState.busy) {
-      /* A second tap while waiting is "never mind". */
-      listenState.seq++;
-      if (listenState.ctl) listenState.ctl.abort();
-      listenState.ctl = null;
-      listenState.busy = false;
-      listenPhase(btn, '');
-      setStatus('요약 취소', 'var(--con-warn)');
+    if (el.results) el.results.pauseSpeech();
+    var synth = window.speechSynthesis;
+    if (listenState.speaking || listenState.busy) {
+      if (listenState.busy) setStatus('요약 취소', 'var(--con-warn)');
+      cancelBrief();
       return;
     }
     if (!state.session) return;
@@ -7983,7 +8456,11 @@
           u.lang = 'ko-KR';
           var v = koVoice();
           if (v) u.voice = v;
-          var done = function () { listenState.speaking = false; listenPhase(btn, ''); };
+          var done = function () {
+            if (listenState.seq !== mine) return;
+            listenState.speaking = false;
+            listenPhase(btn, '');
+          };
           u.onend = done;
           u.onerror = done;
           listenState.speaking = true;
@@ -8285,6 +8762,13 @@
     root.appendChild(overlay);
 
     var hasFiles = function (e) {
+      /* The side panel has no upload target. Dropping a document on a
+       * separate question must not attach it to the main prompt. */
+      if (e.target.closest && e.target.closest('#ctb-artifacts')) {
+        depth = 0;
+        overlay.style.display = 'none';
+        return false;
+      }
       var dt = e.dataTransfer;
       if (!dt) return false;
       var types = dt.types || [];
@@ -8396,6 +8880,8 @@
     /* The response can land after a switch; everything it touches is keyed to
      * the session the send was for, not to whatever is open when it returns. */
     var sent = state.session;
+    var answering = !shell && answerViewOpen(state.lines);
+    var receipt = !shell && !answering && el.results && el.results.beginPrompt(sent, text);
     /* Status belongs to the console it describes: if the user has switched
      * away by the time the answer lands, do not paint it over another
      * session's header. Alerts still fire -- a refusal is worth interrupting
@@ -8404,8 +8890,7 @@
       if (state.session === sent) setStatus(text, color);
     };
 
-    noteActed();
-    gazeReset();
+    noteSend();
     state.busy = true;
     el.send.disabled = true;
     say(shell ? 'bash로 전송 중…' : '전송 중…', 'var(--con-muted)');
@@ -8440,12 +8925,16 @@
       .then(function (r) {
         /* Refused, whatever the reason: nothing went in, so the session is
          * as idle as it reads. A bash resend below marks it again. */
+        if (receipt) receipt(r.status, r.body);
         if (r.status !== 200) {
           clearJustSent(sent);
           giveBack();
         }
         if (r.status === 200) {
           state.sentAt = Date.now();
+          if ((answering || r.body.answer_field) && state.session === sent && el.results) {
+            el.results.choiceSubmitted();
+          }
           /* Only the sent text's draft: what was typed since is a new one.
            * Saved either way -- saveDrafts is also what purges a shell
            * session's stored draft, and a send is when that must happen. */
@@ -8458,6 +8947,8 @@
            * the next Enter here is a bare Enter into the session. */
           if (r.body.submitted === false) {
             say('입력창에 남음 · Enter 한 번 더', 'var(--con-warn)');
+          } else if (r.body.queued) {
+            say('대기열에 추가됨', 'var(--con-muted)');
           } else if (r.body.confirmed === false) {
             say('전송됨 · 화면 변화 없음', 'var(--con-warn)');
           } else {
@@ -8479,7 +8970,7 @@
            * has moved on from -- is worse than just reporting the refusal. */
           if (!shell && r.body.reason === 'shell' && state.session === sent) {
             var retry = window.confirm(
-              '이 세션은 지금 Claude가 아니라 bash입니다. 셸 명령으로 실행할까요?\n\n' +
+              '이 세션은 지금 bash에서 대기 중입니다. 셸 명령으로 실행할까요?\n\n' +
               '이 세션은 bash 전용(비밀값용) 세션이 아니라 화면이 모니터링(알림 ·' +
               ' 화면 캡처)에 그대로 노출됩니다. 비밀값 입력엔 bash 전용 세션을 쓰세요.');
             if (retry) {
@@ -8506,6 +8997,7 @@
       .catch(function () {
         clearJustSent(sent);
         giveBack();
+        if (receipt) receipt(0);
         say('네트워크 오류', 'var(--con-err)');
       })
       .then(function () {
@@ -8524,9 +9016,9 @@
     unhold();
     endWalk();
     var name = state.session;
-    noteActed();
-    gazeReset();
+    noteSend();
     var what = label || ('키 ' + key);
+    var answering = (key === 'Enter' || key === 'C-]' || /^[1-9]$/.test(key)) && answerViewOpen(state.lines);
     var before = { text: state.pending ? state.pending.text : '', ghost: state.ghost };
     setStatus(what + ' 전송…', 'var(--con-muted)');
     /* Answering a choice from the tray and moving on is the phone's other
@@ -8545,6 +9037,7 @@
           return;
         }
         setStatus(what + ' 전송됨', 'var(--con-ok)');
+        if (answering && state.session === name && el.results) el.results.choiceSubmitted();
         pollTail();
         keyEffect(name, what, before);
       })
@@ -8808,8 +9301,13 @@
     window.scrollTo(pageLock.x, pageLock.y);
   }
 
-    function show(name, focusInput) {
+  var draftPositions = new Map();
+
+  function show(name, focusInput, hit) {
+    openingPeer = null;
     build();
+    clearCloseArm();
+    if (el.peerSlot) el.peerSlot.textContent = '';
     loadDrafts();
     /* A half-typed prompt belongs to the session it was written for. Switching
      * used to leave it in the box, so the next 전송 would deliver it to whoever
@@ -8818,6 +9316,10 @@
     if (el.input) {
       if (state.session && state.session !== name) {
         state.drafts[state.session] = el.input.value;
+        if (el.input.value) draftPositions.set(state.session, {
+          start: el.input.selectionStart, end: el.input.selectionEnd,
+          direction: el.input.selectionDirection, scroll: el.input.scrollTop
+        });
       }
       if (state.session !== name) {
         el.input.value = state.drafts[name] || '';
@@ -8826,7 +9328,7 @@
     }
     /* Remember where we came from so Ctrl+Tab can bounce back -- the pair you
      * are actually working in is almost always two sessions, not nine. */
-    if (state.session && state.session !== name) { state.prev = state.session; sttAbort(); }
+    if (state.session && state.session !== name) { state.prev = state.session; sttAbort(); cancelBrief(); }
     if (state.session !== name) { endVisit(name); startVisit(name); }
     if (state.session !== name) closeVisual();
     if (state.session !== name) tenLeft();
@@ -8860,7 +9362,8 @@
     state.hash = '';
     state.pinned = true;
     setFrozen(false);
-    el.title.textContent = name.replace(/^claude[_-]/, '');
+    el.title.textContent = name.replace(/^(?:claude|codex)[_-]/, '').replace('_wt_', ' ⎇ ');
+    el.title.title = name;
     /* Folded again for each session: opened, the tools are what cut the name. */
     state.headOpen = false;
     fitHead();
@@ -8869,7 +9372,7 @@
      * newline) is unchanged. */
     paintAnswerBtn(name);
     el.input.placeholder = isShellSession(name)
-      ? 'bash 명령 · Claude로 가지 않음 (Enter 전송)'
+      ? 'bash 명령 · 에이전트 없이 실행 (Enter 전송)'
       : '지시 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
     /* The last pane this console painted for the session, if there is one,
      * goes up at once -- a switch between two sessions should feel like
@@ -8894,6 +9397,8 @@
     }
     setStatus('');
     el.root.style.display = 'flex';
+    finishLanding();
+    var focusQuestion = el.results && el.results.bind(name, catalogMap()[name], hit);
     gazeStart();
     lockPage();
     renderStrip();
@@ -8907,9 +9412,13 @@
     if (kept) pollTail(true);
     // Do not autofocus on open: on iOS that pops the keyboard before the pane
     // is read. A deliberate switch is different -- see focusInput.
-    if (focusInput && el.input) {
-      /* Cursor after any restored draft, not before it. */
-      el.input.focus();
+    if (focusInput && el.input && !focusQuestion) el.input.focus();
+    var place = draftPositions.get(name);
+    draftPositions.delete(name);
+    if (el.input && place) {
+      el.input.setSelectionRange(place.start, place.end, place.direction);
+      el.input.scrollTop = place.scroll;
+    } else if (focusInput && el.input && !focusQuestion) {
       var end = el.input.value.length;
       try { el.input.setSelectionRange(end, end); } catch (e) { /* not focusable yet */ }
     }
@@ -9031,6 +9540,8 @@
     return !!(el.root && el.root.style.display === 'flex')
       && document.visibilityState === 'visible'
       && now - gaze.interactAt < GAZE_AWAY_MS
+      && !(stt.target && stt.target.question && (stt.rec || stt.busy))
+      && !(el.results && el.results.questionPending())
       && now - gaze.typedAt >= GAZE_TYPING_MS;
   }
 
@@ -9441,7 +9952,14 @@
   var visit = null;
 
   function startVisit(name) { visit = { name: name, at: Date.now(), acted: false }; }
-  function noteActed() { if (visit) visit.acted = true; }
+  function noteDraft() {
+    if (visit) visit.acted = true;
+    gaze.typedAt = Date.now();
+  }
+  function noteSend() {
+    if (visit) visit.acted = true;
+    gazeReset();
+  }
 
   function loadPasses() {
     var list = [];
@@ -9514,6 +10032,8 @@
   }
 
   function hide() {
+    clearCloseArm();
+    cancelBrief();
     closeVisual();
     tenLeft();
     endVisit();
@@ -9524,6 +10044,9 @@
       saveDrafts();
     }
     state.session = null;
+    openingPeer = null;
+    if (el.peerSlot) el.peerSlot.textContent = '';
+    if (el.results) el.results.bind(null);
     /* The palette's lifetime is inside the console's. Left behind it covers the
      * whole grid at z-index 80 with no way out: Escape is gated on an open
      * console, and the ✕ is underneath it. */
@@ -9627,13 +10150,23 @@
   var landDone = false;
   var landTimer = null;
 
-  function landNow() {
-    if (landDone) return;
+  function finishLanding() {
     landDone = true;
     clearTimeout(landTimer);
-    if (state.session) return;
+    document.documentElement?.classList?.remove('ctb-starting');
+  }
+
+  function landNow() {
+    if (landDone) return;
+    clearTimeout(landTimer);
+    landTimer = null;
+    if (state.session) return finishLanding();
     var names = sessionCatalog().map(function (s) { return s.name; });
-    if (!names.length) { landDone = false; return; }
+    if (!names.length) return;
+    // A reload while asking a question returns to that tab's session. A
+    // fresh visit still opens queue #1, then the last active session.
+    var resume = window.ctbArtifacts && window.ctbArtifacts.questionSession && window.ctbArtifacts.questionSession();
+    if (resume && names.indexOf(resume) !== -1) { show(resume); return; }
     var pick = null;
     var q = window.ctbQueueOf || {};
     for (var i = 0; i < names.length; i++) if (q[names[i]] === 1) pick = names[i];
@@ -9646,19 +10179,25 @@
   }
 
   function onSessionsForLanding() {
-    if (landDone || !Array.isArray(window.ctbSessionAll) || !window.ctbSessionAll.length) return;
+    if (landDone || !Array.isArray(window.ctbSessionAll)) return;
     try {
-      if (new URLSearchParams(window.location.search).has('board')) { landDone = true; return; }
+      if (new URLSearchParams(window.location.search).has('board')) return finishLanding();
     } catch (e) { /* no query API: land */ }
-    if (state.session) { landDone = true; return; }
+    if (state.session) return finishLanding();
+    if (!window.ctbSessionAll.length) {
+      // Allow creating a first session, and still land if one appears later.
+      document.documentElement.classList.remove('ctb-starting');
+      return;
+    }
     if (window.ctbPinsLoaded) landNow();
     else if (!landTimer) landTimer = setTimeout(landNow, 2500);
   }
   window.addEventListener('ctb:sessions', onSessionsForLanding);
-  window.addEventListener('ctb:pins-loaded', onSessionsForLanding);
 
   window.ctbConsole = {
     open: show,
+    agentLabel: agentLabel,
+    currentAgent: currentAgent,
     close: hide,
     /* The board's F / Ctrl+F: the palette is the board's search too. */
     openPalette: function () {

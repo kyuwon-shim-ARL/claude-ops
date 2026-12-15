@@ -1,4 +1,4 @@
-/* "새 세션" — start a Claude session from the dashboard.
+/* "새 세션" — start an agent session from the dashboard.
  *
  * Three things the phone could not do before: open a session for a project
  * that has none, make a new project, and branch off a worktree. All of it goes
@@ -28,6 +28,20 @@
 
   var PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   var WORKTREE_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+  var AGENT_KEY = 'ctb.preferredAgent';
+
+  function preferredAgent() {
+    try {
+      var stored = localStorage.getItem(AGENT_KEY);
+      if (stored === 'codex' || stored === 'claude') return stored;
+    } catch (e) { /* use the open console */ }
+    return window.ctbConsole && window.ctbConsole.currentAgent
+      ? window.ctbConsole.currentAgent() : 'claude';
+  }
+
+  function rememberAgent(agent) {
+    try { localStorage.setItem(AGENT_KEY, agent); } catch (e) { /* private browsing */ }
+  }
 
   function sessionNameFor(project, worktree, shell, agent) {
     var prefix = agent === 'codex' && !shell ? 'codex_' : 'claude_';
@@ -123,7 +137,7 @@
      * passwords and API keys. Independent of the worktree picker: either
      * kind of session can be a plain shell. */
     shell: false,
-    /* 'claude' (default) or 'codex'. Reset on every open, like shell. */
+    /* Loaded from the last successful non-shell choice on open. */
     agent: 'claude',
     root: '',
     projects: [],
@@ -325,16 +339,16 @@
       renderPreview();
     });
     shellRow.appendChild(el.shell);
-    shellRow.appendChild(document.createTextNode('Claude 없이 bash만 (비밀값 작업용)'));
+    shellRow.appendChild(document.createTextNode('에이전트 없이 bash만 (비밀값 작업용)'));
 
     /* agent toggle -- same two-button control as the mode switch above. */
     var agentLabel = document.createElement('div');
-    agentLabel.textContent = '에이전트';
+    agentLabel.textContent = '에이전트 · 마지막으로 연 선택을 기억합니다';
     agentLabel.style.cssText = labelCss();
     var agents = document.createElement('div');
     agents.style.cssText = 'display:flex;gap:6px;';
     el.agentBtns = {};
-    [['claude', 'Claude'], ['codex', 'Codex']].forEach(function (m) {
+    [['codex', 'Codex'], ['claude', 'Claude']].forEach(function (m) {
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = m[1];
@@ -505,6 +519,10 @@
   }
 
   function renderAgent() {
+    state.worktrees.forEach(function (w, i) {
+      var option = el.wtSelect.options[i];
+      if (option) option.textContent = worktreeLabel(w);
+    });
     Object.keys(el.agentBtns).forEach(function (k) {
       var on = k === state.agent && !state.shell;
       el.agentBtns[k].disabled = state.shell;
@@ -519,8 +537,11 @@
    * project or worktree: the server reports both names, and the other agent's
    * session says nothing about this one. */
   function liveFor(item) {
-    return state.agent === 'codex' && !state.shell
-      ? !!item.codex_session_exists : !!item.session_exists;
+    return !state.shell && (state.agent === 'codex' ? !!item.codex_session_exists : !!item.session_exists);
+  }
+
+  function worktreeLabel(w) {
+    return w.name + (liveFor(w) ? '  (세션 있음)' : '');
   }
 
   /* The box holding exactly the pick is a display, not a search: the whole
@@ -769,7 +790,7 @@
         state.worktrees.forEach(function (w) {
           var o = document.createElement('option');
           o.value = w.name;
-          o.textContent = w.name + (liveFor(w) ? '  (세션 있음)' : '');
+          o.textContent = worktreeLabel(w);
           el.wtSelect.appendChild(o);
         });
         if (state.worktrees.length && !state.wtExisting) {
@@ -813,6 +834,7 @@
           : '세션 생성에 실패했습니다 (' + res.status + ').');
         return;
       }
+      if (!r.payload.shell) rememberAgent(r.payload.agent || 'claude');
       hide();
       if (window.ctbConsole && res.body.session) window.ctbConsole.open(res.body.session);
     }).catch(function (e) {
@@ -841,9 +863,7 @@
     // "about to type a password" should never still be on from last time.
     state.shell = false;
     el.shell.checked = false;
-    /* Same for the agent: "n, Enter" always means Claude. */
-    state.agent = 'claude';
-    renderAgent();
+    setAgent(preferredAgent());
     setBusy(false);
     /* Arrows start from whatever is selected, not from the top of the list. */
     state.cursor = 0;
@@ -953,6 +973,7 @@
     buildRequest: buildRequest,
     sessionNameFor: sessionNameFor,
     setAgent: setAgent,
+    rememberAgent: rememberAgent,
     previewPath: previewPath,
     filterProjects: filterProjects,
     _shortcutBlocked: shortcutBlocked,

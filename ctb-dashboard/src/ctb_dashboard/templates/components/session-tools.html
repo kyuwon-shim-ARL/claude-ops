@@ -1,0 +1,59 @@
+<section id="ctb-choices" aria-labelledby="ctb-panel-heading" hidden>
+  <div class="su-head">
+    <div><small data-choice-session></small></div>
+    <button data-choice-refresh aria-label="질문 새로고침" title="질문 새로고침">
+      <svg viewBox="0 0 20 20"><path d="M17 8a7 7 0 1 0-.8 6M17 3v5h-5"/></svg>
+    </button>
+  </div>
+  <div class="su-list" tabindex="0">
+    <div data-choice-list></div>
+    <button data-choice-restore hidden></button>
+    <p data-choice-empty></p>
+  </div>
+  <div class="su-foot">
+    <p aria-live="polite" data-choice-message hidden></p>
+    <div>
+      <button data-choice-clear>선택 지우기</button>
+      <button data-choice-send disabled>답변 보내기</button>
+    </div>
+  </div>
+</section>
+
+<template id="ctb-session-tools-template">
+  <button type="button" id="ctb-session-model" class="con-btn" aria-haspopup="dialog" aria-controls="ctb-model-dialog"
+          aria-label="이 세션의 모델과 사용량" title="이 세션의 모델과 사용량" hidden>
+    <span><b>모델</b><small>사용량</small></span>
+    <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+  </button>
+  <dialog id="ctb-model-dialog" aria-labelledby="ctb-model-title">
+    <div class="su-head">
+      <div><strong id="ctb-model-title">모델과 사용량</strong><small data-model-session></small></div>
+      <button data-model-refresh aria-label="모델과 사용량 새로고침" title="새로고침">
+        <svg viewBox="0 0 20 20"><path d="M17 8a7 7 0 1 0-.8 6M17 3v5h-5"/></svg>
+      </button>
+      <button data-model-close aria-label="모델 설정 닫기" title="닫기" autofocus>
+        <svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+    <div class="su-body">
+      <div data-model-controls hidden>
+        <div class="su-pick">
+          <label>모델<select data-main-model></select></label>
+          <label>추론 강도<select data-main-effort></select></label>
+        </div>
+        <p data-model-hint></p>
+        <button data-model-apply disabled>이 세션에 적용</button>
+      </div>
+      <div data-model-warning hidden>
+        <strong></strong>
+        <p>Claude가 대화 기록을 다시 읽어 다음 답변이 느려지고 토큰을 더 사용할 수 있습니다.</p>
+        <div>
+          <button data-model-cancel>취소</button>
+          <button data-model-confirm>변경 확인</button>
+        </div>
+      </div>
+      <p data-model-message aria-live="polite" hidden></p>
+      <div data-model-usage></div>
+    </div>
+  </dialog>
+</template>

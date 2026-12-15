@@ -137,6 +137,7 @@ def test_the_endpoint_answers_through_the_field(wired):
                              json={"text": "중간 크기"}, headers=AUTH)
     assert r.status_code == 200, r.text
     assert calls == [("free", "claude_demo", "중간 크기", 3, False)]
+    assert r.json()["answer_field"] is True
 
 
 def test_the_endpoint_still_refuses_a_multi_select(wired):

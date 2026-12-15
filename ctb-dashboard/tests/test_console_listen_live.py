@@ -220,3 +220,9 @@ def test_quality_read_from_the_voice_id_when_names_match(board):
     board.click(LISTEN)
     board.wait_for_function("window.__said.length >= 2")
     assert board.evaluate("window.__said[1].uri") == PREMIUM["voiceURI"]
+
+
+def test_konkani_is_not_korean_even_if_its_language_code_starts_with_ko(board):
+    kok = {"name": "Konkani espeak-ng", "lang": "kok"}
+    ko = {"name": "Korean espeak-ng", "lang": "ko"}
+    assert _spoken_voice(board, [kok, ko]) == "Korean espeak-ng"

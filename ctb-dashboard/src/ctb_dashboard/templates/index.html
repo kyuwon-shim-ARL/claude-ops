@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Claude-CTB Dashboard</title>
+  <title>CTB Dashboard</title>
   <link rel="manifest" href="/static/manifest.json">
   <meta name="theme-color" content="#0f0d14">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -23,9 +23,19 @@
     };
   </script>
   <style>
+    {% include "components/artifacts.css" %}
+    {% include "components/reading.css" %}
+    {% include "components/question-context.css" %}
+    {% include "components/question-finder.css" %}
+    {% include "components/session-tools.css" %}
     body {
       font-family: 'Nunito', sans-serif;
       transition: background-color 0.4s ease, color 0.4s ease;
+    }
+    #ctb-starting { display:none; }
+    html.ctb-starting :is(#app-header,#filter-bar,#queue-panel,#grid) { display:none !important; }
+    html.ctb-starting #ctb-starting {
+      position:fixed; inset:0; display:grid; place-items:center; font:14px system-ui,sans-serif;
     }
 
     /* Scrollbars, in the board's own colours rather than the system's grey.
@@ -339,6 +349,15 @@
   </style>
   <!-- Alpine.js CSP build (eval-free) — vendored fallback if CDN fails -->
   <script nonce="{{ csp_nonce }}" src="/static/js/control-token.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/question-handoff.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/question-finder.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/question-context.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/result-questions.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/result-listen.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/session-tools.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/reading.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/document-view.js?v={{ asset_v }}"></script>
+  <script nonce="{{ csp_nonce }}" src="/static/js/artifacts.js?v={{ asset_v }}"></script>
   <script nonce="{{ csp_nonce }}" src="/static/js/session-control.js?v={{ asset_v }}"></script>
   <script nonce="{{ csp_nonce }}" src="/static/js/session-create.js?v={{ asset_v }}"></script>
   <script nonce="{{ csp_nonce }}"
@@ -347,10 +366,19 @@
           onerror="this.onerror=null;this.src='/static/vendor/alpine.csp.min.js'"></script>
 </head>
 <body class="min-h-screen" style="background: radial-gradient(ellipse 80% 50% at 50% 0%, #1a1530 0%, #0f0d14 60%), #0f0d14; color: #e2dff0;">
+  <script nonce="{{ csp_nonce }}">
+    if (window.ctbConsole && !new URLSearchParams(location.search).has('board')) {
+      document.documentElement.classList.add('ctb-starting');
+      // Keep the board reachable if neither the snapshot nor the stream responds.
+      setTimeout(() => document.documentElement.classList.remove('ctb-starting'), 8000);
+    }
+  </script>
+  <div id="ctb-starting" role="status">세션을 불러오는 중…</div>
+  {% include "components/artifacts.html" %}
 
   <header id="app-header" class="px-4 py-3 flex flex-wrap items-center justify-between gap-y-2" style="background: linear-gradient(180deg, rgba(22,18,31,0.95) 0%, rgba(15,13,20,0.8) 100%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); transition: background 0.4s ease, border-color 0.4s ease;">
     <div class="flex items-center gap-3 min-w-0">
-      <h1 id="app-title" class="text-lg font-semibold tracking-tight">Claude-CTB Dashboard</h1>
+      <h1 id="app-title" class="text-lg font-semibold tracking-tight">CTB Dashboard</h1>
       <span id="badge-count" class="text-xs px-2.5 py-0.5 rounded-full" style="background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1); transition: background 0.3s, border-color 0.3s, color 0.3s;">0 sessions</span>
       <span id="board-gaze" class="ctb-gaze" style="display:none;"></span>
       <button id="btn-copy-names" class="hidden hover:bg-white/10 text-xs px-2.5 py-0.5 rounded-full transition-colors cursor-pointer" style="background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1);" title="Copy session names to clipboard">Copy Names</button>
@@ -382,7 +410,7 @@
 
   <main id="grid" class="p-5 grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
     <div class="col-span-full text-center py-20 text-sm" id="empty-state" style="color: #8b85a0;">
-      No sessions detected. Start a Claude session to see it here.
+      새 세션에서 Codex 또는 Claude를 시작하세요.
     </div>
   </main>
 
@@ -751,8 +779,6 @@
         const data = await r.json();
         if (data && data.Q1 && data.Q2 && data.Q3 && data.Q4) {
           _pinnedLoaded = true;
-          window.ctbPinsLoaded = true;
-          window.dispatchEvent(new CustomEvent('ctb:pins-loaded'));
           if (_pinOpsPending === 0) _quadsCache = data;
           return data;
         }
@@ -867,9 +893,10 @@
       const now = Date.now();
       if (!force && _pinnedLoaded && now - _pinnedCheckedAt < 10000) return;
       _pinnedCheckedAt = now;
+      const loaded = _pinnedLoaded;
       const before = JSON.stringify(_quadsCache);
       refreshPinned().then(function () {
-        if (JSON.stringify(_quadsCache) !== before && lastSSEData) render(lastSSEData);
+        if (lastSSEData && (loaded !== _pinnedLoaded || JSON.stringify(_quadsCache) !== before)) render(lastSSEData);
       });
     }
 
@@ -1342,7 +1369,7 @@
       if ('Notification' in window && Notification.permission === 'granted') {
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
           navigator.serviceWorker.ready.then(reg => {
-            reg.showNotification('Claude task complete', {
+            reg.showNotification('작업 완료', {
               body: `${display} session completed`,
               icon: '/static/icon-192.png',
               tag: `ctb-done-${sessionName}-${Date.now()}`,
@@ -1350,7 +1377,7 @@
             });
           });
         } else {
-          new Notification('Claude task complete', {
+          new Notification('작업 완료', {
             body: `${display} session completed`,
             icon: '/static/icon-192.png',
             tag: `ctb-done-${sessionName}-${Date.now()}`,
@@ -1530,6 +1557,7 @@
         name: s.name,
         state: s.state,
         label: p.display,
+        path: s.path || '',
         branch: p.isWorktree ? p.branch : null,
         /* What it is working on. The board's search box matched this as well
          * as the name, and that box is gone -- without carrying it over, the
@@ -1638,12 +1666,12 @@
       if (visible.length === 0) {
         emptyState.classList.remove('hidden');
         emptyState.textContent = sessions.length === 0
-          ? 'No sessions detected. Start a Claude session to see it here.'
+          ? '새 세션에서 Codex 또는 Claude를 시작하세요.'
           : '필터와 일치하는 세션이 없습니다.';
         btnCopyNames.classList.add('hidden');
       } else {
         emptyState.classList.add('hidden');
-        emptyState.textContent = 'No sessions detected. Start a Claude session to see it here.';
+        emptyState.textContent = '새 세션에서 Codex 또는 Claude를 시작하세요.';
         btnCopyNames.classList.remove('hidden');
       }
 
@@ -1845,7 +1873,7 @@
     }
 
     function shortName(name) {
-      return name.replace(/^claude[_-]/, '');
+      return window.ctbConsole.agentLabel({name}) + ' · ' + name.replace(/^(?:claude|codex)[_-]/, '');
     }
 
     function parseSessionName(name) {
@@ -2095,10 +2123,7 @@
         : '';
       const stallBadge = renderStallBadge(session);
 
-      // Claude is the default and stays unmarked; only another agent is labelled.
-      const agentBadge = session.agent === 'codex'
-        ? `<span class="agent-badge" title="OpenAI Codex CLI" style="font-size:10px;font-weight:600;letter-spacing:0.02em;color:#10b981;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.10);padding:0 6px;border-radius:99px;margin-right:6px;vertical-align:1px;">codex</span>`
-        : '';
+      const agentBadge = `<span class="agent-badge" style="font:600 10px system-ui;color:${t.textSecondary};border:1px solid currentColor;padding:1px 5px;border-radius:5px;margin-right:6px;vertical-align:1px;">${window.ctbConsole.agentLabel(session)}</span>`;
 
       const pc = session.pending_count;
       const pendingBadge = pc == null ? ''
@@ -2218,6 +2243,8 @@
     function _publishQueue() {
       window.ctbQueue = _queueLive();
       window.ctbQueueOf = Object.assign({}, _queueNum);
+      // A late pin response is ready for landing only once these ranks agree.
+      window.ctbPinsLoaded = _pinnedLoaded;
       window.ctbQueueDead = _queueDeadConfirmed().length;
     }
 
@@ -2259,6 +2286,7 @@
             ? `<span class="queue-num ctb-rank" data-rank="${i + 1}" data-rank-name="${esc}">${i + 1}</span>`
             : `<span class="queue-num" style="color:${t.queueText};">${i + 1}</span>`}
           <span aria-hidden="true" style="width:1.2em;font-size:11px;text-align:center;flex-shrink:0;">${quad ? QUAD_DOTS[quad] : ''}</span>
+          <span class="con-agent-tag">${window.ctbConsole.agentLabel(s)}</span>
           <span class="queue-name">${escapeHtml(p.display)}${branch}</span>
           <span class="inline-block w-2 h-2 rounded-full ${cfg.dot}" data-queue-state="${escapeHtml(s.state || '')}" style="flex-shrink:0;box-shadow:${t.dotGlowColor};" aria-label="${escapeHtml(cfg.label)}"></span>
           <button type="button" class="queue-remove" data-queue-remove="${esc}" title="처리 순서에서 빼기" aria-label="${escapeHtml(p.display)} 처리 순서에서 빼기">×</button>
@@ -2874,8 +2902,13 @@
       // a body that is not a pin set is not taken as one. A failed read leaves
       // _pinnedLoaded false: writes stay refused, and maybeRefreshPinned
       // retries from the next render instead of waiting out its throttle.
-      await refreshPinned();
-      _pinnedCheckedAt = Date.now();
+      if (document.documentElement.classList.contains('ctb-starting')) {
+        // Fetch both in parallel. The console bounds how long it waits for ranks.
+        maybeRefreshPinned(true);
+      } else {
+        await refreshPinned();
+        _pinnedCheckedAt = Date.now();
+      }
 
       fetch('/api/sessions', { cache: 'no-store' })
         .then(r => r.json())

@@ -1,0 +1,474 @@
+"""Request history for one exact, live tmux pane.
+
+Index human prompts, completed replies and a transient public progress note.
+Offsets stay private and stable as the transcript grows.
+A cache hit still resolves the active pane
+again, since a session name can survive a CLI restart or a thread switch.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+from collections import deque
+from dataclasses import dataclass, field
+from functools import lru_cache
+from html import escape
+
+import regex
+
+from . import answer_source
+from .answer_source import AnswerError
+from .choice_queue import ChoiceQueue, display_request
+from .codex_state import hook_state_path
+from .usage import Meter
+
+MAX_REQUESTS = 120
+MAX_CHARS = 400_000
+MAX_BYTES = 96 * 1024 * 1024
+MAX_LINE = 2 * 1024 * 1024
+_SYSTEM = (
+    "<system-reminder", "<task-notification", "<teammate-message", "<user_instructions",
+    "<environment_context", "<developer_instructions", "<permissions instructions",
+    "<skills_instructions", "<turn_aborted", "<command-", "<local-command-",
+    "<current_time_reminder", "# AGENTS.md instructions for ",
+)
+
+
+def _hash(*parts) -> str:
+    data = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
+    return hashlib.sha256(data).hexdigest()[:24]
+
+
+def _text(blocks, kind="text") -> str:
+    if isinstance(blocks, str):
+        return blocks.strip()
+    if not isinstance(blocks, list):
+        return ""
+    return "\n".join(b["text"] for b in blocks if isinstance(b, dict)
+                     and b.get("type") == kind and isinstance(b.get("text"), str)).strip()
+
+
+def render(text: str) -> str:
+    if len(text) <= 60_000:
+        try:
+            return answer_source.render_html(text, result_links=True)
+        except (RecursionError, ValueError, TypeError, IndexError):
+            pass
+    return "<pre>" + escape(text) + "</pre>"
+
+
+def _plan(steps):
+    if not isinstance(steps, list) or not steps or not all(
+        isinstance(p, dict) and p.get("status") in ("pending", "in_progress", "completed")
+        for p in steps
+    ):
+        return None
+    return {"done": sum(p["status"] == "completed" for p in steps), "total": len(steps)}
+
+
+def _preview(text, limit=360):
+    text = " ".join(text.split()) if isinstance(text, str) else ""
+    return text if len(text) <= limit else text[:limit-1] + "…"
+
+
+@dataclass
+class _Turn:
+    id: str
+    requests: list[dict] = field(default_factory=list)
+    status: str = "pending"
+    answer: str = ""
+    finished: str = ""
+    message_id: str = ""
+    plan: dict | None = None
+    progress: dict = field(default_factory=dict)
+    usage: dict = field(default_factory=dict)
+
+    def update_progress(self, text, at):
+        if note := _preview(text):
+            self.progress.update(text=note, time=at)
+
+    def update_plan(self, steps):
+        self.plan = _plan(steps)
+        self.progress.pop("step", None)
+        if self.plan:
+            step = next((p for p in steps if p["status"] == "in_progress"), {})
+            if title := _preview(step.get("step") or step.get("activeForm") or step.get("content"), 140):
+                self.progress["step"] = title
+
+    def summary(self, running, *, live=False):
+        status = self.status if running or self.status != "pending" else "incomplete"
+        # Preserve the original request order and version across upgrades.
+        data = {"id": self.id, "requests": [display_request(r) for r in self.requests], "status": status,
+                "finished": self.finished, "plan": self.plan if status == "pending" else None,
+                "version": _hash(self.requests, self.answer, status)}
+        # A new progress note must not invalidate the side chat, enter its
+        # model context or become the text copied as a final answer.
+        if live and status == "pending" and self.progress:
+            data["progress"] = self.progress.copy()
+        return data
+
+
+class _Index:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.identity = None
+
+    def _reset(self, identity, size):
+        self.identity = identity
+        self.boundary = b""
+        self.offset = max(0, size - MAX_BYTES)
+        self.truncated = self.skip_line = self.offset > 0
+        self.turns = deque()
+        self.chars = self.count = 0
+        self.task = self.candidate = ""
+        self.phased = False
+        self.meter = Meter()
+        self.queue = ChoiceQueue()
+        self.accounting = None
+
+    @property
+    def active(self):
+        return self.turns[-1] if self.turns and self.turns[-1].status == "pending" else None
+
+    def _trim(self):
+        while self.count > MAX_REQUESTS or (self.count > 1 and self.chars > MAX_CHARS):
+            oldest = self.turns[0]
+            self.chars -= len(oldest.requests.pop(0)["text"])
+            self.count -= 1
+            if not oldest.requests:
+                self.chars -= len(self.turns.popleft().answer)
+            self.truncated = True
+
+    def _bounded(self, text):
+        if len(text) > MAX_CHARS:
+            self.truncated = True
+            return text[:MAX_CHARS] + "\n…"
+        return text
+
+    def _prompt(self, text, at):
+        if not isinstance(text, str) or not (text := text.strip()) or text.startswith(_SYSTEM):
+            return
+        if text.startswith("[Request interrupted"):
+            self._finish("stopped")
+            return
+        text = self._bounded(text)
+        uid = _hash(self.identity, self.offset, at, text)
+        self.queue.prompt(text, not self.active)
+        if not self.active:
+            self.turns.append(_Turn(uid))
+            self.accounting = self.turns[-1]
+            self.phased = False
+            self.meter.authoritative = False
+        self.active.requests.append({"id": uid, "text": text, "time": at})
+        self.active.progress.clear()
+        self.active.plan = None
+        self.candidate = ""
+        self.chars += len(text)
+        self.count += 1
+        self._trim()
+
+    def _finish(self, status="incomplete"):
+        self.queue.finish(status == "stopped")
+        if self.active:
+            self.active.status = status
+        self.candidate = ""
+        self.phased = False
+
+    def _reply(self, text, at, mid=""):
+        if not self.turns or not isinstance(text, str) or not text.strip():
+            return
+        turn = self.turns[-1]
+        if not self.active:
+            if not mid or mid != turn.message_id or turn.status != "answered":
+                return
+            text = turn.answer + "\n\n" + text
+        self.chars -= len(turn.answer)
+        turn.answer = self._bounded(text.strip())
+        turn.status, turn.finished, turn.message_id = "answered", at, mid
+        self.chars += len(turn.answer)
+        self.candidate = ""
+        self._trim()
+
+    def _claude(self, row, at):
+        msg = row.get("message")
+        if not isinstance(msg, dict) or row.get("isCompactSummary"):
+            return
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and (block.get("type") == "tool_result" or block.get("name") == "AskUserQuestion"):
+                    self.queue.claude(block, at, self.offset)
+        if row.get("type") == "user":
+            if _text(content).startswith("[Request interrupted"):
+                self._finish("stopped")
+            else:
+                self._prompt(answer_source._claude_prompt_text(row), at)
+        elif row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
+            self.meter.claude(row, self.turns[-1] if self.turns else None, at, self.offset)
+            if msg.get("stop_reason") in ("end_turn", "stop_sequence"):
+                self._reply(_text(content), at, msg.get("id"))
+            elif self.active and isinstance(content, list):
+                self.active.update_progress(_text(content), at)
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "TodoWrite":
+                        self.active.update_plan((block.get("input") or {}).get("todos"))
+
+    def _codex(self, row, at):
+        p = row.get("payload")
+        if not isinstance(p, dict):
+            return
+        kind = p.get("type")
+        # Accounting can arrive immediately after the final response.
+        latest = self.accounting
+        if row.get("type") == "turn_context":
+            self.meter.settings(p)
+        elif row.get("type") == "token_usage_record":
+            if not self.task or not p.get("turn_id") or p["turn_id"] == self.task:
+                self.meter.codex(p, latest, at, record=True)
+        if row.get("type") == "event_msg":
+            task = p.get("turn_id")
+            if kind == "task_started":
+                if not task or task != self.task:
+                    self._finish()
+                    self.accounting = None
+                self.task = task
+            elif task and self.task and task != self.task:
+                return
+            elif kind == "thread_settings_applied":
+                self.meter.settings(p.get("thread_settings") or {})
+            elif kind == "token_count":
+                self.meter.codex(p, latest, at)
+            elif kind == "user_message":
+                self._prompt(p.get("message"), at)
+            elif kind == "item_completed":
+                item = p.get("item")
+                if isinstance(item, dict) and item.get("type") == "UserMessage":
+                    self._prompt(_text(item.get("content")), at)
+            elif kind == "turn_aborted":
+                self._finish("stopped")
+            elif kind == "task_complete":
+                # Pre-phase Codex builds also emitted intermediate agent
+                # messages. Wait for completion before accepting the last one.
+                if not self.phased:
+                    self._reply(p.get("last_agent_message") or self.candidate, at)
+                self._finish()
+        elif row.get("type") == "response_item" and kind == "message" and p.get("role") == "user":
+            # Picker replies also arrive during a running turn, sometimes
+            # with no user_message event. Don't add a second request.
+            self.queue.acknowledge(_text(p.get("content"), "input_text"))
+        elif row.get("type") == "response_item" and self.active:
+            if kind == "message" and p.get("role") == "assistant":
+                phase = p.get("phase")
+                if phase:
+                    self.phased = True
+                if phase == "final_answer":
+                    self._reply(_text(p.get("content"), "output_text"), at)
+                elif phase == "commentary":
+                    self.active.update_progress(_text(p.get("content"), "output_text"), at)
+                elif not phase:
+                    self.candidate = _text(p.get("content"), "output_text")[:MAX_CHARS]
+            elif kind == "function_call" and p.get("name") in ("update_plan", "functions.update_plan"):
+                self.active.update_plan(json.loads(p["arguments"]).get("plan"))
+            elif kind in ("function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"):
+                self.queue.codex(p, at, self.offset)
+
+    def read(self, path, agent):
+        with open(path, "rb") as src:
+            stat = os.fstat(src.fileno())
+            size = stat.st_size
+            identity = (path, stat.st_dev, stat.st_ino)
+            if (self.identity != identity or size < self.offset or size - self.offset > MAX_BYTES
+                    or (size == self.offset and self.mtime != stat.st_mtime_ns)):
+                self._reset(identity, size)
+            elif size > self.offset and self.boundary:
+                # A CLI may truncate and rewrite a longer transcript in place.
+                # Verify the previous read boundary before treating it as append.
+                src.seek(self.offset - len(self.boundary))
+                if src.read(len(self.boundary)) != self.boundary:
+                    self._reset(identity, size)
+            self.mtime = stat.st_mtime_ns
+            start = self.offset
+            src.seek(self.offset)
+            record = self._claude if agent == "claude" else self._codex
+            while self.offset < size:
+                line = src.readline(min(MAX_LINE, size - self.offset))
+                if not line:
+                    break
+                if not line.endswith(b"\n"):
+                    if len(line) < MAX_LINE:  # still being written
+                        break
+                    self.truncated = self.skip_line = True
+                self.offset += len(line)
+                if self.skip_line:
+                    self.skip_line = not line.endswith(b"\n")
+                    continue
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta"):
+                        continue
+                    at = row.get("timestamp")
+                    record(row, at if isinstance(at, str) else "")
+                except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                    continue  # malformed or unknown JSONL record
+            if self.offset > start:
+                sample = min(self.offset, 4096)
+                src.seek(self.offset - sample)
+                self.boundary = src.read(sample)
+
+
+@lru_cache(maxsize=8)
+def _index(path):
+    return _Index()
+
+
+def _primary(path):
+    with open(path, "rb") as src:
+        try:
+            meta = json.loads(src.readline(MAX_LINE))
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(meta, dict) or meta.get("type") != "session_meta":
+        return None
+    p = meta.get("payload")
+    if isinstance(p, dict) and p.get("source") in ("cli", "vscode") and not p.get("parent_thread_id"):
+        return p
+    return None
+
+
+def _source(name):
+    if not re.fullmatch(r"(?:codex|claude)_[A-Za-z0-9_.-]{1,100}", name):
+        raise AnswerError(422, "Claude 또는 Codex 프로젝트 세션을 선택하세요.")
+    target = f"={name}:"
+    if name.startswith("claude_"):
+        home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+        return answer_source.claude_transcript(target, registry_dir=os.path.join(home, "sessions"),
+                                               projects_dir=os.path.join(home, "projects"))
+    pane, pid, paths = answer_source.owned_codex_rollouts(target)
+    main = {path: meta for path in paths if (meta := _primary(path))}
+    if len(main) > 1:
+        record = answer_source._read_hook_record(hook_state_path(pane, pid)) or {}
+        sid = record.get("session_id")
+        if record.get("pid") == pid and isinstance(sid, str) and sid:
+            main = {path: meta for path, meta in main.items() if (meta.get("id") or meta.get("session_id")) == sid}
+    if len(main) != 1:
+        raise AnswerError(409, "이 탭의 Codex 대화 기록을 하나로 확인할 수 없습니다.")
+    return next(iter(main)), True
+
+
+def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, source=False):
+    try:
+        path, running = _source(name)
+        index = _index(path)
+        with index.lock:
+            index.read(path, name.split("_", 1)[0])
+            claude_path = path if name.startswith("claude_") else None
+            if snapshot_only:
+                info = index.meter.snapshot(claude_path)
+                info["partial"] = index.truncated and bool(claude_path)
+                info["thread"] = _hash(index.identity)
+                info["choices"] = index.queue.delivered.copy()
+                return info
+            if selection is not None:
+                # Resolve the pane once and read all selected pairs from the
+                # same transcript snapshot. No HTML, file lookup or chat history.
+                answers = {t.id: {"answer": t.answer if t.status == "answered" else "",
+                                  "version": t.summary(running)["version"]}
+                           for t in index.turns if t.id in selection}
+                if len(answers) != len(selection):
+                    raise AnswerError(409, "요청 목록이 변경되었습니다. 새로고침 후 다시 선택하세요.")
+                return {"answers": answers}
+            if uid is not None:
+                for i, turn in enumerate(index.turns):
+                    if turn.id == uid:
+                        if source:
+                            return {**turn.summary(running), "answer": turn.answer,
+                                    "thread": _hash(index.identity), "truncated": index.truncated}
+                        following = (index.turns[i+1].requests[0]["time"] if i+1 < len(index.turns) else None)
+                        return {**turn.summary(running), "answer": turn.answer,
+                                "usage": index.meter.historical(turn, claude_path, following)}
+                raise AnswerError(404, "이 요청은 현재 대화 기록에 없습니다. 요청 목록을 새로고침하세요.")
+            return {"turns": [t.summary(running, live=live) for t in index.turns], "truncated": index.truncated}
+    except OSError as exc:
+        raise AnswerError(404, "세션 기록을 읽을 수 없습니다.") from exc
+
+
+def snapshot(name):
+    return _load(name, snapshot_only=True)
+
+
+def selected_answers(name, copy):
+    ids = copy.split(",")
+    if (len(ids) > MAX_REQUESTS or len(set(ids)) != len(ids)
+            or not all(re.fullmatch("[a-f0-9]{24}", uid) for uid in ids)):
+        raise AnswerError(422, "복사할 요청을 확인하세요.")
+    return _load(name, selection=set(ids))
+
+
+def listing(name, since="", *, annotate=None, live=False):
+    data = _load(name, live=live)
+    if annotate:
+        annotate(data["turns"])
+    revision = _hash(data)
+    if since == revision:
+        return {"unchanged": True}
+    return {"revision": revision, **data}
+
+
+def require_turn(name, uid):
+    """Recheck the live transcript before reading a saved side conversation."""
+    _load(name, uid)
+
+
+def detail(name, uid):
+    turn = _load(name, uid)
+    return {**turn, "html": render(turn["answer"]) if turn["answer"] else "",
+            "context": _context(turn)}
+
+
+def question_source(name, uid, version):
+    turn = _load(name, uid, source=True)
+    if turn["version"] != version:
+        raise AnswerError(409, "요청이나 답변이 바뀌었습니다. 내용을 확인하고 다시 보내세요.")
+    return {"request": "\n\n".join(r["text"] for r in turn["requests"]),
+            "request_time": turn["requests"][0]["time"], "answer_time": turn["finished"],
+            "answer": turn["answer"], "thread": turn["thread"], "truncated": turn["truncated"]}
+
+
+def excerpt_ranges(text, limit):
+    if len(text) <= limit:
+        return [[0, len(text)]]
+    left, right = limit // 2, len(text) - limit // 2
+    if not text.isascii() or "\r" in text:
+        for cluster in regex.finditer(r"\X", text):
+            if cluster.start() < left < cluster.end():
+                left = cluster.start()
+            if cluster.end() >= right:
+                if cluster.start() < right < cluster.end():
+                    right = cluster.end()
+                break
+    return [[0, left], [right, len(text)]]
+
+
+def join_ranges(text, ranges):
+    return "\n[… 중간 생략 …]\n".join(text[a:b] for a, b in ranges)
+
+
+def _context(turn):
+    def clip(text, limit):
+        return join_ranges(text, excerpt_ranges(text, limit))
+
+    request = "\n\n".join(r["text"] for r in turn["requests"])
+    answer = turn["answer"]
+    return {"request": clip(request, 6000), "answer": clip(answer, 18000),
+            "shortened": len(request) > 6000 or len(answer) > 18000}
+
+
+def context(name, uid, version):
+    turn = _load(name, uid)
+    if turn["version"] != version:
+        raise AnswerError(409, "요청이나 답변이 바뀌었습니다. 내용을 확인하고 다시 보내세요.")
+    return _context(turn)

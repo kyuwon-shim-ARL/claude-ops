@@ -17,6 +17,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from typing import List, Optional
 
 from .answer_source import AnswerError, _rows, codex_rollouts
@@ -51,6 +53,18 @@ def find_render_script() -> Optional[str]:
     return None
 
 
+def references(text: str):
+    """Yield reference specs. Callers authorize the path in their own scope."""
+    for match in _REF.finditer(text):
+        try:
+            spec = json.loads(match[1])
+        except ValueError:
+            continue
+        path = spec.get("path") if isinstance(spec, dict) else None
+        if isinstance(path, str) and path.endswith(".html") and os.path.isabs(path):
+            yield spec
+
+
 def refs_from_lines(lines) -> List[dict]:
     """Visualization references in assistant messages, oldest first.
 
@@ -65,14 +79,9 @@ def refs_from_lines(lines) -> List[dict]:
             continue
         for part in p.get("content") or ():
             text = part.get("text") if isinstance(part, dict) else None
-            for m in _REF.finditer(text or ""):
-                try:
-                    spec = json.loads(m.group(1))
-                except ValueError:
-                    continue
-                path = spec.get("path") if isinstance(spec, dict) else None
-                if not isinstance(path, str) or not path.endswith(".html") \
-                        or not os.path.isabs(path) or not os.path.isfile(path):
+            for spec in references(text or ""):
+                path = spec["path"]
+                if not os.path.isfile(path):
                     continue
                 out.append({"id": ref_id(path), "path": path,
                             "title": str(spec.get("title") or ""),
@@ -120,18 +129,36 @@ def render(name: str, vid: str) -> str:
         if _ID.match(vid) else None
     if ref is None:
         raise AnswerError(404, "이 세션에서 만든 시각화가 아닙니다")
-    script = find_render_script()
-    if script is None:
-        raise AnswerError(404, "Codex visualize 플러그인이 설치되어 있지 않습니다")
     mtime = os.stat(ref["path"]).st_mtime_ns
     out = os.path.join(CACHE_DIR, f"{vid}-{mtime}.html")
     if os.path.isfile(out):
         return out
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp = f"{out}.{os.getpid()}.tmp"
+    _run_renderer(ref["path"], tmp)
+    os.replace(tmp, out)
+    for f in os.listdir(CACHE_DIR):
+        if f.startswith(vid + "-") and f != os.path.basename(out):
+            _unlink(os.path.join(CACHE_DIR, f))
+    return out
+
+
+def render_fragment(content: bytes) -> bytes:
+    """Render the bytes the library validated, including a historical version."""
+    with tempfile.TemporaryDirectory() as folder:
+        src, out = Path(folder) / "fragment.html", Path(folder) / "rendered.html"
+        src.write_bytes(content)
+        _run_renderer(str(src), str(out))
+        return out.read_bytes()
+
+
+def _run_renderer(source: str, tmp: str) -> None:
+    script = find_render_script()
+    if script is None:
+        raise AnswerError(404, "Codex visualize 플러그인이 설치되어 있지 않습니다")
     try:
         proc = subprocess.run(
-            [sys.executable, script, ref["path"], tmp],
+            [sys.executable, script, source, tmp],
             capture_output=True, timeout=RENDER_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         _unlink(tmp)
@@ -139,11 +166,6 @@ def render(name: str, vid: str) -> str:
     if proc.returncode != 0 or not os.path.isfile(tmp):
         _unlink(tmp)
         raise AnswerError(502, "시각화를 그리지 못했습니다")
-    os.replace(tmp, out)
-    for f in os.listdir(CACHE_DIR):
-        if f.startswith(vid + "-") and f != os.path.basename(out):
-            _unlink(os.path.join(CACHE_DIR, f))
-    return out
 
 
 def _unlink(path: str) -> None:

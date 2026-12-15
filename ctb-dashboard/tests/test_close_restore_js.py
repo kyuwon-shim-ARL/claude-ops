@@ -109,6 +109,8 @@ def test_a_retry_the_server_found_to_be_a_worktree_arms():
 @pytest.mark.parametrize("status,body,expected", [
     (200, {"status": "deleted"}, "deleted"),
     (200, {"status": "error", "error": "x"}, "error"),
+    (409, {"detail": "session already gone"}, "error"),
+    (409, {"status": "blocked", "check": {}}, "error"),
     (500, {}, "error"),
 ])
 def test_other_outcomes(status, body, expected):

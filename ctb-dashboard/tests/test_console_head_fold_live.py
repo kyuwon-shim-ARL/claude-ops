@@ -31,7 +31,7 @@ def head(page):
       const t = e.title.getBoundingClientRect();
       const findBtn = document.querySelector('#ctb-console [aria-label="\\uc138\\uc158 \\uac80\\uc0c9 \\uc5f4\\uae30"]');
       const closeBtn = document.querySelector('#ctb-console [aria-label="\\ucf58\\uc194 \\ub2eb\\uae30"]');
-      const copy = document.querySelector('#ctb-console [aria-label="\\ud654\\uba74 \\ub0b4\\uc6a9 \\ubcf5\\uc0ac"]');
+      const copy = e.answerBtn;
       return {
         titleW: e.title.clientWidth, titleFull: e.title.scrollWidth, titleTop: t.top,
         more: vis(e.headMore), find: vis(findBtn), close: vis(closeBtn), copy: vis(copy),

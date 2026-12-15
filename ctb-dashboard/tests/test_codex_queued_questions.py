@@ -89,3 +89,26 @@ def test_position_text_in_prose_is_not_the_answer_view():
 def test_answer_view_is_waiting_input():
     assert detect_codex_state("\n".join(lines_of("question_0176_answering.txt"))) \
         == SessionState.WAITING_INPUT
+
+
+@pytest.mark.parametrize('position,footer,expected', [
+    ('', 'main prompt',(1,1)), ('  2 of 3', 'prev question   shift+← next question',(2,3)),
+    ('  3 of 3','prev question',(3,3))])
+def test_new_answer_view_omits_total_for_one_and_shows_previous_instead_of_main(position,footer,expected):
+    lines=["• Queued follow-up inputs","",position,"  의견이 있나요?", "  Type your answer",
+           "  enter submit   ^] skip   shift+→ " + footer]
+    assert answering_questions(lines)==expected
+    assert detect_codex_state('\n'.join(lines)) == SessionState.WAITING_INPUT
+
+
+def test_pending_input_requires_an_exact_new_line_in_the_live_queue():
+    from ctb_dashboard.codex_state import new_queued_prompt
+    text = "queued follow-up one"
+    active = "\n".join(lines_of("working_queued.txt"))
+    assert new_queued_prompt("", active, text)
+    assert not new_queued_prompt(active, active, text)
+    assert not new_queued_prompt("", active, text + " two")
+    assert not new_queued_prompt("", active, text[:-3])
+    assert not new_queued_prompt("", active + "\n$ history", text)
+    assert not new_queued_prompt("", active.replace("• Queued follow-up inputs", "• log"), text)
+    assert not new_queued_prompt("", active.replace("↳ queued", "↳ something\n• other\n  ↳ queued"), text)

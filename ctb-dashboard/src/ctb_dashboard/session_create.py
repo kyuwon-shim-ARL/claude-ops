@@ -88,6 +88,69 @@ def session_name_for(project: str, worktree: Optional[str] = None, shell: bool =
     return f"{base}_sh" if shell else base
 
 
+def session_workspace(name: str) -> Path:
+    """Match an exact, live, non-shell pane to its project or worktree.
+
+    A name alone is ambiguous (a project may itself contain '_wt_'). Check
+    the name against the directory tmux reports, even when inside a subdir.
+    """
+    if not re.fullmatch(r"(?:claude|codex)_[A-Za-z0-9_.-]+", name):
+        raise CreateError("bad_request", "프로젝트 세션을 선택하세요")
+    try:
+        result = _run(["tmux", "display-message", "-p", "-t", f"={name}:",
+                       "#{session_name}\t#{@ctb_shell}\t#{pane_current_path}"],
+                      timeout=_TMUX_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CreateError("tmux_failed", "세션을 확인할 수 없습니다") from exc
+    parts = result.stdout.rstrip("\n").split("\t", 2)
+    if result.returncode or len(parts) != 3 or parts[0] != name:
+        raise CreateError("no_session", "세션을 찾을 수 없습니다")
+    if parts[1] == "1":
+        raise CreateError("shell", "bash 전용 세션에서는 사용할 수 없습니다")
+    try:
+        root = projects_root().resolve(strict=True)
+        cwd = Path(parts[2])
+        if not cwd.is_absolute() or not cwd.is_dir():
+            raise ValueError
+        rel = cwd.resolve(strict=True).relative_to(root).parts
+        if not rel or not PROJECT_NAME_RE.fullmatch(rel[0]):
+            raise ValueError
+        wt = None
+        if len(rel) > 1 and rel[1] == ".claude":
+            if len(rel) < 4 or rel[2] != "worktrees" or not WORKTREE_NAME_RE.fullmatch(rel[3]):
+                raise ValueError
+            wt = rel[3]
+        if session_name_for(rel[0], wt, agent=name.split("_", 1)[0]) != name:
+            raise ValueError
+        return root.joinpath(*rel[:4 if wt else 1])
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CreateError("wrong_workspace", "세션의 프로젝트 또는 워크트리를 확인할 수 없습니다") from exc
+
+
+def open_peer(name: str) -> dict:
+    """Open the other agent without creating directories or changing the first pane."""
+    path = session_workspace(name)
+    agent, suffix = name.split("_", 1)
+    peer = ("claude_" if agent == "codex" else "codex_") + suffix
+    try:
+        peer_path = session_workspace(peer)
+    except CreateError as exc:
+        if exc.code != "no_session":
+            raise
+        try:
+            launch_session(peer, path)
+            return {"session": peer, "status": "created"}
+        except CreateError as launch_error:
+            # A simultaneous click may have won the name. Recheck its path.
+            try:
+                peer_path = session_workspace(peer)
+            except CreateError:
+                raise launch_error
+    if peer_path != path:
+        raise CreateError("wrong_workspace", "다른 작업 폴더에서 사용 중인 세션입니다")
+    return {"session": peer, "status": "exists"}
+
+
 def _validate_project_name(name: str) -> str:
     name = (name or "").strip()
     if not PROJECT_NAME_RE.match(name):

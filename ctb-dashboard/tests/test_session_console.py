@@ -296,9 +296,9 @@ def test_hold_resets_on_session_switch_and_close(console_js):
     assert console_js.count("state.held = false;") >= 2
 
 
-def test_copied_text_is_cleaned(console_js):
-    """The whole-screen copy button goes through the dedent path."""
-    assert "cleanLines(state.lines.slice())" in console_js
+def test_copy_button_targets_answers_not_the_whole_terminal(console_js):
+    assert "copyTail" not in console_js
+    assert "answerBtn.addEventListener('click', copyAnswer)" in console_js
 
 
 def test_no_separate_interrupt_control(console_js):

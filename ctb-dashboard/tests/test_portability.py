@@ -52,6 +52,18 @@ def test_wheel_contains_static_and_template_assets(tmp_path):
         names = zf.namelist()
 
     assert "ctb_dashboard/static/js/session-control.js" in names
+    for asset in ("static/js/artifacts.js", "static/artifact-frame.html",
+                  "static/js/session-tools.js", "static/js/document-view.js",
+                  "session_models.py", "session_choices.py", "cli_controls.py", "document_preview.py",
+                  "templates/components/session-tools.html", "templates/components/session-tools.css",
+                  "static/js/reading.js", "static/js/result-questions.js",
+                  "static/js/question-context.js", "templates/components/question-context.css", "question_context.py",
+                  "static/js/question-finder.js", "templates/components/question-finder.html",
+                  "templates/components/question-finder.css",
+                  "static/js/question-handoff.js", "question_handoff.py", "question_store.py",
+                  "templates/components/reading.html", "templates/components/reading.css",
+                  "templates/components/artifacts.html", "templates/components/artifacts.css"):
+        assert f"ctb_dashboard/{asset}" in names
     # Any existing template -- just needs to prove templates/ shipped at all.
     assert any(n.startswith("ctb_dashboard/templates/") and n.endswith((".html", ".j2")) for n in names), names
     assert any(n.startswith("ctb_dashboard/static/vendor/") for n in names), names

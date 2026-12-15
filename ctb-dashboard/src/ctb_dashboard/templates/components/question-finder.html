@@ -1,0 +1,45 @@
+<dialog id="ctb-question-finder" aria-labelledby="ctb-finder-title">
+  <div class="qf-head">
+    <button data-find-back aria-label="문답 목록으로 돌아가기">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m9 4-6 6 6 6m-6-6h14"/></svg>목록
+    </button>
+    <strong id="ctb-finder-title">문답 찾기</strong>
+    <kbd>Alt+/</kbd>
+    <button data-find-close aria-label="문답 찾기 닫기" title="닫기 (Esc)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </div>
+  <div class="qf-body">
+    <div class="qf-index">
+      <label class="qf-query">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.5 4.5"/></svg>
+        <input data-find-text type="search" inputmode="search" maxlength="160" autocomplete="off"
+               spellcheck="false" aria-label="질문, 답변, 요청 또는 세션 검색" placeholder="질문·답변·요청·세션 검색">
+      </label>
+      <div class="qf-filters">
+        <div role="group" aria-label="검색 범위">
+          <button data-find-all aria-pressed="true">전체 세션</button>
+          <button data-find-current aria-pressed="false">현재 세션</button>
+        </div>
+        <button data-find-archived aria-pressed="false" title="보관한 문답만 찾기">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v4H2zM4 7v10h12V7M8 10h4"/></svg>보관함
+        </button>
+      </div>
+      <div class="qf-scroll">
+        <div data-find-state role="status"></div>
+        <div data-find-hits aria-label="검색한 문답"></div>
+        <button data-find-more hidden>이전 문답 더 보기</button>
+      </div>
+      <div class="qf-foot">연결된 요청에 저장된 문답만 표시합니다.</div>
+    </div>
+    <div class="qf-view">
+      <div data-find-detail tabindex="0" aria-label="선택한 문답"></div>
+      <div class="qf-action" hidden>
+        <button data-find-attach hidden>이번 질문에 붙이기</button>
+        <button data-find-open>원래 대화 열기
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</dialog>

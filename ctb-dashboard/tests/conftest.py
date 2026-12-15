@@ -87,6 +87,8 @@ def _no_live_system(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "system", _system_guard)
 
     from ctb_dashboard import server
+    # Result conversations must never touch the user's private history.
+    monkeypatch.setattr(server, "_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(server, "_PINNED_PERSIST_PATH", str(tmp_path / "pinned.json"))
     monkeypatch.setattr(server, "_TS_PERSIST_PATH", str(tmp_path / "timestamps.json"))
     # The VSCode extension watches this and focuses the terminal it names.

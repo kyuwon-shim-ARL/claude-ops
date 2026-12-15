@@ -81,8 +81,8 @@ def test_a_live_codex_session_is_not_a_live_claude_session(board):
     assert "이미 있는 세션" not in board.inner_text(SHEET)
 
 
-def test_the_sheet_always_opens_on_claude(board):
-    """"n, Enter" must mean Claude, whatever the last sheet was left on."""
+def test_cancelling_does_not_change_the_initial_agent(board):
+    """A cancelled pick leaves the default alone."""
     open_sheet(board)
     board.click(CODEX)
     board.keyboard.press("Escape")

@@ -125,7 +125,7 @@ def test_question_mark_closes_panel_even_with_focus_on_close_button(board):
 
 
 def test_opening_help_disarms_a_pending_one_shot_send(board):
-    """Ctrl/Cmd+. arms the next plain key to go to the tmux session. Opened
+    """Ctrl+, arms the next plain key to go to the tmux session. Opened
     via the mouse (the header's "?" button) while still armed -- pressing
     '?' itself would instead be consumed as the armed send, since that
     capture-phase listener runs before the help panel's own keydown handler
@@ -133,7 +133,7 @@ def test_opening_help_disarms_a_pending_one_shot_send(board):
     panel (an arrow, to scroll) would fire off to the session behind it."""
     open_console(board)
     board.click("body")
-    board.keyboard.press("Control+.")
+    board.keyboard.press("Control+Comma")
     board.wait_for_timeout(50)
     assert board.evaluate("() => window.ctbConsole._sendArmed()")
     board.click("#ctb-console [aria-label='단축키 도움말']")

@@ -443,6 +443,11 @@ def open_board(theme=None, init=None, touch=False, mic=False, land=False, query=
                                  body=json.dumps({
                                      "root": "/home/someone/projects",
                                      "projects": page.ctb_projects}))
+            if path.startswith("/api/sessions/") and path.endswith("/turns"):
+                return r.fulfill(json={"turns": [], "revision": "empty"})
+            if path.startswith("/api/sessions/") and path.endswith("/controls"):
+                return r.fulfill(json={"provider": path.split('/')[3].split('_')[0], "target": "a"*24,
+                                       "models": [], "choices": [], "usage": {}})
             if path.startswith("/api/sessions"):
                 # Mutable, so a test can change what the board sees next and
                 # then force a refetch -- the only way to assert on what the
@@ -461,6 +466,7 @@ def open_board(theme=None, init=None, touch=False, mic=False, land=False, query=
                 # decoding it as UTF-8 threw inside the route handler, which
                 # playwright reports as a pile of unrelated fulfill errors.
                 ctype = {
+                    ".html": "text/html",
                     ".js": "application/javascript",
                     ".css": "text/css",
                     ".jpg": "image/jpeg",

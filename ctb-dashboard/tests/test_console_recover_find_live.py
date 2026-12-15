@@ -904,7 +904,7 @@ def test_a_dead_session_closes_the_find_bar(board):
 # --- one-shot key send ------------------------------------------------------
 
 def arm(board):
-    board.keyboard.press("Control+Period")
+    board.keyboard.press("Control+Comma")
     board.wait_for_function(
         "() => window.ctbConsole._sendArmed()")
 
@@ -987,7 +987,7 @@ def test_it_disarms_after_exactly_one_key(board):
 def test_the_chord_again_changes_your_mind(board):
     open_console(board)
     arm(board)
-    board.keyboard.press("Control+Period")
+    board.keyboard.press("Control+Comma")
     assert board.evaluate("() => window.ctbConsole._sendArmed()") is False
     board.keyboard.press("Escape")         # and Escape is the console's again
     board.wait_for_selector(CONSOLE, state="hidden")
@@ -1018,7 +1018,7 @@ def test_a_chord_stands_the_mode_down_and_passes_through(board):
 def test_it_does_not_arm_while_the_find_bar_is_open(board):
     open_console(board)
     open_find(board)
-    board.keyboard.press("Control+Period")
+    board.keyboard.press("Control+Comma")
     assert board.evaluate("() => window.ctbConsole._sendArmed()") is False
 
 

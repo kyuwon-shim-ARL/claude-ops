@@ -41,6 +41,11 @@
       entered = entered.trim();
       memo = entered;
       store(entered);
+      // Resume authenticated readers after the first interactive login.
+      // Never include the credential in the notification.
+      if (entered && window.dispatchEvent) {
+        Promise.resolve().then(function () { window.dispatchEvent(new Event('ctb-token-entered')); });
+      }
     }
     return memo;
   }

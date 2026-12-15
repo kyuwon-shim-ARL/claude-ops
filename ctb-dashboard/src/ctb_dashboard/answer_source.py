@@ -165,8 +165,27 @@ _TAGS = frozenset("p br hr h1 h2 h3 h4 h5 h6 strong em code pre blockquote ul ol
 _ATTRS = {"a": ["href"], "th": ["align"], "td": ["align"]}
 
 
-def render_html(md: str) -> str:
-    raw = _markdown.markdown(md, extensions=["fenced_code", "tables"])
+class _ResultLinks(_markdown.treeprocessors.Treeprocessor):
+    """Keep the clickable label of a Markdown image without loading it inline."""
+
+    def run(self, root):
+        for node in root.iter("img"):
+            src, label = node.get("src", ""), node.get("alt")
+            node.tag = "a"
+            node.attrib = {"href": src}
+            node.text = label or "그림 열기"
+        for node in root.iter("a"):
+            href = node.get("href", "")
+            # Preserve absolute paths only. Never allow file: URLs through bleach.
+            if href.startswith(("file:///", "sandbox:/")):
+                node.set("href", href.removeprefix("file://").removeprefix("sandbox:"))
+
+
+def render_html(md: str, *, result_links=False) -> str:
+    renderer = _markdown.Markdown(extensions=["fenced_code", "tables"])
+    if result_links:
+        renderer.treeprocessors.register(_ResultLinks(renderer), "result-links", 15)
+    raw = renderer.convert(md)
     return bleach.clean(raw, tags=_TAGS, attributes=_ATTRS,
                         protocols=["http", "https"], strip=True, strip_comments=True)
 
@@ -256,7 +275,8 @@ def _read_hook_record(path: str) -> Optional[dict]:
 
 def claude_transcript(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
                       proc_root: str = "/proc", hook_dir: Optional[str] = None,
-                      projects_dir: Optional[str] = None) -> Tuple[str, bool]:
+                      projects_dir: Optional[str] = None,
+                      registry_dir: Optional[str] = None) -> Tuple[str, bool]:
     """(transcript path, is the turn still running) for a Claude session."""
     pane_id, pane_pid = pane_of(name, tmux)
     hook_dir = os.path.expanduser(
@@ -267,6 +287,23 @@ def claude_transcript(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
         if not _is_claude_comm(_comm(pid, proc_root)):
             continue
         rec = _read_hook_record(os.path.join(hook_dir, f"{pane_key}.{pid}.json"))
+        if registry_dir:
+            # Older tabs can predate hook installation. Claude's own registry
+            # includes the pane *and* process start tick, so it also survives
+            # PID reuse. Only the authenticated reader opts into this lookup.
+            registration = _read_hook_record(os.path.join(registry_dir, f"{pid}.json"))
+            fields = _stat_fields(pid, proc_root)
+            target = name.removeprefix("=").removesuffix(":")
+            if (registration and registration.get("pid") == pid and fields and len(fields) > 19
+                    and str(registration.get("procStart")) == fields[19]
+                    and re.fullmatch(re.escape(target) + r":@\d+\." + re.escape(pane_id),
+                                     str(registration.get("tmux")))):
+                sid = registration.get("sessionId")
+                if rec and rec.get("session_id") and sid != rec["session_id"]:
+                    raise AnswerError(409, "현재 Claude 대화의 ID를 확인하는 중입니다.")
+                if not rec or not rec.get("session_id"):
+                    active = registration.get("status") in ("busy", "running", "working", "waiting")
+                    rec = {"session_id": sid, "event": "UserPromptSubmit" if active else ""}
         if rec is None:
             continue
         sid = rec.get("session_id")
@@ -275,7 +312,11 @@ def claude_transcript(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
         found = glob.glob(os.path.join(glob.escape(projects_dir), "*", sid + ".jsonl"))
         if not found:
             raise AnswerError(404, "이 세션의 대화 기록 파일을 찾지 못했습니다")
+        if registry_dir and len(found) > 1:
+            raise AnswerError(409, "여러 폴더에서 같은 대화 ID가 발견되어 기록을 확인할 수 없습니다.")
         return max(found, key=os.path.getmtime), rec.get("event") == "UserPromptSubmit"
+    if registry_dir:
+        raise AnswerError(404, "이 탭에서 실행 중인 Claude 대화 기록을 찾지 못했습니다.")
     raise AnswerError(404, "이 세션의 Claude 기록(훅)을 찾지 못했습니다 — 답변 위치를 알 수 없어 복사하지 않습니다")
 
 
@@ -286,7 +327,13 @@ def codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
     One process keeps several open -- its main thread and its sub-agents' --
     so the newest one is not always the conversation on screen.
     """
-    _, pane_pid = pane_of(name, tmux)
+    return owned_codex_rollouts(name, tmux=tmux, proc_root=proc_root)[2]
+
+
+def owned_codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
+                         proc_root: str = "/proc") -> Tuple[str, int, List[str]]:
+    """Return the pane and owning Codex PID alongside the open files."""
+    pane_id, pane_pid = pane_of(name, tmux)
     for pid in descendants(pane_pid, proc_root):
         if _comm(pid, proc_root) != "codex":
             continue
@@ -304,7 +351,7 @@ def codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
             if _ROLLOUT.search(target) and os.path.exists(target) and target not in found:
                 found.append(target)
         if found:
-            return sorted(found, key=os.path.getmtime)
+            return pane_id, pid, sorted(found, key=os.path.getmtime)
     raise AnswerError(404, "이 세션의 Codex 기록 파일을 찾지 못했습니다")
 
 

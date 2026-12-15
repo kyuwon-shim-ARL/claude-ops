@@ -82,7 +82,7 @@ _KEY_HINT_RE = re.compile(r"^\s*(?:press\s+)?enter\s+(?:to\s+)?\w+.*\besc\b", re
 # it, and with a turn running Esc interrupts the work.
 _QUEUED_HEADER_RE = re.compile(r"^•\s+Queued follow-up inputs\s*$")
 _QUESTIONS_RE = re.compile(r"^\s+\?\s+(\d+)\s+questions?\s*$")
-_ANSWER_FOOTER_RE = re.compile(r"^\s*enter\s+submit\b.*shift\+→\s+main prompt")
+_ANSWER_FOOTER_RE = re.compile(r"^\s*enter\s+submit\s+\^\]\s+skip\s+shift\+→\s+(?:main prompt|prev question)\b")
 _ANSWER_POS_RE = re.compile(r"^\s+(\d+)\s+of\s+(\d+)\s*$")
 # The notice is a header and two rows; queued messages ("↳ ...") may add some.
 _NOTICE_ROWS = 10
@@ -149,43 +149,66 @@ def footer_index(lines: list[str], start: int) -> int | None:
     return foot
 
 
-def queued_questions(lines: list[str]) -> int:
-    """N from the "? N questions" notice sitting directly above the input box, else 0.
+def _queued_rows(lines: list[str], box: int | None) -> list[str]:
+    """Return notices immediately above the input box.
 
     The header must be the last bullet above the box with only blank or
     indented rows between it and the box's top rule, so transcript prose that
     says "? 2 questions" is not read as a notice.
     """
-    box = input_index(lines)
     if box is None:
-        return 0
+        return []
     end = box - 1 if box > 0 and _RULE_RE.match(lines[box - 1]) else box
     for i in range(end - 1, max(end - 1 - _NOTICE_ROWS, -1), -1):
         line = lines[i]
         if _QUEUED_HEADER_RE.match(line):
-            for row in lines[i + 1:end]:
-                m = _QUESTIONS_RE.match(row)
-                if m:
-                    return int(m.group(1))
-            return 0
+            return lines[i+1:end]
         if line.strip() and not line.startswith(" "):
-            return 0
+            break
+    return []
+
+
+def queued_questions(lines: list[str]) -> int:
+    """Count the questions in Codex's queue notice, if present."""
+    for row in _queued_rows(lines, input_index(lines)):
+        if match := _QUESTIONS_RE.match(row):
+            return int(match[1])
     return 0
+
+
+def new_queued_prompt(before: str, after: str, text: str) -> bool:
+    """A truncated preview or a pre-existing row does not confirm a new send."""
+    def count(screen):
+        lines = (screen or "").splitlines()
+        box = input_index(lines)
+        if box is None or not _layout_is_live(lines, box):
+            return 0
+        return sum(row.strip() == "↳ " + text.strip() for row in _queued_rows(lines, box))
+
+    now = count(after)
+    return bool(now and now > count(before))
 
 
 def answering_questions(lines: list[str]) -> tuple[int, int] | None:
     """(k, n) while the answer view ("k of n") is open, else None.
 
-    The view's footer is the last line on screen and a "k of n" row sits above it.
+    A final single question omits the position. Require its queue header
+    as well as the title and answer field to distinguish a bare footer.
     """
     nonblank = [i for i, line in enumerate(lines) if line.strip()]
     if not nonblank or not _ANSWER_FOOTER_RE.match(lines[nonblank[-1]]):
         return None
     foot = nonblank[-1]
     for i in range(foot - 1, max(foot - 1 - _ANSWER_ROWS, -1), -1):
+        if _QUEUED_HEADER_RE.fullmatch(lines[i]):
+            if ("main prompt" in lines[foot] and "next question" not in lines[foot]
+                    and sum(bool(row.strip()) for row in lines[i+1:foot]) >= 2):
+                return 1, 1
+            return None
         m = _ANSWER_POS_RE.match(lines[i])
         if m:
-            return int(m.group(1)), int(m.group(2))
+            pos, total = int(m.group(1)), int(m.group(2))
+            return (pos, total) if 1 <= pos <= total else None
     return None
 
 

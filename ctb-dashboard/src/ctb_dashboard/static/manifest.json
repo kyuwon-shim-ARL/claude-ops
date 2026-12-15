@@ -1,7 +1,7 @@
 {
   "name": "CTB Dashboard",
   "short_name": "CTB Dashboard",
-  "description": "Claude Code session monitoring dashboard",
+  "description": "Codex and Claude Code session dashboard",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f0d14",

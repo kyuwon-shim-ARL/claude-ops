@@ -152,3 +152,17 @@ def test_vscode_webview_gets_the_same_bar_and_posts_the_same_key():
             assert page.ctb_keys[-1]["key"] == "S-Left"
     finally:
         live_board.SESSIONS = saved
+
+
+@pytest.mark.parametrize('position,footer,back', [
+    ('', 'main prompt', '본 입력창으로'),
+    ('  2 of 2\n', 'prev question', '이전 질문'),
+])
+def test_last_question_offers_only_navigation_supported_by_the_terminal(board, position, footer, back):
+    board.ctb_log = ("• Queued follow-up inputs\n\n" + position + "  의견이 있나요?\n\n  Type your answer\n\n"
+                     "  enter submit   ^] skip   shift+→ " + footer)
+    board.ctb_log_hash = "answer-last"
+    open_console(board, "codex_ask")
+    board.wait_for_selector('.con-qbar [data-qkey=Enter]')
+    assert qbar(board) == [["Enter","제출"],["C-]","건너뛰기"],["S-Right",back]]
+    assert not board.ctb_keys
