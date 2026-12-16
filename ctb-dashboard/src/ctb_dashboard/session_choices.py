@@ -8,7 +8,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import cli_controls as cli, codex_picker
+from . import cli_controls as cli, codex_picker, codex_state
 from .answer_source import AnswerError
 from .choice_queue import question, reply
 from .state_detector import SessionState
@@ -186,6 +186,8 @@ def answer(name, req, state):
     if info["target"] != req.target:
         raise AnswerError(409, cli.STALE)
     screen = cli.plain(pane.check())
+    if pane.agent == "codex" and codex_state.command_approval(screen.splitlines()):
+        raise AnswerError(409, "명령 실행 승인을 먼저 확인하세요. 작성한 답변은 그대로 두었습니다.")
     batch = visible(pane.agent, info.get("choices", []), screen)
     by_id = {q["id"]: q for q in batch}
     wanted = {a.id: sorted(a.options) for a in req.answers}

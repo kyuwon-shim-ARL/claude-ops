@@ -144,6 +144,59 @@ def changed(p):
     p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
 
+@pytest.mark.parametrize("name,width", [("codex_alpha", 390), ("claude_alpha", 1380)])
+def test_shell_command_preserves_reader_and_opens_terminal_with_one_click_return(board, name, width):  # noqa: F811
+    p = board
+    p.turns.pop()
+    show(p, width, name=name)
+    p.wait_for_selector(READER+" td")
+    if name == CODEX:
+        p.click("[data-read-prev]")
+        p.wait_for_selector(READER + ':has-text("최종 결과 one")')
+    before = p.inner_text(READER + " [data-final]")
+    # An older result already has a "newer answer" notice. Keep it intact.
+    notice = p.inner_text(BANNER) if p.is_visible(BANNER) else None
+    p.locator(READER+" .rd-scroll").evaluate("""e=>{
+        e.querySelector('article').style.minHeight='1800px'; e.scrollTop=260;
+    }""")
+    p.ctb_hold_prompts = []
+    with p.expect_request('**/prompt'):
+        p.fill('.con-input', '!pwd')
+        p.press('.con-input', 'Enter')
+    assert (p.inner_text(BANNER) if p.is_visible(BANNER) else None) == notice
+    assert p.is_enabled("[data-copy-result]")
+    req, = p.ctb_hold_prompts
+    assert req.request.post_data_json == {"text":"!pwd"}
+    req.fulfill(json={"submitted":True, "confirmed":True})
+    p.wait_for_selector(TOGGLE+':has-text("실행 결과")')
+    assert before == p.inner_text(READER+" [data-final]")
+    assert (p.inner_text(BANNER) if p.is_visible(BANNER) else None) == notice
+    p.click(TOGGLE)
+    p.wait_for_selector(".con-well")
+    assert p.inner_text(TOGGLE) == '보던 답변'
+    p.click(TOGGLE)
+    p.wait_for_selector(READER + ' td')
+    assert p.locator(READER+" .rd-scroll").evaluate("e=>e.scrollTop") == 260
+    assert before == p.inner_text(READER+" [data-final]") and p.inner_text(TOGGLE) == '전체 보기'
+    assert not p.ctb_keys and len(p.ctb_hold_prompts) == 1
+
+
+def test_shell_command_does_not_replace_a_waiting_prompt_or_mistake_an_image_for_a_command(board):  # noqa: F811
+    p = board
+    show(p)
+    p.wait_for_selector(READER + ' td')
+    request = submit(p, "![그림](plot.png) 설명해 줘")
+    request.fulfill(json={"submitted":True, "confirmed":True})
+    p.wait_for_selector(BANNER + ':has-text("접수 확인 중")')
+    with p.expect_request("**/prompt"):
+        p.fill(".con-input", "! pwd")
+        p.press(".con-input", "Enter")
+    req = p.ctb_hold_prompts[-1]
+    req.fulfill(status=409, json={"reason":"waiting"})
+    p.wait_for_function("document.querySelector('.con-input').value==='! pwd'")
+    assert '![그림]' in p.inner_text(BANNER) and p.inner_text(TOGGLE) == '전체 보기'
+
+
 @pytest.mark.parametrize('width', [390, 1390])
 def test_now_sending_then_received_then_updated_and_done_without_opening_log(board, width):  # noqa: F811
     p = board

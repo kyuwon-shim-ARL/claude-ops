@@ -82,7 +82,9 @@ _KEY_HINT_RE = re.compile(r"^\s*(?:press\s+)?enter\s+(?:to\s+)?\w+.*\besc\b", re
 # it, and with a turn running Esc interrupts the work.
 _QUEUED_HEADER_RE = re.compile(r"^•\s+Queued follow-up inputs\s*$")
 _QUESTIONS_RE = re.compile(r"^\s+\?\s+(\d+)\s+questions?\s*$")
-_ANSWER_FOOTER_RE = re.compile(r"^\s*enter\s+submit\s+\^\]\s+skip\s+shift\+→\s+(?:main prompt|prev question)\b")
+_ANSWER_FOOTER_RE = re.compile(
+    r"\s*enter\s+submit\s+\^\]\s+skip\s+shift\+→\s+(?:main prompt|prev question)"
+    r"(?:\s+shift\+←\s+next question)?\s*")
 _ANSWER_POS_RE = re.compile(r"^\s+(\d+)\s+of\s+(\d+)\s*$")
 # The notice is a header and two rows; queued messages ("↳ ...") may add some.
 _NOTICE_ROWS = 10
@@ -189,19 +191,60 @@ def new_queued_prompt(before: str, after: str, text: str) -> bool:
     return bool(now and now > count(before))
 
 
+def command_approval(lines: list[str]) -> dict[str, str] | None:
+    """A live Codex command permission prompt, separate from its question queue.
+
+    This preview is for the authenticated controls only. Decisions stay in
+    the native terminal. Do not promote any of the options to answer buttons.
+    """
+    rows = [line.strip() for line in lines if line.strip()]
+    if not rows or rows[-1] != "Press enter to confirm or esc to cancel":
+        return None
+    option = next((i for i in reversed(range(len(rows)))
+                   if rows[i].removeprefix("›").strip() == "1. Yes, proceed (y)"), None)
+    if option is None or not any(re.match(r"^›\s*\d+\. ", line) for line in rows[option:-1]):
+        return None
+    # A short pane may only show the options. Never borrow a command from
+    # scrollback when the heading or the command itself has scrolled away.
+    preview = {"command": "", "reason": ""}
+    start = next((i for i in reversed(range(option))
+                  if rows[i] == "Would you like to run the following command?"), None)
+    if start is None:
+        return preview
+    body = rows[start+1:option]
+    cmd = next((i for i, line in enumerate(body) if line.startswith("$ ")), None)
+    if cmd is not None:
+        preview["command"] = "\n".join(body[cmd:])[2:]
+        reason = next((i for i, line in enumerate(body[:cmd]) if line.startswith("Reason: ")), None)
+        if reason is not None:
+            preview["reason"] = "\n".join(body[reason:cmd])[8:]
+    return preview
+
+
+def answer_footer_start(lines: list[str]) -> int | None:
+    """Match the entire last hint, which wraps to two or three rows on narrow panes."""
+    end = len(lines)
+    while end and not lines[end-1].strip():
+        end -= 1
+    for i in range(end-1, max(-1, end-4), -1):
+        if _ANSWER_FOOTER_RE.fullmatch(" ".join(lines[i:end])):
+            return i
+    return None
+
+
 def answering_questions(lines: list[str]) -> tuple[int, int] | None:
     """(k, n) while the answer view ("k of n") is open, else None.
 
     A final single question omits the position. Require its queue header
     as well as the title and answer field to distinguish a bare footer.
     """
-    nonblank = [i for i, line in enumerate(lines) if line.strip()]
-    if not nonblank or not _ANSWER_FOOTER_RE.match(lines[nonblank[-1]]):
+    foot = answer_footer_start(lines)
+    if foot is None:
         return None
-    foot = nonblank[-1]
+    footer = " ".join(lines[foot:])
     for i in range(foot - 1, max(foot - 1 - _ANSWER_ROWS, -1), -1):
         if _QUEUED_HEADER_RE.fullmatch(lines[i]):
-            if ("main prompt" in lines[foot] and "next question" not in lines[foot]
+            if ("main prompt" in footer and "next question" not in footer
                     and sum(bool(row.strip()) for row in lines[i+1:foot]) >= 2):
                 return 1, 1
             return None

@@ -140,6 +140,39 @@ def test_codex_no_cross_thread_guessing(log, monkeypatch):
         turns.listing(SESSION)
 
 
+def test_claude_bash_commands_never_become_requests_or_join_followups(tmp_path, monkeypatch):
+    path = tmp_path / "shell.jsonl"
+    monkeypatch.setattr(answer_source, "claude_transcript", lambda *args, **kw: (str(path), True))
+    name = "claude_alpha"
+    command = user("<bash-input>printf example</bash-input>")
+    output = user([{"type": "text", "text": "<bash-stdout>example</bash-stdout><bash-stderr></bash-stderr>"}])
+    write(path, user("첫 요청"), assistant("첫 답변"), command, output,
+          user("<bash-stderr>stderr</bash-stderr>"))
+    first, = turns.listing(name)["turns"]
+    assert first["status"] == "answered"
+    write(path, user("진행 중인 요청"), command, output, user("추가 지시"), assistant("끝", mid="other"))
+    old, new = turns.listing(name)["turns"]
+    assert old == first and [r["text"] for r in new["requests"]] == ["진행 중인 요청", "추가 지시"]
+    assert turns.detail(name, new["id"])["context"]["request"] == "진행 중인 요청\n\n추가 지시"
+    assert turns.detail(name, new["id"])["answer"] == "끝"
+    write(path, command, output, user("![그림](fig.png) 설명해 줘"), assistant("설명", mid="fig"))
+    assert turns.listing(name)["turns"][-1]["requests"][0]["text"].startswith("![그림]")
+
+
+def test_codex_shell_envelopes_do_not_occupy_result_numbers_or_erase_the_last_answer(log):
+    script = "<user_shell_command>\n<command>\npwd\n</command>\n<result>\nexample\n</result>\n</user_shell_command>"
+    write(log, event("task_started"), item("UserMessage", "질문"), response("답변"), event("task_complete"))
+    before = turns.listing(SESSION)
+    write(log, event("task_started"), item("CommandExecution", "pwd"),
+          {"type": "response_item", "payload": {"type": "message", "role": "user",
+           "content": [{"type": "input_text", "text": script}]}}, event("task_complete"),
+          event("user_message", message=script), item("UserMessage", script))
+    assert turns.listing(SESSION)["turns"] == before["turns"]
+    assert answer_source.codex_answer(log.read_text().splitlines()) == ("답변", False)
+    write(log, item("UserMessage", "이 명령을 설명해 줘\n"+script), response("설명"))
+    assert len(turns.listing(SESSION)["turns"]) == 2
+
+
 def test_incremental_only_complete_lines_and_history_bounds(log, monkeypatch):
     monkeypatch.setattr(turns, 'MAX_REQUESTS', 3)
     write(log, item('UserMessage', 'old'), response('old answer'), item('UserMessage', 'new'))

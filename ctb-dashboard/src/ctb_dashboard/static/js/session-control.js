@@ -1744,6 +1744,7 @@
       choiceShortcut: keysLabel(SHORTCUT_BY_ID['answer-choices']),
       questionShortcut: keysLabel(SHORTCUT_BY_ID['result-question']),
       sessionKey: sessionKey, hideHints: hideHints, blocked: navigationBlocked,
+      resumeLive: resumeLive,
       reflow: function () { paintQBar(); fitKeys(); applyGrip(); fitViewport(); },
       beforeRead: function () { if (findOpen()) closeFind(true); },
       submitted: function () {
@@ -2957,20 +2958,26 @@
    * question, back to the main prompt (Shift+Right). The choices themselves
    * are the tray's 1-4. Escape is deliberately not among them: it does not
    * close this view, and with a turn running it interrupts the work. */
-  var ANSWER_VIEW_RE = /^\s*enter\s+submit\b.*shift\+\u2192\s+(?:main prompt|prev question)/i;
-  function answerViewOpen(lines) {
-    for (var i = (lines || []).length - 1; i >= 0; i--) {
-      if (String(lines[i]).trim()) return ANSWER_VIEW_RE.test(lines[i]);
+  var ANSWER_VIEW_RE = /^\s*enter\s+submit\s+\^\]\s+skip\s+shift\+\u2192\s+(?:main prompt|prev question)(?:\s+shift\+\u2190\s+next question)?\s*$/i;
+  function answerFooter(lines) {
+    var end = lines ? lines.length : 0;
+    while (end && !String(lines[end-1]).trim()) end--;
+    for (var i = end-1; i >= Math.max(0, end-3); i--) {
+      var text = lines.slice(i, end).join(' ');
+      if (ANSWER_VIEW_RE.test(text)) return text;
     }
-    return false;
+    return '';
+  }
+  function answerViewOpen(lines) {
+    return !!answerFooter(lines);
   }
 
   function paintQBar() {
     if (!el || !el.qbar) return;
     var item = state.session ? catalogMap()[state.session] : null;
     var n = item && item.questions > 0 ? item.questions : 0;
-    var open = answerViewOpen(state.lines);
-    var footer = open ? state.lines.join('\n').trimEnd().split('\n').pop() : '';
+    var footer = answerFooter(state.lines);
+    var open = !!footer;
     var mode = open ? (el.tail.inert ? 'reveal' : 'answer') : (n ? 'ask:' + n : '');
     if (el.qbar.getAttribute('data-mode') === mode && el.qbar._footer === footer) return;
     el.qbar._footer = footer;
@@ -7219,7 +7226,7 @@
    * stopped it, and the branches below cover the cases where it was not. */
   var recoveredEnter = false;
 
-  function resumeLive() {
+  function resumeLive(focusInput) {
     if (!state.session) return;
     if (el.results) el.results.showLog();
     closeFind();
@@ -7253,7 +7260,7 @@
       pollTail(true);
     }
     /* else: unhold() restarted the timer, which polled on the way in. */
-    if (el.input) {
+    if (focusInput !== false && el.input) {
       el.input.focus();
       var end = el.input.value.length;
       try { el.input.setSelectionRange(end, end); } catch (err) { /* not yet focusable */ }

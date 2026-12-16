@@ -103,6 +103,45 @@ def test_session_catalog_and_reasoning_are_per_provider(control):
     assert control.audit[-1][:2] == ("model", C)
 
 
+def test_live_command_approval_keeps_questions_and_blocks_stale_answer_posts(control):
+    from pathlib import Path
+    screen = (Path(__file__).parent / "fixtures/codex/approval_command.txt").read_text()
+    q = {"id":"a"*24, "title":"어느 쪽?", "options":["A", "B"], "multi":False}
+    control.info["choices"] = [q]
+    before = control.get()
+    assert not before.get("command_approval")
+    control.screen = "old log\n" + screen
+    data = control.get()
+    assert data["choices"] == [q] and not data["terminal_questions"]
+    assert data["command_approval"]["command"] == "printf 'hi' > newfile.txt"
+    assert data["command_approval"]["reason"].startswith("Allow creating")
+    assert "old log" not in str(data) and "don't ask again" not in str(data)
+    # State can lag the captured screen. A previous choice must never
+    # type, confirm, or cancel anything in an approval dialog.
+    for state in (server.SessionState.IDLE, server.SessionState.WORKING, server.SessionState.WAITING_INPUT):
+        control.state = state
+        response = control.client.post(API+C+"/answer-choice", json={
+            "target":before["target"], "answers":[{"id":q["id"], "options":[1]}]})
+        assert response.status_code == 409 and "실행 승인" in response.json()["detail"]
+    control.info["choices"] = []
+    assert control.get()["command_approval"] == data["command_approval"]
+    assert not control.get(A).get("command_approval")
+    for tail in ("$ exit", EMPTY):
+        control.screen = screen + "\n" + tail
+        assert not control.get().get("command_approval")
+    assert not control.log
+
+
+def test_wrapped_command_approval_only_at_the_live_footer(control):
+    control.screen = ("  Would you like to run the following command?\n  Environment: local\n"
+                      "  Reason: 인쇄 화면을\n  확인해도 될까요?\n\n  $ node /tmp/a.cjs\n"
+                      "  1. Yes, proceed (y)\n› 2. No, and tell Codex what to do differently (esc)\n"
+                      "  Press enter to confirm or esc to cancel\n")
+    assert control.get()["command_approval"] == dict(command="node /tmp/a.cjs", reason="인쇄 화면을\n확인해도 될까요?")
+    control.screen = control.screen.replace("  Press enter", "  press space")
+    assert not control.get().get("command_approval")
+
+
 def test_control_token_and_session_identity(control):
     client = TestClient(server.app)
     key = dict(target=control.get()["target"], model="gpt-test")

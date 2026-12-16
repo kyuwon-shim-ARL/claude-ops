@@ -6,7 +6,7 @@
 // state of live sessions -- serving a stale session list from cache would be
 // worse than showing nothing, because it looks authoritative.
 
-const CACHE = 'ctb-shell-v19';
+const CACHE = 'ctb-shell-v20';
 
 // Deliberately small: the shell, not the data.
 const SHELL = [

@@ -136,6 +136,7 @@ def describe(name):
     info["choices"] = session_choices.visible(pane.agent, info.get("choices", []), screen)
     if pane.agent == "codex":
         lines = screen.splitlines()
+        info["command_approval"] = codex_state.command_approval(lines)
         prompt = codex_state.answering_questions(lines)
         info["terminal_questions"] = prompt[1] if prompt else codex_state.queued_questions(lines)
     models = catalog(pane.agent)

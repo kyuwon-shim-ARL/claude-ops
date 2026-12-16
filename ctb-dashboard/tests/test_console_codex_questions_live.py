@@ -125,6 +125,15 @@ def test_answer_view_offers_its_own_keys_and_never_escape(board):
                        ".map(b => b.title + b.textContent)"))
 
 
+def test_answer_bar_in_a_narrow_terminal(board):
+    board.ctb_log = ANSWERING.replace("   shift+", "\n  shift+")
+    board.ctb_log_hash = "h-narrow"
+    open_console(board, "codex_ask")
+    board.wait_for_selector(".con-qbar [data-qkey=Enter]")
+    assert [k for k, _ in qbar(board)] == ["Enter", "C-]", "S-Left", "S-Right"]
+    assert not board.ctb_keys
+
+
 def test_bar_goes_back_to_the_ask_button_once_the_view_closes(board):
     board.ctb_log = ANSWERING
     board.ctb_log_hash = "h-answering"

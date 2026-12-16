@@ -35,7 +35,7 @@ _SYSTEM = (
     "<environment_context", "<developer_instructions", "<permissions instructions",
     "<skills_instructions", "<turn_aborted", "<command-", "<local-command-",
     "<current_time_reminder", "# AGENTS.md instructions for ",
-)
+) + answer_source.SHELL_RECORDS
 
 
 def _hash(*parts) -> str:

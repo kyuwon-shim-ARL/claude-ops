@@ -55,6 +55,13 @@ def test_claude_list_content_text_prompt_is_a_boundary():
     assert a.claude_answer(lines) == "new"
 
 
+def test_claude_shell_input_and_output_preserve_the_answer_for_copy():
+    lines = _jl(_user("q"), _asst("original"), _user("<bash-input>pwd</bash-input>"),
+                _user("<bash-stdout>example</bash-stdout><bash-stderr></bash-stderr>"),
+                _user("<bash-stderr>error</bash-stderr>"))
+    assert a.claude_answer(lines) == "original"
+
+
 def test_claude_sidechain_and_thinking_ignored():
     lines = _jl(_user("q"),
                 _asst({"type": "thinking", "thinking": "hmm"}, "real"),

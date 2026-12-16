@@ -64,6 +64,15 @@ def test_answer_view_gives_position_and_total():
     assert answering_questions(lines_of("question_0176_answering.txt")) == (1, 2)
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_native_picker_footer_can_wrap_across_lines(count):
+    lines = lines_of("question_0176_answering.txt")
+    footer = lines.pop().replace("   shift+", "\n  shift+", count)
+    live = [*lines, *footer.splitlines(), ""]
+    assert answering_questions(live) == (1, 2)
+    assert answering_questions([*live, "$ idle"]) is None
+
+
 def test_answer_view_is_not_the_notice():
     assert queued_questions(lines_of("question_0176_answering.txt")) == 0
 

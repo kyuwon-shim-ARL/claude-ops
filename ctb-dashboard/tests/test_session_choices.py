@@ -250,6 +250,37 @@ def input_message(text, role='user'):
             'content':[{'type':'input_text', 'text':text}]}}
 
 
+@pytest.mark.parametrize("prefix", ["가"*170, "a"+"가"*170, "b"*512, "가"*169+"🙂",
+                                    " " + "x  y\n"*102, "a"*510+"  "],
+                         ids=["510", "511", "512", "emoji", "multiline", "spaces"])
+def test_codex_clipped_title_retires_only_the_exact_receipt_after_reindex(log, prefix):
+    # Codex caps the echoed question at a complete UTF-8 character within
+    # 512 bytes, before whitespace normalization. Two prompts can share it.
+    assert len(prefix.encode()) in (510, 511, 512)
+    title = prefix + "끝 문장"
+    write(log, call([dict(title=title), dict(title=prefix+"새 질문")]), ack())
+    first, second = turns.snapshot(C)["choices"]
+    write(log, input_message(native_reply(("earlier", 0, prefix, "답"))),
+          input_message(native_reply(("c1", 0, prefix[:-1], "답"))),
+          input_message(native_reply(("c1", 0, "z"+prefix[1:], "답"))),
+          input_message(native_reply(("c1", 0, prefix, "답")), role="assistant"))
+    assert turns.snapshot(C)["choices"] == [first, second]
+    write(log, input_message(native_reply(("c1", 0, prefix.replace("\n", " "), "답"))))
+    assert turns.snapshot(C)["choices"] == [second]
+    turns._index.cache_clear()
+    assert turns.snapshot(C)["choices"] == [second]
+    write(log, input_message(native_reply(("c1", 1, prefix+"새 질문", "다른 답"))))
+    assert turns.snapshot(C)["choices"] == []
+
+
+def test_no_approximate_match_for_a_nearly_full_question(log):
+    prefix = "x"*510
+    write(log, call([dict(title=prefix+"ab"), dict(title=prefix+"abc")]), ack())
+    before = turns.snapshot(C)["choices"]
+    write(log, input_message(native_reply(("c1", 0, prefix, "답"), ("c1", 1, prefix, "답"))))
+    assert len(before) == 2 and turns.snapshot(C)["choices"] == before
+
+
 @pytest.mark.parametrize('kind', ['input_text','user_message','item_completed'])
 def test_main_native_reply_removes_only_the_question_with_matching_tool_call_and_index(log, kind):
     write(log, call(), ack())
@@ -283,14 +314,16 @@ def test_a_side_reply_in_input_text_only_is_reconciled_with_the_same_question(lo
     assert turns.snapshot(C)['choices'] == [second]
 
 
-def test_native_reply_blocks_a_stale_side_post_before_it_reaches_the_terminal(choices, tmp_path, monkeypatch):
+@pytest.mark.parametrize("title,echo", [(TITLE, TITLE), ("가"*170+"나머지", "가"*170)],
+                         ids=["short", "clipped"])
+def test_native_reply_blocks_a_stale_side_post_before_it_reaches_the_terminal(choices, tmp_path, monkeypatch, title, echo):
     path = tmp_path / "codex.jsonl"
     monkeypatch.setattr(turns, "_source", lambda name: (str(path), True))
     monkeypatch.setattr(turns, "snapshot", read_snapshot)
-    write(path, event('task_started'),item('UserMessage','test'),call(),ack())
+    write(path, event('task_started'),item('UserMessage','test'),call([dict(PAIR[0], title=title), PAIR[1]]),ack())
     before = choices.get(C)
     q, other = before['choices']
-    write(path, input_message(native_reply(('c1',0,TITLE,'한 페이지'))))
+    write(path, input_message(native_reply(('c1',0,echo,'한 페이지'))))
     reply = post(choices, C, target=before['target'], answers=[dict(id=q['id'], options=[1])])
     assert reply.status_code == 409 and not choices.log
     assert choices.get(C)['choices'] == [other]

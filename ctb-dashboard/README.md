@@ -149,6 +149,11 @@ in the session history. A queue notice, a prompt left in the terminal input
 and an unconfirmed send each have their own status. Use **전체 보기** to
 check an uncertain delivery before sending again.
 
+Sending a local `!` command keeps your place in the reader. Use **실행 결과**
+above the message box to open the live terminal and **보던 답변** to return.
+Local commands and their output stay out of the request list, answer copies
+and follow-up context.
+
 While the request runs, the reader shows the latest public update. Recorded
 plans show their current step and completed count. Updates stay separate
 from the final answer and the material sent with a follow-up. Reading an
@@ -386,6 +391,12 @@ Click **답할 질문** above the prompt or at the bottom of either library tab.
 The panel preserves line breaks and indentation. Use **코드 복사** on a
 fenced code block to copy just its contents, including the line breaks.
 Long lines scroll horizontally inside the block.
+
+An active Codex command approval appears separately at the top of **답할 질문**.
+**전체 보기에서 명령 확인** opens the live terminal without pressing a key.
+Make the decision there. You can keep drafting ordinary answers while approval
+is pending. Their send button becomes available again when the dialog closes.
+The dashboard never resends an uncertain answer automatically.
 
 Select a choice or use **기타 · 직접 입력 (Other)** for your own answer.
 Questions without options open directly in a text box. Enter sends the

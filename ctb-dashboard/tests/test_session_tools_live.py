@@ -79,6 +79,55 @@ def tools(board):  # noqa: F811
 
 
 @pytest.mark.parametrize("width", [390, 1380])
+def test_approval_alone_is_visible_without_question_events_and_opens_without_a_key(tools, width):
+    p = tools
+    command = "node /tmp/" + "a"*100 + ".cjs"
+    p.data[CODEX].update(choices=[], terminal_questions=0,
+                         command_approval=dict(command=command, reason="테스트 <img>"))
+    show(p, width)
+    p.wait_for_selector(ALERT)
+    assert p.inner_text(ALERT) == "1"
+    if not p.is_visible(CHOICES):
+        p.click(ALERT)
+    panel = p.locator("[data-choice-approval]")
+    assert panel.is_visible() and command in panel.inner_text() and "테스트 <img>" in panel.inner_text()
+    assert not panel.locator("img").count() and not p.is_visible("[data-choice-empty]")
+    assert not p.is_visible("[data-choice-send]") and not p.locator(CHOICES+" input").count()
+    assert panel.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    p.click("[data-review-command]")
+    p.wait_for_selector(".con-well")
+    assert p.inner_text("[data-read-toggle]") == "보던 답변"
+    p.click("[data-read-toggle]")
+    p.wait_for_selector(READER+" td")
+    assert not p.actions and not p.ctb_keys
+
+
+def test_approval_coexists_with_regular_questions_without_losing_drafts(tools):
+    p = tools
+    show(p)
+    p.click(ALERT)
+    p.locator("[data-choice-other]").first.check()
+    note = p.locator("[data-choice-text]").first
+    note.fill("작성 중인 답변")
+    p.data[CODEX]["command_approval"] = dict(command="node verify.cjs", reason="확인")
+    p.click("[data-choice-refresh]")
+    p.wait_for_selector("[data-choice-approval]")
+    assert p.inner_text(ALERT) == p.inner_text(TAB+" b") == "3"
+    assert p.locator(CHOICES+" fieldset").count() == 2 and note.input_value() == "작성 중인 답변"
+    assert p.is_disabled("[data-choice-send]")
+    note.press("Enter")
+    assert not p.actions and not p.ctb_keys
+    p.data[CODEX].pop("command_approval")
+    p.click("[data-choice-refresh]")
+    p.wait_for_selector("[data-choice-approval]", state="hidden")
+    assert p.inner_text(ALERT) == "2" and note.input_value() == "작성 중인 답변"
+    assert p.is_enabled("[data-choice-send]") and not p.actions
+    note.press("Enter")
+    p.wait_for_function("document.querySelector('#ctb-choice-alert').innerText==='1'")
+    assert len(p.actions) == 1 and p.actions[0][2]["answers"] == [{"id":Q1,"text":"작성 중인 답변"}]
+
+
+@pytest.mark.parametrize("width", [390, 1380])
 def test_prompt_code_keeps_three_lines_and_copies_without_sending(tools, width):
     from ctb_dashboard.choice_queue import question
 

@@ -30,7 +30,7 @@ def _cursor(screen, batch, index, text=""):
                   if codex_state._QUEUED_HEADER_RE.fullmatch(rows[i])), None)
     if start is None:
         return None
-    body = rows[start+1:-1]
+    body = rows[start+1:codex_state.answer_footer_start(rows)]
     if body and body[0] == f"{index+1} of {len(batch)}":
         body.pop(0)
     q = batch[index]
@@ -85,7 +85,8 @@ def _verify_text(pane, batch, index, text, require):
             return expected
         if len(text) > _PASTE_LIMIT:
             return ""
-        rows = [s.strip() for s in screen.splitlines() if s.strip()][-(_VISIBLE_LINES+1):-1]
+        rows = [s.strip() for s in screen.splitlines() if s.strip()]
+        rows = rows[:codex_state.answer_footer_start(rows)][-_VISIBLE_LINES:]
         # Blank lines still occupy rows. Only accept a suffix that matches
         # the full title and every option when put back into the editor.
         for i, row in enumerate(rows):

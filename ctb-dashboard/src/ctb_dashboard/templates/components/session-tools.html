@@ -6,6 +6,13 @@
     </button>
   </div>
   <div class="su-list" tabindex="0">
+    <section data-choice-approval aria-labelledby="ctb-approval-title" hidden>
+      <strong id="ctb-approval-title">명령 실행 승인 대기</strong>
+      <p data-approval-reason></p>
+      <pre data-approval-command></pre>
+      <button type="button" data-review-command>전체 보기에서 명령 확인</button>
+      <small>터미널에서 직접 승인하거나 거절하세요.</small>
+    </section>
     <div data-choice-list></div>
     <button data-choice-restore hidden></button>
     <p data-choice-empty></p>

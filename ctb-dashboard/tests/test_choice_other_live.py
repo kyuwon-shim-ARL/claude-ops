@@ -257,6 +257,30 @@ def test_codex_text_only_question_starts_with_editor_and_accepts_blank_other_que
     assert p.locator(CHOICES + ' fieldset').count()==1
 
 
+@pytest.mark.parametrize("delayed", [True, False])
+def test_uncertain_sidebar_receipt_rechecks_ids_without_resubmitting(tools, delayed):  # noqa: F811
+    p = tools
+    p.defer_action = True
+    show(p)
+    p.click(ALERT)
+    p.locator(OTHER).first.click()
+    note = p.locator(NOTE).first
+    note.fill("처음 작성한 내용")
+    note.press("Enter")
+    p.wait_for_selector(SEND+":disabled")
+    p.blocks.pop().fulfill(json={"status":"unconfirmed"})
+    p.wait_for_selector(SEND+':has-text("확인 중")')
+    if delayed:
+        p.data[CODEX]["choices"].pop(0)
+        p.wait_for_selector(CHOICES+' fieldset:nth-child(2)', state="detached")
+        assert p.inner_text(ALERT) == "1" and "대기 목록" in p.inner_text(CHOICES)
+        assert "확인하지 못했습니다" not in p.inner_text(CHOICES)
+    else:
+        p.wait_for_selector(CHOICES+' .su-error', timeout=3000)
+        assert note.input_value() == "처음 작성한 내용" and p.inner_text(ALERT) == "2"
+    assert len(p.actions) == 1 and not p.ctb_keys
+
+
 def test_last_question_answered_on_main_does_not_keep_a_stale_prompt(tools):  # noqa: F811
     p = tools
     p.ctb_log, p.ctb_log_hash = ANSWERING, 'native'

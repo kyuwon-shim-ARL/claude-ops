@@ -73,6 +73,13 @@ _REPLY = re.compile(r"「(.+?)」에 대한 답변은 “(.+)”입니다\.")
 _NATIVE = re.compile(r"<send_user_message_question_reply>\s*(\[.*\])\s*</send_user_message_question_reply>", re.S)
 
 
+def _clipped_title(title):
+    # Codex echoes at most 512 UTF-8 bytes, stopping before a split character.
+    # Each CR/LF becomes one space, including both bytes of a CRLF pair.
+    raw = title.replace("\r", " ").replace("\n", " ").encode("utf-8")
+    return raw[:512].decode("utf-8", errors="ignore") if len(raw) > 512 else None
+
+
 def display_request(request):
     """Keep each original user event in the list, showing only its human content."""
     if not request["text"].startswith("<send_user_message_question_reply>"):
@@ -124,9 +131,15 @@ class ChoiceQueue:
                     if (not isinstance(key, list) or len(key) != 3 or key[0] != "request_user_input_async"
                             or not isinstance(key[1], str) or type(key[2]) is not int):
                         continue
+                    title = entry.get("question")
+                    if not isinstance(title, str):
+                        continue
                     for q in self.delivered:
-                        if (self.native.get(q["id"]) == (key[1], key[2])
-                                and _clean(entry.get("question"), 1500) == q["title"]):
+                        ref = self.native.get(q["id"])
+                        if not ref or ref[:2] != (key[1], key[2]):
+                            continue
+                        echoed = title.replace("\r", " ").replace("\n", " ")
+                        if echoed == ref[2] or _clean(title, 1500) == q["title"]:
                             answered.add(q["id"])
             except (ValueError, TypeError, RecursionError):
                 return True
@@ -161,10 +174,10 @@ class ChoiceQueue:
         if call.get("type") in ("function_call_output", "custom_tool_call_output"):
             offered = self.offers.pop(call_id, [])
             if offered and _decode(call.get("output")).get("accepted") is True:
-                for index, q in offered:
+                for index, q, clipped in offered:
                     self.delivered = [item for item in self.delivered if item["title"] != q["title"]]
                     self.delivered.append(q)
-                    self.native[q["id"]] = (call_id, index)
+                    self.native[q["id"]] = (call_id, index, clipped)
                 self.delivered = self.delivered[-12:]
                 self.native = {q["id"]: self.native[q["id"]] for q in self.delivered}
             return
@@ -176,8 +189,11 @@ class ChoiceQueue:
             return
         if len(self.offers) >= 12:
             self.offers.pop(next(iter(self.offers)))
-        self.offers[call_id] = [(i, q) for i, item in enumerate(items[:12]) if isinstance(item, dict)
-                                and (q := question([key, call_id, i], item.get("title"), item.get("options", []), at))]
+        self.offers[call_id] = [
+            (i, q, _clipped_title(item["title"])) for i, item in enumerate(items[:12])
+            if isinstance(item, dict)
+            and (q := question([key, call_id, i], item.get("title"), item.get("options", []), at))
+        ]
 
     def claude(self, block, at, key):
         if block.get("type") == "tool_result" and self.claude_id == block.get("tool_use_id"):

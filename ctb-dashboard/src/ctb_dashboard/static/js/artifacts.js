@@ -181,6 +181,7 @@
     const tools = window.ctbSessionTools(workspace, panel, {
       offerChoices, choicesChanged:reading.choicesChanged, noteDraft:consoleView.noteDraft,
       mainModel:reading.mainModel, writePlain:consoleView.writePlain,
+      reviewCommand:() => { if (covers()) close(false); reading.visitTerminal(); },
       afterAnswer:() => { consoleView.noteSend(); reading.refresh(true); },
       lock:() => { tools.lock(); reading.lock(); locked(); },
     });
@@ -363,7 +364,7 @@
     }
     function focusPanel() {
       const input = mode === 'questions' && !covers() && find('#ctb-questions textarea:enabled');
-      const choice = mode === 'choices' && find('#ctb-choices :is(input,textarea):enabled:not([hidden])');
+      const choice = mode === 'choices' && find('#ctb-choices :is([data-choice-approval]:not([hidden]) [data-review-command],input,textarea):enabled:not([hidden])');
       const target = mode === library ? tablist.querySelector('[aria-selected=true]') : input || choice || back;
       target.focus({preventScroll:true});
     }

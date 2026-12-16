@@ -83,6 +83,9 @@
 #ctb-console #ctb-request-dock [data-read-toggle] {
   background:var(--pane-fill); color:var(--con-text);
 }
+#ctb-console #ctb-request-dock [data-read-toggle].rd-command {
+  background:var(--con-accent-soft); color:var(--con-info);
+}
 #ctb-request-dock .rd-bar { display:flex; align-items:center; gap:2px; min-width:0; }
 #ctb-console #ctb-request-dock .rd-bar button { padding-inline:6px; }
 #ctb-request-dock [data-position] {

@@ -71,10 +71,11 @@ def _rows(lines: Iterable[str]) -> List[dict]:
     return out
 
 
-# Wrapper messages Claude Code stores as user rows: slash commands and their
-# output are not something a person asked the model.
+# Local shell input and output are recorded as user messages by the CLIs.
+# Filter the wrappers, not arbitrary user prose beginning with punctuation.
+SHELL_RECORDS = ("<bash-input>", "<bash-stdout>", "<bash-stderr>", "<user_shell_command>")
 _CLAUDE_WRAPPERS = ("<command-name>", "<command-message>", "<command-args>",
-                    "<local-command-", "<system-reminder>")
+                    "<local-command-", "<system-reminder>") + SHELL_RECORDS
 
 
 def _claude_prompt_text(row: dict) -> Optional[str]:
@@ -124,9 +125,14 @@ def _codex_is_user_turn(r: dict) -> bool:
     if r.get("type") != "event_msg":
         return False
     if p.get("type") == "user_message":
-        return True
-    return p.get("type") == "item_completed" \
-        and (p.get("item") or {}).get("type") == "UserMessage"
+        text = p.get("message", "")
+    elif p.get("type") == "item_completed" and (p.get("item") or {}).get("type") == "UserMessage":
+        text = p["item"].get("content", "")
+        if isinstance(text, list):
+            text = next((b["text"] for b in text if isinstance(b, dict) and b.get("text")), "")
+    else:
+        return False
+    return not (isinstance(text, str) and text.lstrip().startswith(SHELL_RECORDS))
 
 
 def codex_answer(lines: Iterable[str]) -> Tuple[str, bool]:

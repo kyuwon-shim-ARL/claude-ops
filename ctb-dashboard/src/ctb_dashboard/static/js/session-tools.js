@@ -88,6 +88,10 @@
     const model = get('[data-main-model]'), effort = get('[data-main-effort]');
     const apply = get('[data-model-apply]'), send = get('[data-choice-send]');
     const list = get('[data-choice-list]'), restore = get('[data-choice-restore]');
+    const approval = get('[data-choice-approval]');
+    get('[data-review-command]').onclick = () => {
+      if (data?.command_approval) sidebar.reviewCommand();
+    };
     const choiceMessage = get('[data-choice-message]'), modelMessage = get('[data-model-message]');
     const root = workspace.parentNode;
     root.querySelector('.con-agents').after(opener);
@@ -95,6 +99,7 @@
     let name, status, queued, data, timer, loading, sending, version = 0;
     let modelKey = '', choiceKey = '';
     let checking;
+    const unconfirmed = '반영 여부를 확인하지 못했습니다. 다시 보내기 전에 터미널을 확인하세요.';
     const hidden = new Set();
     const sent = new Set();
     let announced = new Set();
@@ -233,8 +238,9 @@
       const {answers,incomplete} = selection();
       const n = answers.length;
       const all = data?.provider === 'claude';
-      send.disabled = !n || !data || !!sending || incomplete || !!checking || (all && n !== available.length);
-      send.textContent = checking ? '제출 확인 중…' : incomplete ? '직접 답변을 입력하세요'
+      send.disabled = !n || !data || !!data.command_approval || !!sending || incomplete || !!checking || (all && n !== available.length);
+      send.textContent = data?.command_approval ? '실행 승인 처리 후 전송 가능'
+        : checking ? '제출 확인 중…' : incomplete ? '직접 답변을 입력하세요'
         : n ? (all ? n+' / '+available.length+'개 답변 보내기' : '선택한 '+n+'개 보내기') : '답변 보내기';
       const clear = get('[data-choice-clear]');
       clear.disabled = !n || !!sending;
@@ -247,22 +253,31 @@
     function drawChoices() {
       const batch = (data?.choices || []).filter(q => !sent.has(q.id));
       available = batch.filter(q => !hidden.has(q.id));
-      badge.hidden = !available.length;
-      badge.textContent = available.length || '';
+      const pending = data?.command_approval;
+      approval.hidden = !pending;
+      for (const key of ['command', 'reason']) {
+        const field = get('[data-approval-'+key+']');
+        const text = pending?.[key] || '';
+        if (field.textContent !== text) field.textContent = text;
+        field.hidden = !text;
+      }
+      const total = available.length + (pending ? 1 : 0);
+      badge.hidden = !total;
+      badge.textContent = total || '';
       const count = batch.length - available.length;
       restore.hidden = !count;
       restore.textContent = '숨긴 질문 '+count+'개 다시 표시';
       const blank = get('[data-choice-empty]');
-      blank.hidden = !!available.length;
+      blank.hidden = !!total;
       blank.textContent = !control.token({silent:true}) ? '인증 후 질문을 볼 수 있습니다.'
         : !data ? '질문을 확인하고 있습니다.' : count ? '표시 중인 질문이 없습니다.'
         : (data.terminal_questions ?? queued) ? 'Codex에 대기 중인 질문이 있습니다. 전체 보기에서 확인하세요.'
         : status === 'waiting' ? '터미널에서 입력을 기다립니다. 전체 보기에서 내용을 확인하세요.'
         : '지금 답할 질문이 없습니다.';
-      const key = JSON.stringify(available.map(q => q.id));
+      const key = JSON.stringify([!!pending, ...available.map(q => q.id)]);
       if (key !== choiceKey) {
         choiceKey = key;
-        sidebar.choicesChanged(available);
+        sidebar.choicesChanged(available, !!pending);
         // Keep live controls (including the IME and text selection) on a
         // partial acknowledgement. The question id also covers its options.
         const kept = new Map([...list.children].map(field => [field.dataset.id, field]));
@@ -455,9 +470,19 @@
         }
         if (checking) {
           const gone = checking.ids.filter(id => !result.choices.some(q => q.id === id));
-          if (gone.length || Date.now() >= checking.until) checking = null;
-          if (gone.length) message(choiceMessage, '메인에서 처리한 질문 '+gone.length+'개를 반영했습니다.');
+          const done = checking.sidebar ? gone.length === checking.ids.length : gone.length > 0;
+          if (done) {
+            if (checking.sidebar) {
+              message(choiceMessage, '제출한 질문 '+gone.length+'개가 대기 목록에서 사라졌습니다.');
+              sidebar.afterAnswer();
+            } else message(choiceMessage, '메인에서 처리한 질문 '+gone.length+'개를 반영했습니다.');
+            checking = null;
+          } else if (Date.now() >= checking.until) {
+            if (checking.sidebar) message(choiceMessage, unconfirmed, true);
+            checking = null;
+          }
         }
+        const newApproval = result.command_approval && !data?.command_approval;
         data = result;
         sidebar.mainModel(name, data);
         header();
@@ -465,8 +490,8 @@
         drawChoices();
         // The transcript can outlive the terminal prompt. Only a live wait
         // should interrupt the default results view, once per new question.
-        if (status === 'waiting' || queued) {
-          const fresh = available.some(q => !announced.has(q.id));
+        if (status === 'waiting' || queued || newApproval) {
+          const fresh = newApproval || available.some(q => !announced.has(q.id));
           announced = new Set(result.choices.map(q => q.id));
           if (fresh && choices.hidden) sidebar.offerChoices();
         }
@@ -498,6 +523,11 @@
           body.answers.forEach(q => sent.add(q.id));
           text = '답변 '+body.answers.length+'개를 '+session+'에 보냈습니다.';
           sidebar.afterAnswer();
+        } else if (result.status === 'unconfirmed' && body.answers && data.provider === 'codex') {
+          // Codex may write the receipt after the terminal wait expires.
+          // Only poll the original ids. Never retry the answer or the key.
+          checking = {ids:body.answers.map(q => q.id), until:Date.now()+1600, sidebar:true};
+          text = '보낸 답변을 확인하고 있습니다.';
         } else if (result.status === 'confirm') {
           data.pending = result.pending;
           text = '';
@@ -508,7 +538,7 @@
           data.pending = '';
           text = '이 세션의 모델 설정을 변경했습니다.';
         } else {
-          message(where, '반영 여부를 확인하지 못했습니다. 다시 보내기 전에 터미널을 확인하세요.', true);
+          message(where, unconfirmed, true);
           return;
         }
         message(where, text);

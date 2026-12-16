@@ -158,7 +158,7 @@
     let name, mode, timer, fetching, loading, filter = 'all', newest = true;
     let turns = [], models = {}, revision = '', limited = false, message = '';
     let selected, detail, follow = false, onscreen, visiblePrompt, lines = [], raf, quote = '', landing;
-    let returning, historyTop;
+    let returning, historyTop, terminalPlace, commandReady = false;
     // Only the latest in-flight prompt per session. Do not put an outgoing
     // message in browser storage, the result history or a side-chat context.
     const deliveries = new Map(), tracking = new Map();
@@ -168,6 +168,17 @@
     }
     function beginPrompt(session, text) {
       if (!name || session !== name || reader.hidden || !control.token({silent:true})) return;
+      // Native ! commands produce terminal output, not an AI turn. Leave
+      // both the visible answer and any outstanding prompt receipt alone.
+      // A Markdown image or ordinary punctuation can also start with '!'.
+      if (/^!(?![!?\[])\s*\S/u.test(text.trimStart())) {
+        return (status, body) => {
+          if (session !== name || reader.hidden || status !== 200 || body?.answer_field || body?.submitted === false) return;
+          commandReady = true;
+          paintDock();
+        };
+      }
+      commandReady = false;
       const prior = new Set(turns.flatMap(t => t.requests.map(r => r.id)));
       const send = {text, prior, at:Date.now(), front:mode !== 'questions', state:'전송 중'};
       deliveries.set(session, send);
@@ -285,10 +296,12 @@
     function focusedTurn() {
       return selected || onscreen || last(turns);
     }
-    function choicesChanged(batch) {
-      inbox.hidden = !batch.length;
-      inbox.textContent = batch.length || '';
-      openChoices.title = get('#ctb-tab-choices').title + (batch.length ? ' · '+batch[0].title : '');
+    function choicesChanged(batch, approval) {
+      const count = batch.length + (approval ? 1 : 0);
+      inbox.hidden = !count;
+      inbox.textContent = count || '';
+      const title = approval ? '명령 실행 승인 대기' : batch[0]?.title;
+      openChoices.title = get('#ctb-tab-choices').title + (title ? ' · '+title : '');
       paintDock();
     }
     function paintDock() {
@@ -306,8 +319,14 @@
       panelQuestion.hidden = !turn || (mode !== 'artifacts' && mode !== 'requests');
       current.hidden = !turn || !reader.hidden;
       prev.hidden = next.hidden = latest.hidden = reader.hidden;
-      toggle.textContent = reader.hidden ? '결과만' : '전체 보기';
-      toggle.title = reader.hidden ? '요청과 최종 답변만 보기' : '터미널 전체 보기';
+      toggle.classList.toggle('rd-command', commandReady || !!terminalPlace);
+      if (terminalPlace || commandReady) {
+        toggle.textContent = reader.hidden ? '보던 답변' : '실행 결과';
+        toggle.title = reader.hidden ? '보던 답변으로 돌아가기' : '터미널에서 명령 실행 결과 보기';
+      } else {
+        toggle.textContent = reader.hidden ? '결과만' : '전체 보기';
+        toggle.title = reader.hidden ? '요청과 최종 답변만 보기' : '터미널 전체 보기';
+      }
       toggle.setAttribute('aria-pressed', String(!reader.hidden));
       if (!turn) return;
       const visible = !selected && turn === onscreen && visiblePrompt;
@@ -550,6 +569,7 @@
       reflow();
     }
     function showLog() {
+      commandReady = false;
       preferReader = false;
       if (deliveries.has(name)) deliveries.get(name).front = false;
       setReader(false);
@@ -566,6 +586,8 @@
     }
     function choose(turn, auto = false) {
       if (!turn) return;
+      terminalPlace = null;
+      commandReady = false;
       if (deliveries.has(name)) deliveries.get(name).front = false;
       preferReader = true;
       follow = auto;
@@ -725,8 +747,24 @@
     document.addEventListener('pointerdown', e => {
       if (!full.hidden && !dock.contains(e.target)) expanded(false);
     });
+    function visitTerminal() {
+      // Opening a command or an approval does not change the session's default.
+      if (!reader.hidden && selected) {
+        terminalPlace = {id:selected.id, version:selected.version, top:scroll.scrollTop, follow};
+      }
+      consoleView.resumeLive(false);
+      if (!toggle.hidden) toggle.focus({preventScroll:true});
+    }
     toggle.onclick = () => {
-      if (reader.hidden) {
+      if (commandReady && !reader.hidden) {
+        visitTerminal();
+      } else if (reader.hidden && terminalPlace) {
+        const place = terminalPlace;
+        const turn = turns.find(t => t.id === place.id);
+        if (!turn) return openReader();
+        choose(turn, place.follow && turn === recentAnswer());
+        if (turn.version === place.version) scroll.scrollTop = place.top;
+      } else if (reader.hidden) {
         fullViews.delete(name);
         openReader();
       } else {
@@ -755,6 +793,8 @@
     get('[data-retry]').onclick = () => { if (control.token()) refresh(true); };
 
     function reset() {
+      terminalPlace = null;
+      commandReady = false;
       finder.close();
       clearSelection();
       anchor = null;
@@ -999,7 +1039,7 @@
       return true;
     }
     return {bind, readView, lock, refresh, escape, clearSelection, previous, showLog, mapLines, renderProse, visibleAnswer, askQuestion,
-      questionPosition, choicesChanged, beginPrompt, findQuestions, closeHandoff:() => handoff?.close(),
+      questionPosition, choicesChanged, visitTerminal, beginPrompt, findQuestions, closeHandoff:() => handoff?.close(),
       questionPending:() => mode === 'questions' && questions.pending(),
       mainModel:questions.mainModel,
       listen:() => speech?.toggle(), pauseSpeech:() => speech?.pause(),
