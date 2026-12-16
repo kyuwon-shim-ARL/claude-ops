@@ -112,6 +112,74 @@ def test_a_shorter_screen_reclamps_the_saved_height():
         assert now["input"] > 100
 
 
+def set_visible_height(page, height):
+    # On iOS only the visual viewport shrinks as the keyboard rises.
+    page.evaluate("""height => {
+      if (height === null) delete visualViewport.height;
+      else Object.defineProperty(visualViewport, 'height', {value: height, configurable: true});
+      visualViewport.dispatchEvent(new Event('resize'));
+    }""", height)
+
+
+@pytest.mark.parametrize("width,height,top", [(390, 468, 47), (320, 300, 20)])
+def test_send_status_keeps_the_prompt_above_the_phone_keyboard(width, height, top):
+    with open_board(touch=True) as page:
+        open_console(page, width)
+        if width == 320:
+            page.tap(".con-qtoggle")
+            page.wait_for_selector(".con-queue")
+        page.fill(INPUT, "결과 알려줘")
+        # Include the space used by the status bar in the standalone iPhone app.
+        page.locator("#ctb-console").evaluate("""(root, top) => {
+          root.style.paddingTop = (parseFloat(getComputedStyle(root).paddingTop) + top) + 'px';
+        }""", top)
+        set_visible_height(page, height)
+        page.wait_for_selector("#ctb-console[data-short]")
+        before = m(page)
+        page.press(INPUT, "Enter")
+        page.wait_for_selector('.con-notices [role=status]:has-text("전송됨")')
+        layout = page.evaluate("""() => {
+          const {status, input, send, tail} = window.ctbConsole._el();
+          return {feedback: status.parentElement.clientHeight, line: status.clientHeight,
+                  tail: tail.clientHeight, input: input.getBoundingClientRect().bottom,
+                  send: send.getBoundingClientRect().bottom};
+        }""")
+        assert 0 < layout["input"] <= height, layout
+        assert 0 < layout["send"] <= height, layout
+        assert layout["feedback"] == layout["line"]
+        assert layout["tail"] == before["tail"] and layout["tail"] >= 35, layout
+        if width == 390:
+            assert page.is_visible(".con-rail") and page.is_visible(".con-tray")
+        else:
+            # A smaller keyboard brings the keys back while the console is still short.
+            set_visible_height(page, 345)
+            page.wait_for_selector(".con-tray")
+            assert m(page)["tail"] >= 35
+        set_visible_height(page, None)
+        page.wait_for_selector("#ctb-console:not([data-short]) .con-rail")
+        assert page.is_visible(".con-tray")
+        if width == 320:
+            assert page.is_visible(".con-queue")
+
+
+def test_long_status_scrolls_without_covering_the_prompt():
+    with open_board(touch=True) as page:
+        open_console(page, 375, 430)
+        page.focus(INPUT)
+        status = page.locator(".con-notices [role=status]")
+        # The spoken summary and server errors use this same status line.
+        status.evaluate("""s => {
+          s.textContent = '최근 요청에 대한 세션 요약입니다. '.repeat(16) + 'x'.repeat(120);
+          s.style.visibility = 'visible';
+        }""")
+        assert status.evaluate("""s => {
+          s.scrollTop = s.scrollHeight;
+          return s.scrollTop > 0 && s.scrollWidth <= s.clientWidth + 1;
+        }""")
+        assert page.locator(INPUT).evaluate("e => e.getBoundingClientRect().bottom <= innerHeight")
+        assert m(page)["tail"] >= 35
+
+
 def test_dragging_does_not_focus_the_box():
     with open_board() as page:
         open_console(page)

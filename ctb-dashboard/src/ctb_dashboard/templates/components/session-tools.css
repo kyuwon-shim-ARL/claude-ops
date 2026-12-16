@@ -18,10 +18,33 @@
 @media(max-height:470px) {
   #ctb-console[data-short]:has(.con-qbar[data-mode]:not([data-mode=""])) > :has(> .con-rail) { display:none !important; }
 }
-#ctb-console[data-short] .con-notices:has(.con-qbar:is([data-mode^="ask"],[data-mode="answer"])) {
+/* On a phone the keyboard can leave the page height unchanged. Measure the
+   console inside its safe areas and restore the controls when typing ends. */
+@media(pointer:coarse) {
+  #ctb-console[data-short]:has(.con-input:focus) { container: typing / size; }
+}
+@container typing (max-height:420px) {
+  #ctb-console:has(.con-qbar:not(:empty)) > :is(.con-queue,:has(> .con-rail)) { display:none !important; }
+}
+@container typing (max-height:380px) {
+  #ctb-console > :is(.con-queue,:has(> .con-rail)) { display:none !important; }
+}
+@container typing (max-height:350px) {
+  #ctb-console #ctb-request-dock { display:none !important; }
+}
+@container typing (max-height:300px) {
+  /* fitKeys still needs the width to restore a single row as the keyboard shrinks. */
+  #ctb-console .con-tray { visibility:hidden; height:0; padding-block:0 !important; overflow:hidden; }
+}
+/* Keep the status in a row even without question buttons. With display:contents
+   its flex-basis would size it vertically in the console's main column. */
+#ctb-console[data-short] .con-notices {
   display:flex; align-items:center; margin-block:2px; gap:4px; flex:none;
 }
 #ctb-console[data-short] .con-notices > :first-child { flex:1; min-width:0; margin:0 4px !important; }
+#ctb-console[data-short] .con-notices [role=status] {
+  max-height:3em; overflow:auto; overflow-wrap:anywhere; align-items:safe center !important;
+}
 #ctb-console[data-short] .con-qbar { gap:3px !important; margin-bottom:0 !important; }
 #ctb-console[data-short] .con-qbar .con-btn { padding-inline:7px; min-height:30px; font-size:12px; }
 /* While the native picker owns the terminal, give the question its space. */
@@ -29,10 +52,11 @@
   display:none !important;
 }
 @media(max-width:480px) {
-  /* A status squeezed beside four terminal keys can wrap to a character per line. */
+  /* Share a row when the text and keys fit. Otherwise wrap the keys as a
+     group instead of squeezing the status down to one character per line. */
   #ctb-console[data-short] .con-notices { flex-wrap:wrap; }
-  #ctb-console[data-short] .con-notices > :first-child:has([role=status]:not(:empty)) {
-    flex-basis:calc(100% - 8px);
+  #ctb-console[data-short] .con-notices > :first-child {
+    flex-basis:auto; max-width:calc(100% - 8px);
   }
   #ctb-console[data-short] .con-keys-tools { flex-wrap:nowrap; width:auto; align-items:center; }
   #ctb-console[data-short] .con-keys .con-btn { min-height:38px; }
