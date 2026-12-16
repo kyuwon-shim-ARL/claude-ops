@@ -12,6 +12,7 @@ import io
 import os
 import re
 import stat
+import subprocess
 import threading
 import time
 from collections import Counter
@@ -48,6 +49,7 @@ MAX_MD = 2 * 1024 * 1024
 MAX_DOWNLOAD = 64 * 1024 * 1024
 _DOWNLOAD_ONLY = {"hwpx", "hwp", "docx", "doc", "pptx", "ppt", "odt", "ods", "odp", "zip"}
 _ATTACHMENTS = _DOWNLOAD_ONLY | FILE_TYPES | {"markdown"}
+_CHECKOUT_TYPES = _DOWNLOAD_ONLY | LINK_TYPES
 # Shared deliverables can be linked by title in a different checkout's
 # recorded answer. Only consider a project's designated output directories.
 _SHARED_OUTPUTS = {"work", "outputs", "results", "reports", "artifacts", "deliverables"}
@@ -95,15 +97,69 @@ def _allowed(part: str) -> bool:
             and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in part))
 
 
+def _published(rel: Path) -> bool:
+    """Named releases only. Keep .omc state, drafts, logs and private files hidden."""
+    parts = rel.parts
+    if len(parts) < 3 or parts[0] != ".omc":
+        return False
+    return (parts[1] in _SHARED_OUTPUTS
+            or (parts[1] == "plans" and "publish" in parts[2:-1])
+            or (len(parts) >= 4 and parts[1].endswith("-dev")
+                and bool(re.fullmatch(r"[\w.-]+-[0-9a-f]{7,64}", parts[2]))))
+
+
+def _other_checkouts(root: Path) -> list[Path]:
+    """Trust Git's live registrations, never a checkout name inferred from a link."""
+    if not (root / ".git").exists():
+        return []
+    try:
+        raw = history._git(root, "worktree", "list", "--porcelain", "-z")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    paths = []
+    for record in raw.split(b"\0\0"):
+        fields = record.split(b"\0")
+        if (fields[0].startswith(b"worktree ") and b"bare" not in fields
+                and not any(f.startswith(b"prunable") for f in fields)):
+            paths.append(Path(os.fsdecode(fields[0][9:])))
+    if root not in paths:
+        return []
+    return sorted((p for p in paths if p != root and p.is_absolute()), key=lambda p: -len(p.parts))
+
+
+def _same_checkout_group(root: Path, other: Path) -> bool:
+    """A registered path can have been replaced with a different repository."""
+    try:
+        if (other in (Path.home(), projects_root(), Path("/"))
+                or other.resolve(strict=True) != other or (other / ".git").is_symlink()
+                or other.stat().st_uid != os.getuid()):
+            return False
+
+        def common(checkout):
+            result = history._git(checkout, "rev-parse", "--path-format=absolute",
+                                  "--show-toplevel", "--git-common-dir").splitlines()
+            if len(result) == 2 and os.fsdecode(result[0]) == str(checkout):
+                return result[1]
+            return None
+
+        git_dir = common(root)
+        return bool(git_dir and common(other) == git_dir)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 @contextmanager
-def _file(root: Path, rel: Path):
+def _file(root: Path, rel: Path, *, attachment=False):
     """Check every parent at open time too: the file may have moved since listing."""
-    if rel.is_absolute() or not rel.parts or not all(_allowed(part) for part in rel.parts):
+    parts = rel.parts[1:] if attachment and _published(rel) else rel.parts
+    if rel.is_absolute() or not parts or not all(_allowed(part) for part in parts):
         raise AnswerError(404, _NOT_FOUND)
     try:
-        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # Linked worktrees may have several parents outside the active project.
+        start = Path(root.anchor) if attachment and root.is_absolute() else root
+        fd = os.open(start, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            for folder in rel.parts[:-1]:
+            for folder in (root.relative_to(start) / rel).parts[:-1]:
                 child = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
@@ -119,8 +175,8 @@ def _file(root: Path, rel: Path):
         raise AnswerError(404, _NOT_FOUND) from exc
 
 
-def _read(root: Path, rel: Path, version: str, limit=history.MAX_FILE) -> bytes:
-    with _file(root, rel) as (fh, info):
+def _read(root: Path, rel: Path, version: str, limit=history.MAX_FILE, *, attachment=False) -> bytes:
+    with _file(root, rel, attachment=attachment) as (fh, info):
         if _version(info) != version:
             raise AnswerError(409, "파일이 바뀌었습니다. 목록을 갱신해 주세요.")
         if info.st_size <= limit:
@@ -199,25 +255,40 @@ class Library:
 
     def _attachments(self, links, turn, issues=None):
         """Only attachments in this exact answer qualify. Never index or snapshot them."""
+        peers = None
+        verified = {}
         for href, download in links.items():
-            if local_target(self.root, href):
-                continue
             base = self.root
-            target = local_target(base, href, _DOWNLOAD_ONLY)
+            local = local_target(base, href, _CHECKOUT_TYPES)
+            nested = local and local[0].parts[:2] == (".claude", "worktrees")
+            if local and not nested and not _published(local[0]) and local[0].suffix[1:].lower() in LINK_TYPES:
+                continue
+            target = None if nested else local
+            if not target and href.startswith("/") and local_target(Path("/"), href, _CHECKOUT_TYPES):
+                if peers is None:
+                    peers = _other_checkouts(self.root)
+                for checkout in peers:
+                    same_repo = local_target(checkout, href, _CHECKOUT_TYPES)
+                    if same_repo:
+                        if checkout not in verified:
+                            verified[checkout] = _same_checkout_group(self.root, checkout)
+                        if verified[checkout]:
+                            base, target = checkout, same_repo
+                        break
             if not target and href.startswith("/"):
                 for base in (projects_root(), Path.home() / "Downloads"):
                     target = local_target(base, href, _ATTACHMENTS)
                     if target:
                         parts = target[0].parts
-                        if not download and (base != projects_root() or len(parts) < 3
-                                             or parts[1] not in _SHARED_OUTPUTS):
+                        if parts[0] == ".omc" or (not download and (
+                                base != projects_root() or len(parts) < 3 or parts[1] not in _SHARED_OUTPUTS)):
                             target = None
                         break
             if not target:
                 continue
             rel, fragment = target
             try:
-                with _file(base, rel) as (_, info):
+                with _file(base, rel, attachment=True) as (_, info):
                     item = _document(base, rel, info)
             except AnswerError as exc:
                 if issues is not None:
@@ -225,19 +296,24 @@ class Library:
                 continue
             item.id = _key(f"{self.root}:{turn}:{base / rel}:{item.version}")
             save = download or item.format in _DOWNLOAD_ONLY or item.size > history.MAX_FILE
-            yield href, base, item, fragment, save
+            checkout = base.name if base == self.root or verified.get(base) else ""
+            yield href, base, item, fragment, save, checkout
 
     def answer_links(self, html: str, turn="", issues=None):
         """Register only verified answer targets, even while old logs are still indexing."""
         links = _AnswerLinks(html).links
         files, linked = {}, {}
         if turn:
-            for href, _, item, fragment, save in self._attachments(links, turn, issues):
+            for href, _, item, fragment, save, checkout in self._attachments(links, turn, issues):
                 if save:
                     files[href] = {"id": item.id, "turn": turn, "title": item.title, "download": True}
                 else:
                     files[href] = {**item.public(), "turn": turn, "fragment": fragment}
+                    if checkout:
+                        files[href]["checkout"] = checkout
         for href in links:
+            if href in files:
+                continue
             target = local_target(self.root, href)
             if not target:
                 if issues is not None and href not in files:
@@ -269,7 +345,7 @@ class Library:
         if not turn:
             return self.root, self._item(uid)
         if not revision:
-            for _, base, item, _, save in self._attachments(_AnswerLinks(html).links, turn):
+            for _, base, item, _, save, _ in self._attachments(_AnswerLinks(html).links, turn):
                 if item.id == uid and not (preview and save):
                     return base, item
         raise AnswerError(404, _NOT_FOUND)
@@ -283,7 +359,7 @@ class Library:
             data = history.read_revision(self.root, self.state_dir, _key(str(self.root / rel)),
                                          item.path, revision)
         else:
-            data = _read(base, rel, item.version, MAX_DOWNLOAD)
+            data = _read(base, rel, item.version, MAX_DOWNLOAD, attachment=bool(turn))
         return rel.name, data
 
     def _tree_unchanged(self):
@@ -456,7 +532,7 @@ class Library:
         if revision:
             data = history.read_revision(self.root, self.state_dir, file_id, item.path, revision)
         else:
-            data = _read(base, Path(item.path), item.version)
+            data = _read(base, Path(item.path), item.version, attachment=bool(turn))
 
         fmt = item.format
         pages = 0

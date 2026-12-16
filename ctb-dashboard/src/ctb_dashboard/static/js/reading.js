@@ -590,7 +590,10 @@
       original.hidden = false;
       const turn = selected;
       const same = detail && detail.id === turn.id && detail.version === turn.version;
-      if (!same) detail = null;
+      if (!same && detail) {
+        detail = null;
+        sidebar.answerFiles();
+      }
       prev.disabled = !move(-1);
       next.disabled = !move(1);
       latest.disabled = follow && turn === recentAnswer();
@@ -631,6 +634,7 @@
           return;
         }
         detail = data;
+        sidebar.answerFiles(data.files);
         if (data.status === 'answered') {
           answerHeading.querySelector('time').textContent = date(data.finished);
           answerHeading.hidden = false;
@@ -759,6 +763,7 @@
       if (fetching) fetching.abort();
       if (loading) loading.abort();
       fetching = loading = detail = selected = onscreen = visiblePrompt = null;
+      sidebar.answerFiles();
       turns = []; lines = [];
       revision = quote = '';
       follow = false;
@@ -821,7 +826,8 @@
     }
     function apply(data) {
       if (!Array.isArray(data.turns)) throw new Error('요청 기록을 읽을 수 없습니다.');
-      models = {context:data.question_context, stopped:data.context_stopped || [], names:data.models || {}, efforts:data.model_efforts || {}, timeouts:data.effort_timeouts || {}};
+      models = {session:data.question_session, context:data.question_context, stopped:data.context_stopped || [],
+                names:data.models || {}, efforts:data.model_efforts || {}, timeouts:data.effort_timeouts || {}};
       revision = data.revision;
       limited = data.truncated;
       if (!data.turns.length) {
@@ -881,6 +887,7 @@
           // retarget a question or carry a draft into its replacement.
           questions.reset();
           selected = detail = null;
+          sidebar.answerFiles();
           setReader(false);
           if (mode === 'questions') sidebar.open('requests');
         } else selected = follow ? recentAnswer() : match;
@@ -994,6 +1001,7 @@
     return {bind, readView, lock, refresh, escape, clearSelection, previous, showLog, mapLines, renderProse, visibleAnswer, askQuestion,
       questionPosition, choicesChanged, beginPrompt, findQuestions, closeHandoff:() => handoff?.close(),
       questionPending:() => mode === 'questions' && questions.pending(),
+      mainModel:questions.mainModel,
       listen:() => speech?.toggle(), pauseSpeech:() => speech?.pause(),
       ownsKeys: () => reader.contains(document.activeElement) || dock.contains(document.activeElement)};
   };

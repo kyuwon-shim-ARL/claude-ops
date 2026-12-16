@@ -109,6 +109,35 @@ def test_typed_batch_acknowledges_only_the_sent_questions(log):
     assert turns.snapshot(C)["choices"] == [other]
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_choice_preserves_code_for_display_and_still_acknowledges_one_answer(log, native):
+    from ctb_dashboard.choice_queue import reply
+
+    prompt = "세 줄을 확인하세요.\n\n```\n첫 줄\n  둘  째\n\t셋째\n```"
+    write(log, call([dict(title=prompt.replace("\n", "\r\n")), PAIR[1]]), ack())
+    q, other = turns.snapshot(C)["choices"]
+    assert q["title_parts"] == [{"text": "세 줄을 확인하세요."}, {"text": "첫 줄\n  둘  째\n\t셋째", "code": True}]
+    assert q["title"] == " ".join(prompt.split())
+    text = reply(q, text="확인했습니다")
+    assert len(text.splitlines()) == 1
+    if native:
+        entry = dict(questionItemId=["request_user_input_async", "c1", 0], question=prompt, answer="확인했습니다")
+        text = "<send_user_message_question_reply>" + json.dumps([entry]) + "</send_user_message_question_reply>"
+    write(log, event("user_message", message=text))
+    assert turns.snapshot(C)["choices"] == [other]
+
+
+def test_choice_formats_only_validated_fields_without_changing_option_keys():
+    from ctb_dashboard.choice_queue import question
+
+    q = question("k", "A\nB", ["a\nb", "c"], "", descriptions=["first\r\n  next", "bad\x1b"])
+    plain = question("k", "A B", ["a b", "c"], "")
+    assert q["id"] == plain["id"] and q["options"] == plain["options"]
+    assert q["display_options"] == ["a\nb", "c"] and q["descriptions"] == ["first\n  next", ""]
+    assert question("k", "A\x1b\nB", [], "") is None
+    assert question("k", "OK", ["a\nb", "a b"], "") is None
+
+
 def fixture(name):
     return (Path(__file__).parent / "fixtures" / ("askq_" + name + ".txt")).read_text()
 
@@ -365,7 +394,23 @@ def codex_notice(count):
     return "• Queued follow-up inputs\n  ? "+str(count)+" questions\n    shift+← to answer\n" + EMPTY
 
 
-@pytest.mark.parametrize("rendering", ["link", "bel", "changed", "incomplete", "collapsed", "wrong_count", "short"])
+@pytest.mark.parametrize("options", [[], OPTIONS])
+def test_native_picker_renders_fences_but_requires_the_entire_code_and_question(options):
+    from ctb_dashboard.choice_queue import question
+    from ctb_dashboard.codex_picker import _cursor
+
+    code = "first\n  second 'x=y'\nthird"
+    prompt = "세 줄입니다.\n\n```sh\n" + code + "\n```\n결과를 보내주세요."
+    q = question("k", prompt, options, "")
+    raw = codex_question([q], 0)
+    screen = raw.replace(q["title"], "세 줄입니다.\n\n" + code + "\n결과를 보내주세요.")
+    assert _cursor(raw, [q], 0) == _cursor(screen, [q], 0) == 0
+    for value in ("세 줄입니다.", "second 'x=y'", "결과를 보내주세요.", options[-1] if options else "Type your answer"):
+        assert _cursor(screen.replace(value, "바뀜"), [q], 0) is None
+
+
+@pytest.mark.parametrize("rendering", ["link", "bel", "changed", "incomplete", "collapsed", "wrong_count", "short",
+                                      "multiline"])
 def test_other_submits_only_our_paste_in_the_verified_codex_field(choices, monkeypatch, rendering):
     """tmux -e includes invisible OSC 8 targets. Codex folds pastes over 1,000 characters."""
     from ctb_dashboard import cli_controls as cli
@@ -376,6 +421,8 @@ def test_other_submits_only_our_paste_in_the_verified_codex_field(choices, monke
     visible = url + "/changed" if rendering == "changed" else url
     end = "" if rendering == "incomplete" else terminator
     field = f"\x1b]8;id=12;{url}{terminator}\x1b[4m{visible}\x1b[0m\x1b]8;;{end} 이 위치가 맞나요?"
+    if rendering == "multiline":
+        text = field = "첫 문장입니다.\n둘째 문장은 줄을 나눠 주세요."
     if rendering in ("collapsed", "wrong_count", "short"):
         text = "한" * (1000 if rendering == "short" else 1001)
         field = f"[Pasted Content {len(text) + int(rendering == 'wrong_count')} chars]"
@@ -396,7 +443,7 @@ def test_other_submits_only_our_paste_in_the_verified_codex_field(choices, monke
     monkeypatch.setattr(cli, "paste", step)
     response = post(choices, C, **request)
     assert choices.log[:4] == ["S-Left", "Down", "Down", text]
-    if rendering in ("link", "bel", "collapsed"):
+    if rendering in ("link", "bel", "collapsed", "multiline"):
         assert response.status_code == 200 and response.json()["status"] == "sent"
         assert choices.log[4:] == ["Enter"]
         assert choices.get(C)["choices"] == []
@@ -407,14 +454,15 @@ def test_other_submits_only_our_paste_in_the_verified_codex_field(choices, monke
 
 
 @pytest.mark.parametrize("changed", ["", "start", "middle", "end", "question", "replaced"])
-def test_scrolled_other_checks_the_whole_paste_before_submitting(choices, monkeypatch, changed):
+@pytest.mark.parametrize("separator", ["", "\n"])
+def test_scrolled_other_checks_the_whole_paste_before_submitting(choices, monkeypatch, changed, separator):
     from ctb_dashboard import cli_controls as cli
 
     batch = choices.info["choices"] = choices.info["choices"][:1]
     choices.screen = codex_question(batch, 0)
     choices.state = server.SessionState.WAITING_INPUT
     lines = [f"line{i:02d}" + "가"*20 for i in range(20)]
-    text = "".join(lines)
+    text = separator.join(lines)
     packet = dict(target=choices.get(C)["target"], answers=[dict(id=batch[0]["id"], text=text)])
     if changed in ("start", "middle", "end"):
         lines[{"start": 0, "middle": 10, "end": -1}[changed]] += "추가"
@@ -441,13 +489,18 @@ def test_scrolled_other_checks_the_whole_paste_before_submitting(choices, monkey
             raise AssertionError(key)
 
     def move(pane, count):
+        if separator and count < 0:
+            assert count == -len(text)
+            return step(pane, "Home")
+        if separator and "Right" in choices.log:
+            return step(pane, "End")
         choices.log.append("Right")
         assert 0 < count <= len(text)
         choices.screen = window(5)
 
     monkeypatch.setattr(cli, "press", step)
     monkeypatch.setattr(cli, "paste", step)
-    monkeypatch.setattr(cli, "move_right", move)
+    monkeypatch.setattr(cli, "move_cursor", move)
     response = post(choices, C, **packet)
     assert choices.log[:3] == ["Down", "Down", text]
     assert choices.log.count(text) == 1

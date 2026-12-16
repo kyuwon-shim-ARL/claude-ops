@@ -391,7 +391,12 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
                         return {**turn.summary(running), "answer": turn.answer,
                                 "usage": index.meter.historical(turn, claude_path, following)}
                 raise AnswerError(404, "이 요청은 현재 대화 기록에 없습니다. 요청 목록을 새로고침하세요.")
-            return {"turns": [t.summary(running, live=live) for t in index.turns], "truncated": index.truncated}
+            listing = {"turns": [t.summary(running, live=live) for t in index.turns], "truncated": index.truncated}
+            if live:
+                # Stable across CLI restarts, distinct when a session name is
+                # reused for another transcript. Do not expose the log path.
+                listing["question_session"] = _hash(name, index.identity)
+            return listing
     except OSError as exc:
         raise AnswerError(404, "세션 기록을 읽을 수 없습니다.") from exc
 

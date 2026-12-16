@@ -7,7 +7,7 @@
                                           cancelQuestionMic, noteDraft, noteSend, handoff}) {
     const get = s => panel.querySelector(s);
     const target = get('[data-question-target]'), model = get('[data-model]');
-    const effort = get('[data-effort]');
+    const effort = get('[data-effort]'), followModel = get('[data-follow-model]');
     const providers = [...panel.querySelectorAll('[data-provider]')];
     const box = get('textarea'), send = get('[data-ask-send]'), chat = get('[data-chat]');
     const hint = el('p', '', 'rd-chat-hint');
@@ -20,23 +20,76 @@
     const status = get('[data-ask-status]'), scope = get('[data-scope]'), material = get('[data-material]');
     const title = agent => agent === 'codex' ? 'Codex' : 'Claude';
     const chats = new Map();
-    let active, turn, detail, available;
+    let active, turn, detail, available, main = {};
     const context = window.ctbQuestionContext(panel, {request, el, date, title, buttons, preview, setQuote});
     const disclosure = get('[data-context-preview]');
     const prefix = 'ctb.question.draft.', settings = 'ctb.question.settings.';
-    // Keep choices for this result in the tab. Remove the draft itself
-    // after a successful answer, even if the user keeps the same settings.
+    // Only model choices cross tabs. Drafts, excerpts, and consent never do.
+    const preference = 'ctb.question.model.', memory = new Map();
+    const providerOf = c => c.name.split('_')[0];
+    function saved(c) {
+      try {
+        const raw = localStorage.getItem(c.preference);
+        if (raw) {
+          const value = JSON.parse(raw);
+          if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+        }
+      } catch (_) {}
+      return memory.get(c.preference) || {};
+    }
+    function remember(c) {
+      const value = saved(c);
+      value.provider = c.follow ? '' : c.provider;
+      if (!c.follow) value[c.provider] = {model:c.model, effort:c.effort};
+      memory.set(c.preference, value);
+      try { localStorage.setItem(c.preference, JSON.stringify(value)); } catch (_) {}
+    }
+    function chooseProvider(c, provider, preset) {
+      if (c.provider !== provider && c.items.slice(-3).some(x => x.provider !== provider)) c.include = false;
+      c.provider = provider;
+      const choice = preset || (main.name === c.name && main.provider === provider ? main : {});
+      c.model = choice.model || '';
+      c.effort = choice.effort || '';
+    }
+    function mainModel(name, data, loading = false) {
+      const next = {name, loading, provider:data?.provider, model:data?.current, effort:data?.effort};
+      if (Object.keys(next).every(k => next[k] === main[k])) return;
+      main = next;
+      if (active && active.name === name && !active.pending && !panel.hidden) options();
+    }
+    function waiting() {
+      return active.follow && main.name === active.name && main.loading;
+    }
+    function restoreModel(c) {
+      if (c.draft || c.interrupted || c.pending) return;
+      const value = saved(c);
+      c.follow = !['codex','claude'].includes(value.provider);
+      if (!c.follow) chooseProvider(c, value.provider, value[value.provider]);
+      // Tabs opened before session-level preferences kept a per-turn choice.
+      if (value.provider === undefined) {
+        try {
+          const legacy = JSON.parse(sessionStorage.getItem(settings + c.key));
+          if (legacy && ['claude','codex'].includes(legacy.provider) &&
+              (legacy.provider !== providerOf(c) || legacy.model || legacy.effort)) {
+            c.follow = false;
+            chooseProvider(c, legacy.provider, legacy);
+            remember(c);
+          }
+        } catch (_) {}
+      }
+    }
     function saveDraft(c) {
       try {
         if (!c.draft) return sessionStorage.removeItem(prefix + c.key);
-        const {draft, version, provider, model, effort, excerpt, interrupted} = c;
-        sessionStorage.setItem(prefix + c.key, JSON.stringify({draft, version, provider, model, effort, excerpt, interrupted}));
+        const {draft, version, provider, model, effort, excerpt, interrupted, follow} = c;
+        sessionStorage.setItem(prefix + c.key, JSON.stringify({draft, version, provider, model, effort, excerpt, interrupted, follow}));
       } catch (_) { /* this page still holds the draft */ }
     }
     function readDraft(c) {
       try {
-        const draft = JSON.parse(sessionStorage.getItem(prefix + c.key) || sessionStorage.getItem(settings + c.key));
+        const draft = JSON.parse(sessionStorage.getItem(prefix + c.key));
         if (!draft || !['codex','claude'].includes(draft.provider)) return;
+        c.follow = draft.follow ?? (draft.provider === providerOf(c) && !draft.model && !draft.effort);
         c.provider = draft.provider;
         c.model = draft.model;
         c.effort = draft.effort || '';
@@ -50,6 +103,13 @@
     }
     function clear() {
       chats.clear();
+      memory.clear();
+      main = {};
+      try {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith(preference)) localStorage.removeItem(key);
+        }
+      } catch (_) {}
       try {
         for (const key of Object.keys(sessionStorage)) {
           if (key.startsWith(prefix) || key.startsWith(settings)) sessionStorage.removeItem(key);
@@ -124,11 +184,11 @@
       box.readOnly = !!active.pending;
       get('[data-question-mic]').disabled = box.disabled || box.readOnly;
       const over = box.value.length > 3000 && Array.from(box.value).length > 3000;
-      send.disabled = over || !detail || !!active.pending || !!active.loading || !review.hidden || !box.value.trim();
+      send.disabled = over || !detail || waiting() || !!active.pending || !!active.loading || !review.hidden || !box.value.trim();
       if (available.context && context.blocked(active)) send.disabled = true;
       send.textContent = active.pending ? '답변 대기 중' : '질문 보내기';
       providers.forEach(b => { b.disabled = !!active.pending; });
-      model.disabled = effort.disabled = !!active.pending;
+      followModel.disabled = model.disabled = effort.disabled = !!active.pending;
       archive.disabled = recover.disabled = download.disabled = include.disabled = transfer.disabled =
         !!active.pending || !!active.loading || !detail;
       const unsaved = active.items.some(pair => pair.saved === false);
@@ -157,13 +217,17 @@
       recover.textContent = '복원' + (total ? ' ' + archived : '');
     }
     function options() {
+      if (active.follow && !active.pending && !active.interrupted) chooseProvider(active, providerOf(active));
+      followModel.setAttribute('aria-pressed', String(active.follow));
+      followModel.title = active.follow ? '메인 모델과 강도를 따르는 중 · 누르면 현재 설정 고정'
+        : '이 세션의 질문을 메인 모델과 강도에 다시 맞추기';
       providers.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.provider === active.provider)));
       const choices = available.names[active.provider] || [];
-      model.replaceChildren(new Option('기본 모델', ''));
+      model.replaceChildren(new Option(waiting() ? '메인 확인 중…' : '기본 모델', ''));
       for (const name of choices) model.add(new Option(name, name));
       if (!choices.includes(active.model)) active.model = '';
       model.value = active.model;
-      model.title = active.model || '기본 모델';
+      model.title = model.selectedOptions[0].text + (active.follow ? ' · 메인 연동' : ' · 이 세션의 질문 설정');
       const levels = available.efforts[active.provider]?.[active.model] || [];
       effort.hidden = !levels.length;
       effort.replaceChildren(new Option('기본 강도', ''), ...levels.map(level => new Option(level, level)));
@@ -176,7 +240,9 @@
       get('.rd-send-tools label span').textContent = available.context ? '문답 포함' : '최근 문답 ' + n + '개 포함';
       context.activate(active, turn.version, available.context, available.stopped?.includes(active.provider) || false);
       const timeout = available.timeouts[active.effort];
-      get('[data-ask-hint]').textContent = timeout
+      get('[data-ask-hint]').textContent = active.follow && !active.model
+        ? (waiting() ? '메인 세션의 모델을 확인하고 있습니다.' : '메인 모델을 확인할 수 없어 기본 모델을 사용합니다.')
+        : timeout
         ? title(active.provider) + ' · 본 작업과 별개로 답변 한 건을 받습니다. 최대 ' + timeout / 60 + '분'
         : title(active.provider) + '와 별도로 대화합니다. 본 작업에는 전송되지 않습니다.';
       preview();
@@ -424,10 +490,12 @@
           if (oldest) chats.delete(oldest.key);
         }
         chats.set(key, {key, name, uid:turn.id, provider:name.split('_')[0], model:'', effort:'', draft:'', error:'',
+                        preference:preference + (models.session || name), follow:true,
                         excerpt:'', items:[], include:true, pending:''});
         readDraft(chats.get(key));
       }
       active = chats.get(key);
+      restoreModel(active);
       box.value = active.draft;
       if (active.interrupted?.id && !active.pending) checkStatus(active);
       disclosure.open = false;
@@ -478,20 +546,18 @@
       disclosure.querySelector('summary').scrollIntoView({block:'nearest'});
       buttons();
     };
-    function changedSettings() {
+    function changedSettings(follow = false) {
       active.interrupted = null;
       active.error = '';
+      active.follow = follow;
       options();
-      const {provider, model, effort} = active;
-      try { sessionStorage.setItem(settings + active.key, JSON.stringify({provider, model, effort})); } catch (_) {}
+      remember(active);
       saveDraft(active);
     }
+    followModel.onclick = () => changedSettings(!active.follow);
     providers.forEach(b => { b.onclick = () => {
       if (active.provider === b.dataset.provider) return;
-      active.provider = b.dataset.provider;
-      active.model = active.effort = '';
-      // A provider change never silently shares the other provider's chat.
-      if (active.items.slice(-3).some(x => x.provider !== active.provider)) active.include = false;
+      chooseProvider(active, b.dataset.provider, saved(active)[b.dataset.provider]);
       changedSettings();
     }; });
     model.onchange = () => { active.model = model.value; changedSettings(); };
@@ -521,7 +587,7 @@
     };
     send.onclick = submit;
     async function submit() {
-      if (!active || !detail || active.version !== detail.version || active.pending || active.loading || !box.value.trim()) return;
+      if (!active || !detail || waiting() || active.version !== detail.version || active.pending || active.loading || !box.value.trim()) return;
       if (box.value.length > 3000 && Array.from(box.value).length > 3000) return;
       const conversation = active, question = box.value.trim();
       const plan = available.context && active.ctx;
@@ -577,7 +643,7 @@
         }
       }
     }
-    return {paint, reset, position, restore, error, locate, quote:setQuote, attachable:context.attachable, pending:() => !!active?.pending,
+    return {paint, reset, mainModel, position, restore, error, locate, quote:setQuote, attachable:context.attachable, pending:() => !!active?.pending,
             clear};
   };
 })();

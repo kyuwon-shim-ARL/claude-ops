@@ -12,6 +12,118 @@ NOTE = 'textarea[data-choice-text]'
 SEND = '[data-choice-send]'
 
 
+@pytest.mark.parametrize('width', [390, 1380])
+def test_radio_second_activation_submits_once_and_short_form_fits_content(tools, width):  # noqa: F811
+    p = tools
+    p.data[CODEX]['choices'].pop()
+    show(p, width)
+    p.click(ALERT)
+    labels = p.locator(CHOICES + ' label')
+    labels.first.locator('span').click()
+    assert not p.actions and labels.first.locator('input').is_checked()
+    labels.nth(1).click()
+    assert not p.actions and labels.nth(1).locator('input').is_checked()
+    assert 0 <= p.locator(SEND).evaluate("""b => b.getBoundingClientRect().top -
+        document.querySelector('#ctb-choices fieldset').getBoundingClientRect().bottom""") <= 30
+    with p.expect_response("**/controls"):
+        p.click("[data-choice-refresh]")
+    p.defer_action = True
+    labels.nth(1).locator('input').click()
+    p.wait_for_selector(SEND + ':disabled')
+    assert p.actions == [(CODEX, 'answer-choice', dict(target=KEY, answers=[dict(id=Q1, options=[1])]))]
+    p.data[CODEX]['choices'].clear()
+    p.blocks.pop().fulfill(json={'status':'sent'})
+    p.wait_for_selector(CHOICES + ' fieldset', state='detached')
+
+
+def test_second_click_respects_multi_select_and_incomplete_batches(tools):  # noqa: F811
+    p = tools
+    show(p, name=CLAUDE)
+    p.click(ALERT)
+    first, second = p.locator(CHOICES + ' fieldset').all()
+    first.locator('label').first.dblclick()
+    assert not p.actions and p.is_disabled(SEND)
+    multi = second.locator('label').first
+    multi.click()
+    assert p.is_enabled(SEND)
+    multi.click()
+    assert not multi.locator('input').is_checked() and p.is_disabled(SEND) and not p.actions
+    second.locator('label').nth(1).click()
+    first.locator('label').first.click()
+    p.wait_for_selector(CHOICES + ' fieldset', state='detached')
+    assert len(p.actions) == 1
+    assert p.actions[0][2]['answers'] == [dict(id=Q1, options=[0]), dict(id=Q2, options=[1])]
+
+
+def test_submit_stays_visible_while_scrolling_a_long_list(tools):  # noqa: F811
+    p = tools
+    p.data[CODEX]['choices'][0]['options'] = [str(n) + ' 긴 선택지' * 8 for n in range(12)]
+    show(p, 390)
+    p.set_viewport_size({'width':390, 'height':580})
+    p.click(ALERT)
+    p.locator(CHOICES + ' label').first.click()
+    assert p.locator(CHOICES + ' .su-list').evaluate('e=>e.scrollHeight>e.clientHeight')
+    y = p.locator(SEND).bounding_box()['y']
+    p.locator(CHOICES + ' .su-list').evaluate('e=>e.scrollTop=e.scrollHeight')
+    assert p.locator(SEND).bounding_box()['y'] == y and 0 < y <= 540
+    assert not p.actions
+
+
+@pytest.mark.parametrize("width", [390, 1380])
+def test_enter_uses_the_same_batch_with_shift_newline_and_ime_guard(tools, width):  # noqa: F811
+    p = tools
+    show(p, width)
+    p.click(ALERT)
+    first, second = p.locator(CHOICES + " fieldset").all()
+    first.locator(OTHER).click()
+    note = first.locator(NOTE)
+    second.locator('input[value="1"]').click()
+    note.press("Enter")
+    assert p.is_disabled(SEND) and not p.actions
+    note.fill("첫 줄")
+    note.press("Shift+Enter")
+    note.press_sequentially("2")
+    assert note.input_value() == "첫 줄\n2"
+    note.evaluate("""e => {
+        for (const flags of [{isComposing:true},{keyCode:229},{repeat:true}]) {
+          e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...flags}));
+        }
+        e.dispatchEvent(new InputEvent('beforeinput', {inputType:'insertLineBreak',isComposing:true,
+                                                       bubbles:true,cancelable:true}));
+    }""")
+    assert not p.actions and note.input_value() == "첫 줄\n2"
+    p.defer_action = True
+    note.press("Enter")
+    p.wait_for_selector(SEND + ":disabled")
+    assert p.actions == [(CODEX, "answer-choice", dict(target=KEY, answers=[
+        dict(id=Q1, text="첫 줄\n2"), dict(id=Q2, options=[1])]))]
+    note.dispatch_event('keydown', {'key': 'Enter'})
+    assert len(p.actions) == 1
+    p.data[CODEX]['choices'].clear()
+    p.blocks.pop().fulfill(json={'status':'sent'})
+    p.wait_for_selector(CHOICES + " fieldset", state="detached")
+    assert not p.ctb_keys
+
+
+def test_claude_enter_waits_for_all_answers_and_supports_the_soft_keyboard(tools):  # noqa: F811
+    p = tools
+    show(p, name=CLAUDE)
+    p.click(ALERT)
+    first, second = p.locator(CHOICES + " fieldset").all()
+    first.locator(OTHER).click()
+    note = first.locator(NOTE)
+    note.fill("보류")
+    note.press("Enter")
+    assert note.input_value() == "보류" and not p.actions
+    second.locator('input[value="1"]').click()
+    note.focus()
+    assert not note.evaluate("""e => e.dispatchEvent(new InputEvent('beforeinput',
+        {inputType:'insertLineBreak',bubbles:true,cancelable:true}))""")
+    p.wait_for_selector(CHOICES + ':has-text("보냈습니다")')
+    assert len(p.actions) == 1 and p.actions[0][2]["answers"] == [
+        dict(id=Q1, text="보류"), dict(id=Q2, options=[1])]
+
+
 @pytest.mark.parametrize("width", [390, 1380])
 def test_custom_radio_answer_survives_toggle_poll_and_validation_then_sends_once(tools, width):  # noqa: F811
     p = tools
@@ -139,7 +251,7 @@ def test_codex_text_only_question_starts_with_editor_and_accepts_blank_other_que
     assert not p.locator(CHOICES + ' fieldset').first.locator('input').count()
     assert p.is_disabled(SEND)
     note.fill('글로만 답하는 경우')
-    p.click(SEND)
+    note.press("Enter")
     p.wait_for_selector(CHOICES + ':has-text("보냈습니다")')
     assert p.actions[-1][2]['answers'] == [dict(id=Q1, text="글로만 답하는 경우")]
     assert p.locator(CHOICES + ' fieldset').count()==1

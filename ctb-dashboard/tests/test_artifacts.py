@@ -463,6 +463,91 @@ def download_url(item, revision=""):
     return URL + "/" + item["id"] + "/download" + suffix
 
 
+@pytest.fixture
+def checkout(lab, tmp_path):
+    other = tmp_path / "external checkout"
+    for args in (("init", "-b", "main"), ("commit", "--allow-empty", "-m", "seed"),
+                 ("worktree", "add", "--detach", str(other))):
+        subprocess.run(["git", "-C", str(lab), "-c", "core.hooksPath=/dev/null",
+                        "-c", "user.name=Test", "-c", "user.email=test@invalid.test", *args],
+                       capture_output=True, check=True)
+    return other
+
+
+def test_external_worktree_documents_open_only_for_the_recorded_answer(lab, checkout, monkeypatch):
+    from test_document_previews import pdf
+
+    files = {"docs/plan.md": b"# Plan", "nodes/desk/README.md": b"# Setup",
+             ".omc/v24-dev/pool-v24-abc12345/report.pdf": pdf(),
+             ".omc/v24-dev/pool-v24-abc12345/README.md": b"# Bundle",
+             ".omc/v24-dev/pool-v24-abc12345/check.html": b"<h1>Checks</h1>",
+             ".omc/plans/v24/publish/summary.csv": b"name\nok\n"}
+    for path, data in files.items():
+        file = checkout / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    md = " ".join(f"[open](<{checkout}/{path}>)" for path in files)
+    result = linked_answer(monkeypatch, md)
+    assert not result["file_issues"]
+    assert {f["path"] for f in result["files"].values()} == set(files)
+    assert listing() == []
+    for item in result["files"].values():
+        assert item["checkout"] == checkout.name and item["turn"] == "answer"
+        assert get(url=download_url(item)).content == files[item["path"]]
+        endpoint = URL + "/" + item["id"]
+        assert client.get(endpoint, headers=AUTH).status_code == 404
+        assert client.get(endpoint + "?turn=other", headers=AUTH).status_code == 404
+        assert client.get(endpoint + "/history", headers=AUTH).status_code == 404
+        res = get(url=endpoint + "?turn=answer")
+        assert res.headers["x-ctb-snapshot"] == "none"
+        if item["format"] == "html":
+            assert "sandbox allow-scripts" in res.headers["content-security-policy"]
+    assert listing() == []
+    assert not server._with_result_files("codex_lab", {"html": result["html"]})["files"]
+    linked_answer(monkeypatch, "replaced")
+    assert client.get(download_url(item), headers=AUTH).status_code == 404
+
+
+def test_linked_release_excludes_state_symlinks_and_sibling_repositories(lab, checkout, monkeypatch):
+    blocked = [".env.md", ".omc/state/secret.md", ".omc/plans/draft.md",
+               ".omc/v24-dev/temp/README.md", ".omc/v24-dev/pool-v24-abc12345/.private.md",
+               ".omc/logs/history.md", "docs/build/internal.md"]
+    for path in blocked:
+        file = checkout / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("private")
+    outside = checkout.parent / "unrelated"
+    outside.mkdir()
+    (outside / "private.md").write_text("private")
+    (checkout / "link").symlink_to(outside)
+    md = " ".join(f"[open](<{checkout}/{path}>)" for path in
+                  blocked + [".git/config.md", "link/private.md", "../unrelated/private.md", "%2e%2e/unrelated/private.md"])
+    data = linked_answer(monkeypatch, md + f" [open]({outside}/private.md)")
+    assert not data["files"]
+    local = lab / ".omc/v23-dev/kit-abcdef1234/README.md"
+    local.parent.mkdir(parents=True)
+    local.write_text("# Active")
+    item, = linked_answer(monkeypatch, f"[read]({local})")["files"].values()
+    assert get(url=download_url(item)).content == b"# Active"
+    local.rename(local.with_suffix(".old"))
+    local.symlink_to(outside / "private.md")
+    assert client.get(download_url(item), headers=AUTH).status_code == 404
+
+
+def test_recheck_checkout_registration_and_file_version(lab, checkout, monkeypatch):
+    path = checkout / "plan.md"
+    path.write_text("original")
+    item, = linked_answer(monkeypatch, f"[plan](<{path}>)")["files"].values()
+    path.write_text("replacement")
+    assert client.get(download_url(item), headers=AUTH).status_code == 404
+    item, = get(url=TURN_URL).json()["files"].values()
+    assert get(url=download_url(item)).content == b"replacement"
+    (checkout / ".git").rename(checkout / "old-pointer")
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    assert client.get(download_url(item), headers=AUTH).status_code == 404
+    assert not get(url=TURN_URL).json()["files"]
+
+
 def test_report_links_in_a_shared_output_folder_are_scoped_to_the_answer(lab, monkeypatch):
     from test_document_previews import pdf, workbook
 

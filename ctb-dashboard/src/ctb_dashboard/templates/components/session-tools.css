@@ -135,10 +135,22 @@
   #ctb-artifacts .ar-tabs button { font-size:12px; padding:0 4px; }
   #ctb-artifacts .ar-tabs button[data-close] { min-width:36px; padding:0; }
 }
-#ctb-choices .su-list { flex:1; min-height:0; overflow:auto; padding:15px 16px; overscroll-behavior:contain; }
+#ctb-choices .su-list { flex:0 1 auto; min-height:0; overflow:auto; padding:15px 16px 12px; overscroll-behavior:contain; }
 #ctb-choices fieldset { border:0; min-width:0; padding:0; margin:0 0 23px; }
-#ctb-choices legend { display:flex; font-size:14px; font-weight:650; line-height:1.55; padding:0; gap:7px; }
-#ctb-choices legend span { font-size:12px; color:var(--con-info); flex:none; line-height:1.8; }
+#ctb-choices fieldset:last-child { margin-bottom:0; }
+#ctb-choices legend { display:flex; width:100%; font-size:14px; font-weight:650; line-height:1.55; padding:0; gap:7px; }
+#ctb-choices legend > :first-child { font-size:12px; color:var(--con-info); flex:none; line-height:1.8; }
+#ctb-choices .su-prompt, #ctb-choices label span { min-width:0; white-space:pre-wrap; }
+#ctb-choices .su-prompt { flex:1; }
+#ctb-choices .su-code {
+  display:block; margin:8px 0; padding:0 10px 10px; background:var(--ar-fill);
+  border:1px solid var(--su-border); border-radius:9px; user-select:text;
+}
+#ctb-choices .su-code button { display:flex; margin-left:auto; font-size:12px; color:var(--con-info); }
+#ctb-choices .su-code code {
+  display:block; overflow-x:auto; white-space:pre; tab-size:4;
+  font:400 13px/1.65 ui-monospace,monospace; cursor:text;
+}
 #ctb-choices .su-instruction { display:flex; align-items:center; justify-content:space-between;
   color:var(--con-muted); height:29px; font-size:12px; }
 #ctb-choices .su-instruction button { font-weight:450; }
@@ -159,7 +171,7 @@
 #ctb-choices [data-choice-text]:focus { outline:2px solid var(--con-info); outline-offset:-1px; }
 @media (pointer:coarse) { #ctb-choices [data-choice-text] { font-size:16px; } }
 #ctb-choices [data-choice-restore] { color:var(--con-info); }
-#ctb-choices .su-foot { border-top:1px solid var(--su-border); padding:12px 16px; }
+#ctb-choices .su-foot { flex:none; border-top:1px solid var(--su-border); padding:10px 16px 12px; }
 #ctb-choices .su-foot > div { display:flex; align-items:center; gap:6px; }
 #ctb-choices [data-choice-send] { min-height:39px; flex:1; }
 #ctb-choices [data-choice-clear] { font-size:12px; color:var(--con-muted); }

@@ -123,9 +123,10 @@ def press(pane, key):
     session_input._tmux(["tmux", "send-keys", "-t", pane, key])
 
 
-def move_right(pane, count):
-    """Scroll across the current line without inserting or deleting text."""
-    session_input._tmux(["tmux", "send-keys", "-t", pane, "-N", str(count), "Right"])
+def move_cursor(pane, offset):
+    """Move within the checked editor without inserting or deleting text."""
+    direction = "Left" if offset < 0 else "Right"
+    session_input._tmux(["tmux", "send-keys", "-t", pane, "-N", str(abs(offset)), direction])
 
 
 def paste(pane, text):

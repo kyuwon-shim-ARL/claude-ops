@@ -7,6 +7,7 @@ import json
 import re
 
 _BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^`\n]*\n(.*?)^ {0,3}\1[ \t]*$\n{0,2}", re.M | re.S)
 
 
 def _clean(value, limit=600):
@@ -15,8 +16,29 @@ def _clean(value, limit=600):
     return " ".join(value.split())
 
 
+def _lines(text):
+    """Keep indentation and blank lines in a validated display string."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
+def _title_parts(text):
+    """Recognize only paired fences. The panel and native picker share this interpretation."""
+    start = 0
+    for block in _FENCE.finditer(text):
+        code = block[2].removesuffix("\n")
+        if not code.strip():
+            continue
+        if before := text[start:block.start()].rstrip("\n"):
+            yield {"text": before}
+        yield {"text": code, "code": True}
+        start = block.end()
+    if start < len(text):
+        yield {"text": text[start:]}
+
+
 def question(key, title, opts, at, *, multi=False, descriptions=None):
-    title = _clean(title, 1500)
+    original = title
+    title = _clean(original, 1500)
     if not title or not isinstance(opts, list) or len(opts) > 12:
         return None
     labels = [_clean(o) for o in opts]
@@ -24,8 +46,13 @@ def question(key, title, opts, at, *, multi=False, descriptions=None):
         return None
     uid = hashlib.sha256(json.dumps([key, title, labels, multi]).encode()).hexdigest()[:24]
     data = dict(id=uid, title=title, options=labels, time=at, multi=multi)
+    # Keep the ID and the one-line reply format stable across the upgrade.
+    if original != title:
+        data["title_parts"] = list(_title_parts(_lines(original)))
+    if opts != labels:
+        data["display_options"] = [_lines(o) for o in opts]
     if descriptions:
-        data["descriptions"] = [_clean(d, 1000) for d in descriptions]
+        data["descriptions"] = [_lines(d) if _clean(d, 1000) else "" for d in descriptions]
     return data
 
 

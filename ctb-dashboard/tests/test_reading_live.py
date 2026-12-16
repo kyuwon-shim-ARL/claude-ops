@@ -33,6 +33,7 @@ def board(monkeypatch):
             'claude': {'': ['low', 'high'], 'sonnet': ['low', 'high'], 'opus': ['low', 'high', 'max']},
         }
         p.defer = p.reject = False
+        p.question_session = {}
         p.turns = [turn('one', '지난주 실험을 요약해 줘.'), turn('two', '수치 검토', 'stopped'),
                    turn('three', '이 모델을 비교해 줘.', 'answered', 'F1도 포함해 줘.'),
                    {**turn('four', '정확도를 확인해 줘.', 'pending'), 'plan': {'done': 1, 'total': 4}}]
@@ -53,6 +54,7 @@ def board(monkeypatch):
             turns = p.turns if name == 'codex_alpha' else [turn('other', '다른 세션')]
             if target.path.endswith('/turns'):
                 return r.fulfill(json={'turns': turns, 'revision': 'r1', 'model_efforts':p.levels,
+                                       'question_session':p.question_session.get(name),
                                        'effort_timeouts': {'max':600, 'persistent':600},
                                        'models': {'codex': ['gpt-test'], 'claude': ['sonnet', 'opus']}})
             uid = target.path.split('/')[-1]
@@ -567,7 +569,7 @@ def test_question_effort_tracks_model_and_is_locked_only_during_send(board, widt
     assert '10분' in p.text_content('[data-ask-hint]')
     p.fill(ASK + ' textarea', '더 깊이 살펴줘')
     p.select_option('[data-question-target]', 'one')
-    assert effort.input_value() == ''
+    assert effort.input_value() == 'persistent' and p.input_value('[data-model]') == 'gpt-test'
     p.select_option('[data-question-target]', 'three')
     assert effort.input_value() == 'persistent'
     p.defer = True

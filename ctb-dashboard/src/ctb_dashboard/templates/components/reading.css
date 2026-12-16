@@ -361,6 +361,10 @@
 #ctb-questions input[type=checkbox] { width:auto; flex:none; margin:0; accent-color:var(--con-accent); }
 #ctb-questions .rd-model { margin-bottom:8px; }
 #ctb-questions .rd-model [data-provider] { width:36px; }
+#ctb-questions .rd-model [data-follow-model] {
+  flex:none; white-space:nowrap; font-size:12px; font-weight:550; padding:4px 7px; color:var(--con-muted);
+}
+#ctb-questions .rd-model [data-follow-model][aria-pressed=true] { color:var(--con-info); }
 #ctb-questions [data-provider=codex] { --agent-ink:var(--con-codex); }
 #ctb-questions [data-provider=claude] { --agent-ink:var(--con-claude); }
 #ctb-questions [data-provider] svg { color:var(--agent-ink); stroke-width:2.25; }
@@ -368,7 +372,7 @@
 #ctb-questions .rd-model select { padding-inline:5px; }
 #ctb-questions .rd-model [data-model] { flex:1; }
 #ctb-questions .rd-model [data-effort] { width:max(106px, 7.4em); }
-@container side-panel (max-width:366px) {
+@container side-panel (max-width:427px) {
   #ctb-questions .rd-model:has([data-effort]:not([hidden])) { flex-wrap:wrap; }
   #ctb-questions .rd-model:has([data-effort]:not([hidden])) [role=group] { flex-basis:100%; }
   #ctb-questions .rd-model:has([data-effort]:not([hidden])) [data-provider]::after {

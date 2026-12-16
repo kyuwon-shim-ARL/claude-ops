@@ -78,6 +78,70 @@ def tools(board):  # noqa: F811
     assert not p.ctb_keys and not p.questions
 
 
+@pytest.mark.parametrize("width", [390, 1380])
+def test_prompt_code_keeps_three_lines_and_copies_without_sending(tools, width):
+    from ctb_dashboard.choice_queue import question
+
+    p = tools
+    code = "ip -br -4 addr\nss -lnt 'sport = :22'\nip route get 192.0.2.11"
+    prompt = "터미널에서 다음 세 줄의 출력을 확인해 주세요.\n\n```\n" + code + "\n```"
+    p.data[CODEX]["choices"] = [question("k", prompt, [], "")]
+    p.evaluate("""() => {
+        window.writes = [];
+        Object.defineProperty(navigator, 'clipboard', {value:{writeText: async t => writes.push(t)}});
+    }""")
+    show(p, width)
+    p.click(ALERT)
+    legend = p.locator(CHOICES + " legend")
+    assert legend.locator("code").count() == 1
+    assert "```" not in legend.inner_text() and legend.locator("code").inner_text() == code
+    assert legend.locator("code").evaluate("""e => {
+        const line = parseFloat(getComputedStyle(e).lineHeight);
+        return e.clientHeight >= line*3-1 && e.clientHeight < line*4 && e.scrollWidth <= e.clientWidth;
+    }""")
+    p.fill(CHOICES + " textarea", "결과를 확인 중")
+    p.get_by_role("button", name="코드 복사", exact=True).click()
+    p.wait_for_function("writes.length === 1")
+    assert p.evaluate("writes") == [code]
+    assert not p.actions and p.input_value(CHOICES + " textarea") == "결과를 확인 중"
+
+
+def test_choice_plain_lines_and_multiple_code_blocks_are_inert_and_fit_a_phone(tools):
+    from ctb_dashboard.choice_queue import question
+
+    p = tools
+    code = "  <img src=x>\n\n\tfoo  bar"
+    prompt = "첫 줄\n  두 번째 줄\n```txt\n" + code + "\n```\n다음\n~~~\n" + "x"*140 + "\n~~~"
+    p.data[CLAUDE]["choices"] = [question("k", prompt, ["A\nB", "C"], "", descriptions=["줄1\n줄2", ""])]
+    p.evaluate("""() => {
+        window.writes = [];
+        Object.defineProperty(navigator, 'clipboard', {value:null});
+        document.execCommand = () => { writes.push(document.activeElement.value); return true; };
+    }""")
+    show(p, 320, CLAUDE)
+    p.click(ALERT)
+    area = p.locator(CHOICES + " .su-list")
+    assert "첫 줄\n  두 번째 줄" in area.inner_text()
+    assert "A\nB" in area.inner_text() and "줄1\n줄2" in area.inner_text()
+    assert area.locator("code").all_inner_texts() == [code, "x"*140]
+    assert not area.locator("img").count()
+    assert area.evaluate("e => e.scrollWidth <= e.clientWidth+1")
+    assert area.locator("code").last.evaluate("e => e.scrollWidth > e.clientWidth")
+    area.get_by_role("button", name="코드 복사", exact=True).first.click()
+    assert p.evaluate("writes") == [code] and not p.actions
+
+
+def test_unclosed_fence_keeps_the_original_text_and_has_no_copy_action(tools):
+    p = tools
+    prompt = "입력 예시\n```bash\n  first\n\tsecond"
+    p.data[CODEX]["choices"][0]["title"] = prompt
+    show(p)
+    p.click(ALERT)
+    question = p.locator(CHOICES + " legend").first
+    assert prompt in question.inner_text()
+    assert not question.locator("button").count() and not p.actions
+
+
 def test_model_and_meter_with_reasoning(tools):
     p = tools
     show(p)

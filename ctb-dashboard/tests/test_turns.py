@@ -215,6 +215,19 @@ def test_private_read_routes(log, monkeypatch):
     assert client.get(BASE).status_code == 429
 
 
+def test_model_preference_scope_follows_the_transcript_and_not_just_the_session_name(log):
+    write(log, item("UserMessage", "one"), response("answer"))
+    initial = turns.listing(SESSION, live=True)
+    scope = initial["question_session"]
+    assert len(scope) == 24 and int(scope, 16) > 0 and str(log) not in str(initial)
+    write(log, item("UserMessage", "two"), response("answer"))
+    turns._index.cache_clear()
+    assert turns.listing(SESSION, live=True)["question_session"] == scope
+    log.rename(log.with_suffix(".old"))
+    write(log, {"type":"session_meta", "payload":{"source":"cli"}}, item("UserMessage","one"))
+    assert turns.listing(SESSION, live=True)["question_session"] != scope
+
+
 def test_use_live_claude_registration_with_pane_and_process_checks(tmp_path, monkeypatch):
     from test_answer_source import _fake_proc, _tmux_for
 

@@ -617,6 +617,43 @@ def test_result_links_open_exact_previews_and_keep_the_answer(board, width):
     assert '/etc/unavailable.pdf' in p.inner_text('#ctb-reader')
 
 
+@pytest.mark.parametrize("width", [390, 1380])
+def test_active_worktree_attachments_join_only_the_selected_answer(board, width):
+    from test_reading_live import turn
+
+    p = board
+    p.catalog = []
+    old, new = turn("old", "이전 요청"), turn("new", "산출물")
+    doc = dict(entry("kit", "document", "plan.md", "markdown", path="docs/plan.md"),
+               turn="new", checkout="external-wt")
+    data = {**new, "answer": "산출물", "files": {"/ext/plan.md": doc, "/ext/plan.md#intro": doc},
+            "html": '<p><a href="/ext/plan.md">기획 열기</a></p>', "context": {"request":"산출물"}}
+    p.route("**/codex_alpha/turns**", lambda r: r.fulfill(json=(
+        {"turns":[old, new], "revision":"1"} if urlsplit(r.request.url).path.endswith("/turns")
+        else data if urlsplit(r.request.url).path.endswith("/new") else
+        {**old, "answer":"이전 결과", "context":{"request":"이전 요청"}})))
+    hits = []
+
+    def preview(route):
+        hits.append(urlsplit(route.request.url).query)
+        route.fulfill(json={"html": "<h1>제출 계획</h1>"})
+
+    p.route("**/artifacts/kit**", preview)
+    show(p, width=width)
+    p.wait_for_selector('#ctb-reader [data-open-artifact="kit"]')
+    if not p.is_visible(PANEL):
+        p.click(TOGGLE)
+    p.wait_for_selector(PREVIEW + " h1:text('제출 계획')")
+    assert p.locator(PANEL + ' [data-item="kit"]').count() == 1
+    assert "external-wt" in p.inner_text(PANEL)
+    assert hits and set(hits) == {"turn=new"}
+    p.click(PANEL + " [data-close]" if width < 940 else TOGGLE)
+    p.click("[data-read-prev]")
+    p.wait_for_selector('#ctb-reader :text("이전 결과")')
+    p.click(TOGGLE)
+    p.wait_for_selector(PANEL + ' [data-item="kit"]', state="detached")
+
+
 def test_preview_of_shared_answer_file_uses_the_turn_for_every_read(board):
     from test_reading_live import turn
 

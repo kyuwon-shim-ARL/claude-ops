@@ -212,16 +212,22 @@ Select text in the answer first to quote it. For a request without a final
 answer, choose **이 요청에 질문**. You can change the target at the top of
 the conversation. Expand **보낼 자료** above the editor to inspect the
 recipient, each source, omissions and limits. Above the question field,
-choose the blue terminal for **Codex** or the orange starburst for **Claude**,
-then choose a model and reasoning effort. A new conversation starts with
-the current agent. Press **질문 보내기** or Enter. Shift+Enter inserts a newline.
+**메인 연동** starts on. It follows the main session's provider, model and
+reasoning effort for both request and result questions. The composer shows
+the effective settings. Press **질문 보내기** or Enter. Shift+Enter inserts a newline.
+
+Choose the blue terminal for **Codex** or the orange starburst for **Claude**,
+or pick a model or effort to override the main session. The browser remembers
+the last choice for other results in the same conversation and keeps separate
+settings for each provider. Drafts retain their recipient in the original tab.
+Click **메인 연동** to resume following the main session. Switching it off
+keeps the current settings fixed. These choices never change the main CLI.
 
 **기본 모델** offers the effort levels shared by the listed models. Pick a
 specific model for its full list. **기본 강도** leaves the effort to the CLI.
-Changing providers or picking a model that lacks the selected level resets
-effort to the default. The tab remembers your choices separately for each
-result, including across reloads. Replies and exports show the requested
-effort when you chose one.
+If the session model cannot be identified or the requested setting is
+unavailable in the question runner, the corresponding selector shows the
+CLI default. Replies and exports show the requested effort when available.
 
 Each question requests one reply. The dashboard waits up to ten minutes
 for `max`, `ultra` and `persistent`, and two minutes otherwise. The sidebar
@@ -377,10 +383,20 @@ panel or an active follow-up. A phone shows a shortcut above the message box.
 No choice is selected by focusing it.
 
 Click **답할 질문** above the prompt or at the bottom of either library tab.
+The panel preserves line breaks and indentation. Use **코드 복사** on a
+fenced code block to copy just its contents, including the line breaks.
+Long lines scroll horizontally inside the block.
+
 Select a choice or use **기타 · 직접 입력 (Other)** for your own answer.
-Questions without options open directly in a text box. Line breaks in
-custom answers become spaces. Press **답변 보내기** to reply in the active
-session. You can clear your selections before sending.
+Questions without options open directly in a text box. Enter sends the
+selected answers and Shift+Enter starts a new line. The native Codex picker
+keeps line breaks. Claude's picker and the one-line compatibility format
+convert them to spaces.
+
+Click a selected radio option again to submit the selected answers. Clicking
+a checked box again clears it. All shortcuts respect the same validation as
+**답변 보내기**. The button sits below short lists and stays visible while
+long lists scroll.
 
 - For Codex, the panel collects acknowledged `request_user_input_async`
   questions. Select one or several. With a live queue the dashboard checks
@@ -422,7 +438,16 @@ previews normally stay inside the active checkout. A download in a recorded answ
 can also name an absolute document, spreadsheet, image or archive under the
 configured projects root or `~/Downloads`. The server rechecks that exact
 answer, file and version on each such download. These attachments stay out
-of the project catalogue. Hidden paths and symlinks are excluded.
+of the project catalogue. Symlinks and hidden files are excluded.
+
+An absolute link to another registered worktree of the same Git repository
+can open a document even outside the projects folder. The dashboard checks
+the registration and common Git directory on every read. The current answer's
+links also appear in **그림·표** while that answer is selected. No other
+checkout is indexed or added to version history. Explicitly linked releases
+under the same repository's hidden .omc folder can be opened from output
+folders, published plans and commit-suffixed development bundles. Internal
+state, logs, unpublished drafts and arbitrary home-directory files remain hidden.
 
 Recorded answers can also link by title to a file inside another project's
 top-level `work`, `outputs`, `results`, `reports`, `artifacts` or `deliverables`

@@ -17,7 +17,7 @@
     return ({codex:'Codex', 'codex-exec':'Codex 실행', claude:'Claude'})[item.source] || '';
   }
   function origin(item) {
-    const agent = label(item);
+    const agent = item.checkout || label(item);
     return item.path ? (agent ? agent + ' · ' : '') + item.path : agent + ' · 대화';
   }
   function date(ts, compact) {
@@ -140,7 +140,7 @@
     let name, scope, path, open = false, big = false, drag;
     let items = [], shown = [], kind = 'all', count = BATCH, selected, partner, revision = '', comparing = false;
     let tracking = true, signature = '', timer, fetching, painting, versions, urls = [];
-    let location = {}, otherLocation = {}, linked;
+    let location = {}, otherLocation = {}, linked, attachments = [];
     // The library keeps its own selection underneath either conversation.
     // Back returns to that selection. Closing the panel returns to the console.
     let library = 'artifacts', mode = library, activeView, opener, autoChoices = false;
@@ -175,11 +175,12 @@
     window.addEventListener('pagehide', bookmark);
     document.addEventListener('visibilitychange', () => { if (document.hidden) bookmark(); });
     const reading = window.ctbReading(panel, consoleView, {
-      covers, close, open:start, toggleSection, openQuestion, openFile, download, downloadIcon:saveOriginal.querySelector('svg'),
+      covers, close, open:start, toggleSection, openQuestion, openFile, answerFiles, download, downloadIcon:saveOriginal.querySelector('svg'),
       lock:() => { tools.lock(); locked(); },
     });
     const tools = window.ctbSessionTools(workspace, panel, {
       offerChoices, choicesChanged:reading.choicesChanged, noteDraft:consoleView.noteDraft,
+      mainModel:reading.mainModel, writePlain:consoleView.writePlain,
       afterAnswer:() => { consoleView.noteSend(); reading.refresh(true); },
       lock:() => { tools.lock(); reading.lock(); locked(); },
     });
@@ -340,6 +341,7 @@
       for (const job of downloads) job.abort();
       downloads.clear();
       linked = null;
+      attachments = [];
       if (versions) versions.abort();
       clearPreview();
       signature = '';
@@ -404,7 +406,10 @@
       open = true;
       layout();
       if (focus) focusPanel();
-      if (view === 'artifacts') refresh();
+      if (view === 'artifacts') {
+        if (attachments.length || selected?.checkout) applyFilters();
+        refresh();
+      }
     }
     function toggleQuestions() {
       if (toggle.hidden) return false;
@@ -420,6 +425,16 @@
       if (activeView === view) close(false);
       else start(view);
       return true;
+    }
+    // A registered worktree's linked documents belong to the current answer,
+    // not the shared checkout index. Never crawl or persist the other tree.
+    function answerFiles(files) {
+      const docs = Object.values(files || {}).filter(x => x.checkout && x.turn && !x.download);
+      if (!attachments.length && !docs.length) return;
+      attachments = [...new Map(docs.map(x => [x.id, x])).values()];
+      if (linked?.checkout && !attachments.some(x => x.id === linked.id)) linked = null;
+      if (open && mode === 'artifacts') applyFilters();
+      else signature = '';
     }
     function openFile(item, source) {
       if (!source.isConnected || !name) return;
@@ -625,7 +640,7 @@
         if (fetching !== job) return;
         signature = '';
         const msg = job.signal.aborted ? '응답 지연 · 다시 시도 중' : err.message;
-        if (!items.length && !linked) blank('목록을 불러오지 못했습니다', msg);
+        if (!items.length && !linked && !attachments.length) blank('목록을 불러오지 못했습니다', msg);
         else note('갱신 지연 · ' + msg);
         delay = 9500;
       } finally {
@@ -690,11 +705,12 @@
     function applyFilters() {
       const query = search.value.trim().toLowerCase();
       // A linked document may predate the first batch or still be indexing.
-      let catalogue = items;
+      let catalogue = attachments.length
+        ? [...items, ...attachments].sort((a,b) => b.modified - a.modified) : items;
       if (linked) {
-        const index = items.findIndex(x => x.id === linked.id);
+        const index = catalogue.findIndex(x => x.id === linked.id);
         if (index < 0 || index >= count) {
-          catalogue = [items[index] || linked, ...items.filter(x => x.id !== linked.id)];
+          catalogue = [catalogue[index] || linked, ...catalogue.filter(x => x.id !== linked.id)];
         }
       }
       const matching = catalogue.filter(x => !query || [x.title, origin(x), x.format, date(x.modified)]
@@ -718,7 +734,7 @@
         clearPreview();
         selected = null;
         if (big) { big = false; layout(); }
-        if (items.length) blank('일치하는 결과가 없습니다', '검색어나 종류를 바꿔 보세요.');
+        if (catalogue.length) blank('일치하는 결과가 없습니다', '검색어나 종류를 바꿔 보세요.');
         else blank('아직 표시할 자료가 없습니다', '대화에 나온 표와 프로젝트의 그림·표·PDF가 여기에 표시됩니다.');
       } else if (pairChanged || !kept || next.id !== selected.id ||
                  next.version !== selected.version || !preview.childElementCount) {

@@ -35,7 +35,13 @@ def _cursor(screen, batch, index, text=""):
         body.pop(0)
     q = batch[index]
     options = q["options"]
-    expected = [q["title"]]
+    titles = [q["title"]]
+    # Codex renders a fenced block without its delimiters or language tag.
+    # Compare the complete rendered prompt, including every line of code.
+    parts = q.get("title_parts", [])
+    if any(p.get("code") for p in parts):
+        titles.append("".join(p["text"] for p in parts))
+    expected = []
     cursor = 0
     if options:
         marks = [m for row in body if (m := re.match(r"^›\s*(\d{1,2})\.\s+", row))]
@@ -49,14 +55,19 @@ def _cursor(screen, batch, index, text=""):
     else:
         expected.append(text or "Type your answer")
     rendered = "".join("".join(body).split())
-    if rendered != "".join("".join(expected).split()):
+
+    def matches():
+        suffix = "".join(expected)
+        return any(rendered == "".join((title + suffix).split()) for title in titles)
+
+    if not matches():
         # For a single bracketed paste over 1,000 characters Codex shows a
         # count in place of the text. Only our previously empty field, after
         # that paste, is allowed to match its exact character count.
         if len(text) <= _PASTE_LIMIT:
             return None
         expected[-1] = expected[-1].removesuffix(text) + f"[Pasted Content {len(text)} chars]"
-        if rendered != "".join("".join(expected).split()):
+        if not matches():
             return None
     return cursor
 
@@ -75,21 +86,30 @@ def _verify_text(pane, batch, index, text, require):
         if len(text) > _PASTE_LIMIT:
             return ""
         rows = [s.strip() for s in screen.splitlines() if s.strip()][-(_VISIBLE_LINES+1):-1]
-        if len(rows) != _VISIBLE_LINES:
-            return ""
-        if choice:
-            mark = re.match(rf"^›\s*{choice+1}\.\s+", rows[0])
-            if not mark:
-                return ""
-            rows[0] = rows[0][mark.end():]
-        part = "".join("".join(rows).split())
-        return part if part and _cursor(screen, batch, index, part) == choice else ""
+        # Blank lines still occupy rows. Only accept a suffix that matches
+        # the full title and every option when put back into the editor.
+        for i, row in enumerate(rows):
+            if choice:
+                mark = re.match(rf"^›\s*{choice+1}\.\s+", row)
+                if not mark:
+                    continue
+                row = row[mark.end():]
+            part = "".join((row + "".join(rows[i+1:])).split())
+            if part and _cursor(screen, batch, index, part) == choice:
+                return part
+        return ""
 
     screen = require(lambda s: bool(part := visible(s)) and expected.endswith(part))
     tail = visible(screen)
     if tail == expected:
         return
-    cli.press(pane.pane, "Home")
+    # Home/End stop at explicit line breaks. For multiline answers, move
+    # through the entire paste, including its line breaks.
+    multiline = "\n" in text
+    if multiline:
+        cli.move_cursor(pane.pane, -len(text))
+    else:
+        cli.press(pane.pane, "Home")
     screen = require(lambda s: bool(part := visible(s)) and part != tail and expected.startswith(part))
     head = visible(screen)
     covered = len(head)
@@ -102,7 +122,7 @@ def _verify_text(pane, batch, index, text, require):
         step = positions[target-1] - moved
         if step <= 0:
             raise AnswerError(409, cli.STALE)
-        cli.move_right(pane.pane, step)
+        cli.move_cursor(pane.pane, step)
         moved += step
 
         def progress(s):
@@ -115,7 +135,10 @@ def _verify_text(pane, batch, index, text, require):
         screen = require(progress)
         covered = progress(screen)
         head = visible(screen)
-    cli.press(pane.pane, "End")
+    if multiline:
+        cli.move_cursor(pane.pane, len(text) - moved)
+    else:
+        cli.press(pane.pane, "End")
     require(lambda s: visible(s) == tail)
 
 

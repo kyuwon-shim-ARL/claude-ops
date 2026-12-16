@@ -24,10 +24,10 @@ class Selection(BaseModel):
 
     @field_validator("text")
     @classmethod
-    def single_line(cls, value):
+    def clean_text(cls, value):
         if not value.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", value):
             raise ValueError("직접 입력할 답변을 확인하세요.")
-        return re.sub(r"\s*[\r\n\t]+\s*", " ", value.strip())
+        return value.strip().replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
 
 
 class Answers(BaseModel):
@@ -91,7 +91,7 @@ def _picker(screen, *, editing=None, cursor=None):
     # Strip it only inside the validated title block, never from options.
     if title and all(line.startswith("│ ") for line in title):
         title = [line[2:] for line in title]
-    parsed = question(tabs, " ".join(title), [opt[4] for opt in numbered], "", multi=multi)
+    parsed = question(tabs, "\n".join(title), [opt[4] for opt in numbered], "", multi=multi)
     if not parsed:
         return None
     return parsed, checked, re.findall("[☐☒]", tabs)
@@ -204,7 +204,12 @@ def answer(name, req, state):
             raise AnswerError(422, "질문에 맞는 항목을 선택하세요.")
         if (req.target, uid) in _recent:
             raise AnswerError(409, "방금 보낸 답변이 반영되는 중입니다.")
-    if pane.agent == "codex" and codex_picker.present(screen):
+    native = pane.agent == "codex" and codex_picker.present(screen)
+    if not native:
+        # The compatibility prompt uses one record per line. Claude's picker
+        # also expects a single line. Native Codex accepts bracketed newlines.
+        custom = {uid: re.sub(r"\s*\n\s*", " ", value) for uid, value in custom.items()}
+    if native:
         sent = codex_picker.answer(pane, req.target, batch, wanted, custom, current)
     elif pane.agent == "codex":
         if current not in (SessionState.IDLE, SessionState.WORKING):

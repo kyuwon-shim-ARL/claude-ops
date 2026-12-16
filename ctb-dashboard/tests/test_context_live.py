@@ -85,6 +85,38 @@ def start(p, width=1280, height=800):
     p.wait_for_selector(ASK + " [data-context-ready]")
 
 
+def test_main_model_update_rebuilds_the_preview_and_does_not_retarget_a_send(side):
+    p = side
+    main = dict(provider="claude", current="opus", effort="max", target="c"*24, choices=[],
+                models=[dict(id=k, label=k.capitalize(), efforts=[]) for k in ("sonnet","opus")])
+    p.route("**/claude_alpha/controls", lambda r: r.fulfill(json=main))
+    start(p)
+    p.wait_for_function("document.querySelector('[data-effort]').value === 'max'")
+    p.wait_for_selector(ASK + " [data-context-ready]")
+    original = p.previews[-1]["fingerprint"]
+    p.fill(BOX, "새 모델로 보내기")
+    main.update(current="sonnet", effort="high")
+    with p.expect_response("**/context"):
+        p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.wait_for_selector(ASK + " [data-context-ready]")
+    assert original != p.previews[-1]["fingerprint"] and not p.models_called
+    selected = p.previews[-1]["fingerprint"]
+    p.delay = True
+    p.click("[data-ask-send]")
+    p.wait_for_selector("[data-ask-send]:has-text('대기')")
+    main.update(current="opus", effort="low")
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.wait_for_selector('#ctb-session-model:has-text("Opus")')
+    assert p.input_value('[data-model]') == "sonnet" and p.is_disabled('[data-follow-model]')
+    route, response = p.delayed.pop()
+    assert response.status_code == 200
+    route.fulfill(json=response.json())
+    p.wait_for_selector('[data-chat] .rd-meta:has-text("sonnet · high")')
+    assert len(p.sent) == 1 and p.sent[0]["context"]["fingerprint"] == selected
+    assert p.sent[0]["model"] == "sonnet" and p.sent[0]["effort"] == "high"
+    assert p.input_value("[data-model]") == "opus" and p.input_value("[data-effort]") == "low"
+
+
 def ready(p, included):
     p.wait_for_function(
         """n => document.querySelector('#ctb-questions [data-context-ready]')?.dataset.contextReady === String(n)""",

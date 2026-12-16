@@ -190,6 +190,27 @@
     get('[data-model-confirm]').onclick = () => change('confirm');
     get('[data-model-cancel]').onclick = () => change('cancel');
 
+    function questionText(q) {
+      const body = node('span', undefined, 'su-prompt');
+      // Keep markup in text nodes, even inside code examples.
+      for (const part of q.title_parts || [{text:q.title}]) {
+        if (!part.code) { body.append(part.text); continue; }
+        const block = node('span', undefined, 'su-code');
+        const copy = node('button', '코드 복사');
+        copy.type = 'button';
+        copy.setAttribute('aria-live', 'polite');
+        let reset;
+        copy.onclick = async () => {
+          const ok = await sidebar.writePlain(part.text, () => list.contains(copy) && !choices.hidden);
+          clearTimeout(reset);
+          copy.textContent = ok ? '복사됨' : '복사 실패';
+          reset = setTimeout(() => { copy.textContent = '코드 복사'; }, 1800);
+        };
+        block.append(copy, node('code', part.text));
+        body.append(block);
+      }
+      return body;
+    }
     function selection() {
       const answers = [];
       let incomplete = false;
@@ -255,12 +276,12 @@
           }
           const field = node('fieldset');
           field.dataset.id = q.id;
-          const legend = node('legend', q.title);
-          const number = node('span', String(i+1));
-          legend.prepend(number);
+          const legend = node('legend');
+          legend.append(node('span', String(i+1)), questionText(q));
           field.append(legend);
           const caption = node('div', undefined, 'su-instruction');
-          caption.append(node('span', !q.options.length ? '직접 입력' : q.multi ? '복수 선택 가능' : '하나 선택'));
+          caption.append(node('span', !q.options.length ? '직접 입력' : q.multi
+            ? '복수 선택 · 다시 누르면 해제' : '하나 선택 · 재선택 시 전송'));
           if (data.provider === 'codex') {
             const hide = node('button', '숨기기');
             hide.dataset.choiceHide = '';
@@ -275,7 +296,9 @@
           note.rows = 2;
           note.maxLength = 3000;
           note.autocomplete = 'off';
-          note.placeholder = '답변을 직접 입력하세요';
+          note.placeholder = '답변 입력 · Enter 전송 · Shift+Enter 줄바꿈';
+          note.title = 'Enter 전송 · Shift+Enter 줄바꿈';
+          note.enterKeyHint = 'send';
           note.setAttribute('aria-label', q.title+' 직접 입력');
           note.hidden = !!q.options.length;
           function edited() {
@@ -284,7 +307,31 @@
             drawButtons();
           }
           note.oninput = edited;
-          const rows = q.options.length ? [...q.options, '기타 · 직접 입력 (Other)'] : [];
+          // Use the button's existing validation and in-flight lock. An empty
+          // text-only field must not send another field's checked answers.
+          let shiftEnter = false;
+          const submit = () => {
+            if (!note.hidden && note.value.trim() && !choices.hidden && list.contains(note)) send.click();
+          };
+          note.onkeydown = e => {
+            shiftEnter = e.key === 'Enter' && e.shiftKey;
+            if (e.key !== 'Enter' || shiftEnter || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+            e.preventDefault();
+            if (!e.repeat) submit();
+          };
+          note.onkeyup = note.onblur = () => { shiftEnter = false; };
+          // Mobile keyboards may request a line break without a named key.
+          note.onbeforeinput = e => {
+            const newline = e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph'
+              || (e.inputType === 'insertText' && e.data === '\n');
+            const held = shiftEnter;
+            shiftEnter = false;
+            if (!newline || held || e.isComposing || !e.cancelable || e.defaultPrevented) return;
+            e.preventDefault();
+            submit();
+          };
+          const rows = q.options.length ? [...(q.display_options || q.options), '기타 · 직접 입력 (Other)'] : [];
+          let picked;
           rows.forEach((option,j) => {
             const other = j === q.options.length;
             const label = node('label');
@@ -296,7 +343,15 @@
               input.dataset.choiceOther = '';
               input.setAttribute('aria-controls', note.id);
             }
+            // A label also dispatches a click to its input. Listen on the
+            // radio once and compare with the last completed change.
+            if (!q.multi) input.onclick = () => {
+              if (picked !== input) return;
+              if (other && !note.value.trim()) note.focus();
+              else send.click();
+            };
             input.onchange = () => {
+              picked = input;
               note.hidden = !field.querySelector('[data-choice-other]').checked;
               if (other && input.checked) note.focus();
               edited();
@@ -325,6 +380,7 @@
       if (loading) loading.abort();
       clearTimeout(timer);
       timer = loading = sending = data = null;
+      sidebar.mainModel(name, null, !!name);
       version++;
       checking = null;
       list.replaceChildren();
@@ -403,6 +459,7 @@
           if (gone.length) message(choiceMessage, '메인에서 처리한 질문 '+gone.length+'개를 반영했습니다.');
         }
         data = result;
+        sidebar.mainModel(name, data);
         header();
         drawModel();
         drawChoices();
@@ -415,6 +472,7 @@
         }
       } catch (err) {
         if (loading !== job) return;
+        if (!data) sidebar.mainModel(name, null);
         checking = null;
         // A failed poll has no authority to discard text being composed.
         error(job.signal.aborted ? '응답이 지연되고 있습니다.' : err.message);
