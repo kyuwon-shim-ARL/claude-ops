@@ -438,6 +438,9 @@ in a follow-up answer also open in the panel. Web links open in a new tab.
 Markdown heading links and PDF links ending in `#page=2` open at that position.
 Self-contained HTML runs in an isolated frame with inline scripts, styles
 and embedded images and fonts. External dependencies may be unavailable.
+If the frame does not respond, the panel tries once more. For HTML reports,
+it can still show the document with scripts disabled. Choose **다시 시도** to
+retry the interactive preview or use the download arrow to save the original.
 
 Links labelled **다운로드** or **Download** save the original file directly.
 Office attachments such as HWPX and HWP also download directly. In a preview,

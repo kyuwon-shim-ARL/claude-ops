@@ -13,6 +13,7 @@ PANEL = "#ctb-artifacts"
 TOGGLE = "#ctb-artifacts-toggle"
 GRIP = "#ctb-artifacts-grip"
 PREVIEW = PANEL + " [data-preview]"
+FRAME_URL = "**/static/artifact-frame.html*"
 SELECT = PANEL + " [data-versions]"
 NOW = 1797220800
 
@@ -787,6 +788,105 @@ def test_linked_html_has_only_inline_interactivity_and_no_network_access(board):
     frame = p.frame_locator(PREVIEW + ' iframe')
     frame.get_by_text('차단').wait_for()
     assert not outgoing
+
+
+def test_html_ignores_unrelated_messages_before_the_document(board):
+    p = board
+    result_files(p)
+    # A script in the frame can post a message before the parent's load
+    # handler sends the document. That message must not consume the listener.
+    p.add_init_script("""if (self !== top) {
+        document.addEventListener('DOMContentLoaded', () => {
+            window.postMessage({type:'unrelated'}, '*');
+        }, {once:true});
+    }""")
+    p.evaluate("""() => window.addEventListener('load', e => {
+        if (e.target instanceof HTMLIFrameElement) e.target.contentWindow.postMessage('unrelated', '*');
+    }, true)""")
+    show(p, width=390)
+    p.click('[data-open-artifact="plan"]')
+    frame = p.frame_locator(PREVIEW + ' iframe')
+    frame.get_by_text('채택').click()
+    frame.get_by_text('선택됨').wait_for()
+    assert not p.get_attribute('body', 'data-compromised')
+
+
+def silent_frames(p, times=None):
+    """Load a valid shell page that never acknowledges the document."""
+    attempts = []
+
+    def silent_frame(route):
+        attempts.append(route.request.url)
+        route.fulfill(content_type='text/html', body=f'<p id="silent-{len(attempts)}"></p>')
+
+    p.route(FRAME_URL, silent_frame, times=times)
+    return attempts
+
+
+def test_unresponsive_frame_retries_once_then_offers_recovery(board):
+    p = board
+    result_files(p)
+    outgoing = []
+    p.route("**/unwanted", lambda r: (outgoing.append(r.request.url), r.abort()))
+    p.route("**/artifacts/plan", lambda r: r.fulfill(content_type="text/html",
+            body=server._artifacts._HTML_PREFIX + """<!doctype html>
+                <img src="/unwanted"><h1>검토할 본문</h1>
+                <a href="#part">목차</a><h2 id="part" style="margin-top:800px">검토 항목</h2>
+                <script>document.querySelector('h1').textContent = '대화형 문서'</script>"""))
+    show(p, width=390)
+    p.clock.install()
+    attempts = silent_frames(p)
+    p.click('[data-open-artifact="plan"]')
+    frame = p.frame_locator(PREVIEW + ' iframe')
+    for attempt in (1, 2):
+        frame.locator(f'#silent-{attempt}').wait_for(state='attached')
+        assert p.get_attribute(PREVIEW, 'aria-busy') == 'true'
+        p.clock.fast_forward(6000)
+    retry = p.locator(PREVIEW + ' [data-error]').get_by_role('button', name='다시 시도')
+    retry.wait_for()
+    assert not p.get_attribute(PREVIEW, 'aria-busy')
+    assert p.is_visible(PANEL + ' [data-download]')
+    frame.get_by_text('검토할 본문').wait_for()
+    assert p.get_attribute(PREVIEW + ' iframe', 'sandbox') == ''
+    assert p.is_visible(PREVIEW + ' :text("스크립트 없이")')
+    frame.get_by_text('목차').click()
+    assert frame.locator('#part').evaluate('e => location.hash === "#part" && scrollY > 0')
+    p.clock.fast_forward(18000)
+    assert len(attempts) == 2
+    p.unroute(FRAME_URL)
+    retry.click()
+    frame.get_by_text('대화형 문서').wait_for()
+    assert not p.locator(PREVIEW + ' [data-error]').count()
+    assert not outgoing
+
+
+def test_frame_retry_restores_visualization_without_refetching_it(board):
+    p = board
+    show(p)
+    p.clock.install()
+    silent_frames(p, times=1)
+    p.click('[data-item="vis"]')
+    frame = p.frame_locator(PREVIEW + ' iframe')
+    frame.locator('#silent-1').wait_for(state='attached')
+    p.clock.fast_forward(6000)
+    frame.get_by_text('interactive').wait_for()
+    assert sum(path.endswith('/artifacts/vis') for path, _, _ in p.hits) == 1
+    assert p.get_attribute(PREVIEW + ' iframe', 'sandbox') == 'allow-scripts'
+
+
+def test_switching_away_from_a_silent_frame_cancels_its_retry(board):
+    p = board
+    show(p)
+    p.clock.install()
+    attempts = silent_frames(p)
+    p.click('[data-item="vis"]')
+    p.frame_locator(PREVIEW + ' iframe').locator('#silent-1').wait_for(state='attached')
+    p.click('[data-item="scores"]')
+    p.wait_for_selector(PREVIEW + " td:text('0.2300')")
+    p.clock.fast_forward(18000)
+    assert len(attempts) == 1
+    assert p.is_visible(PREVIEW + " td:text('0.2300')")
+    assert not p.locator(PREVIEW + ' [data-error]').count()
 
 
 def test_switching_between_answer_files_reuses_the_open_catalogue(board):

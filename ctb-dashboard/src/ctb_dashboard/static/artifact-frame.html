@@ -6,19 +6,23 @@
   // Start a fresh document, only inside an opaque sandbox. Opening this
   // URL directly or embedding it with same-origin access does nothing.
   if (self !== top && self.origin === 'null') {
-    addEventListener('message', event => {
-      if (event.source !== parent || typeof event.data !== 'string') return;
+    addEventListener('message', function receive(event) {
+      // Other messages can arrive first. Only consume the dashboard's
+      // document and its private reply port, then stop listening.
+      if (event.source !== parent || typeof event.data !== 'string' || event.ports.length !== 1) return;
+      removeEventListener('message', receive);
       const html = event.data;
       const port = event.ports[0];
-      const post = port?.postMessage.bind(port);
+      const post = port.postMessage.bind(port);
       // Finish the message event before any embedded script can see window.event.
       setTimeout(() => {
         document.open();
-        if (post) bindNavigation(post);
+        bindNavigation(post);
+        document.addEventListener('DOMContentLoaded', () => post('rendered'), {once:true});
         document.write(html);
         document.close();
       }, 0);
-    }, { once: true });
+    });
   }
 
   function bindNavigation(post) {

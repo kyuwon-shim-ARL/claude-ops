@@ -857,6 +857,84 @@
       find('[data-date]').hidden = !select.hidden;
     }
 
+    function documentFrame(title, sandbox) {
+      const frame = node('iframe');
+      frame.setAttribute('sandbox', sandbox);
+      frame.referrerPolicy = 'no-referrer';
+      frame.title = title;
+      return frame;
+    }
+
+    // The frame's load event only says the empty shell finished loading.
+    // Wait for that specific frame to acknowledge parsing the document.
+    function loadFrame(job, box, title, html) {
+      return new Promise(resolve => {
+        const frame = documentFrame(title, 'allow-scripts');
+        const {port1, port2} = new MessageChannel();
+        const deadline = setTimeout(dispose, 5000);
+        function dispose() {
+          clearTimeout(deadline);
+          job.signal.removeEventListener('abort', dispose);
+          port1.close();
+          frame.remove();
+          resolve(false);
+        }
+        job.signal.addEventListener('abort', dispose, {once:true});
+        port1.onmessage = event => {
+          if (painting !== job || !frame.isConnected) return;
+          if (event.data === 'rendered') {
+            clearTimeout(deadline);
+            resolve(true);
+            return;
+          }
+          if (!open || mode !== 'artifacts') return;
+          if (event.data === 'release') return consoleView.hideHints();
+          if (document.activeElement !== frame) return;
+          if (event.data?.type === 'navigate') consoleView.sessionKey(event.data);
+        };
+        frame.addEventListener('load', () => {
+          if (painting !== job || !frame.contentWindow) return;
+          frame.contentWindow.postMessage(html, '*', [port2]);
+        }, {once:true});
+        // Older cached shells cannot acknowledge the document.
+        frame.src = control.api('/static/artifact-frame.html?v=2');
+        box.appendChild(frame);
+      });
+    }
+
+    async function htmlView(job, box, item, html) {
+      const status = node('div', '미리보기를 여는 중…', 'ar-note');
+      status.setAttribute('role', 'status');
+      box.classList.add('ar-html');
+      box.appendChild(status);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt) status.textContent = '미리보기를 다시 여는 중…';
+        if (await loadFrame(job, box, item.title, html)) {
+          status.remove();
+          return;
+        }
+        if (job.signal.aborted) throw job.signal.reason;
+        if (!box.isConnected) return;
+      }
+      status.dataset.error = '';
+      if (item.format === 'html') {
+        // Self-contained reports can still be read without a message
+        // channel. Keep the document's CSP and disable scripts entirely.
+        const frame = documentFrame(item.title, '');
+        // A srcdoc otherwise resolves the report's #links against the dashboard.
+        frame.srcdoc = '<!doctype html><base href="about:srcdoc">' + html;
+        box.before(status);
+        box.appendChild(frame);
+        status.textContent = '응답 없음 · 스크립트 없이 표시 중';
+      } else {
+        status.textContent = '시각화 미리보기를 열지 못했습니다.';
+      }
+      const retry = node('button', '다시 시도');
+      retry.type = 'button';
+      retry.onclick = () => draw();
+      status.append(' ', retry);
+    }
+
     async function view(job, item, version, position) {
       const area = node('div', undefined, 'ar-view');
       if (comparing) {
@@ -919,24 +997,7 @@
       } else if (item.format === 'visualize' || item.format === 'html') {
         const html = await response.text();
         if (painting !== job) return;
-        const frame = node('iframe');
-        frame.setAttribute('sandbox', 'allow-scripts');
-        frame.referrerPolicy = 'no-referrer';
-        frame.title = item.title;
-        frame.addEventListener('load', () => {
-          if (painting !== job || !frame.contentWindow) return;
-          const {port1, port2} = new MessageChannel();
-          port1.onmessage = event => {
-            if (painting !== job || !open || mode !== 'artifacts') return;
-            if (event.data === 'release') return consoleView.hideHints();
-            if (document.activeElement !== frame) return;
-            if (event.data?.type === 'navigate') consoleView.sessionKey(event.data);
-          };
-          job.signal.addEventListener('abort', () => port1.close(), {once:true});
-          frame.contentWindow.postMessage(html, '*', [port2]);
-        }, {once:true});
-        frame.src = control.api('/static/artifact-frame.html');
-        box.appendChild(frame);
+        await htmlView(job, box, item, html);
       } else {
         const blob = await response.blob();
         if (painting !== job) return;

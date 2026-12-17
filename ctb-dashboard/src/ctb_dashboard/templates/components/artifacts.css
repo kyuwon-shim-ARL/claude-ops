@@ -116,6 +116,10 @@
   #ctb-artifacts .ar-pager + .ar-magnify { margin:0; }
 }
 #ctb-artifacts .ar-scroll iframe { display:block; border:0; width:100%; height:100%; background:white; }
+#ctb-artifacts .ar-html { position:relative; }
+#ctb-artifacts .ar-html .ar-note + iframe { position:absolute; inset:0; visibility:hidden; }
+#ctb-artifacts .ar-note[data-error]:has(button) { padding:3px 4px; }
+#ctb-artifacts .ar-note[data-error] button { margin-left:4px; background:var(--con-btn); color:var(--con-text); }
 #ctb-artifacts .ar-markdown { padding:14px 16px; }
 #ctb-artifacts [data-download][aria-busy] { opacity:.55; cursor:progress; }
 #ctb-artifacts table { width:max-content; min-width:100%; border-spacing:0; border-collapse:separate; font-size:13px; line-height:1.5; }
