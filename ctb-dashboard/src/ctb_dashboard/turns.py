@@ -91,6 +91,7 @@ class _Turn:
     plan: dict | None = None
     progress: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
+    decided: bool = False  # the user answered a question or approved a plan inside it
 
     @property
     def is_followup(self):
@@ -136,6 +137,7 @@ class _Index:
         self.task = self.candidate = ""
         self.last_call = None
         self.commands = {}  # Claude Bash calls without a result: one may be asking
+        self.asks = set()  # Claude's own questions and plan approvals, likewise
         self.phased = False
         self.meter = Meter()
         self.queue = ChoiceQueue()
@@ -199,6 +201,7 @@ class _Index:
     def _finish(self, status="incomplete"):
         self.queue.finish(status == "stopped")
         self.commands.clear()
+        self.asks.clear()
         self.followup = None
         if self.active:
             self.active.status = status
@@ -253,6 +256,12 @@ class _Index:
                     continue
                 if block.get("type") == "tool_result":
                     self.commands.pop(block.get("tool_use_id"), None)
+                    if block.get("tool_use_id") in self.asks:
+                        self.asks.discard(block["tool_use_id"])
+                        if self.active:
+                            self.active.decided = not block.get("is_error")
+                elif block.get("type") == "tool_use" and block.get("name") in ("AskUserQuestion", "ExitPlanMode"):
+                    self.asks.add(block.get("id"))
                 elif block.get("type") == "tool_use" and block.get("name") == "Bash":
                     command = (block.get("input") or {}).get("command")
                     if isinstance(command, str) and len(command) <= 20_000:

@@ -40,6 +40,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .state_detector import SessionStateAnalyzer, SessionState
 from . import push
+from . import plan_state
 from .ansi_style import parse_capture
 from . import answer_source as _answer_source
 from . import artifacts as _artifacts
@@ -895,14 +896,16 @@ def _push_unsent_drafts(session_list: list) -> None:
             _unsent_pushed[name] = text
             short = re.sub(r"^(?:claude|codex)[_-]", "", name)
             preview = " ".join(text.split())[:90]
-            delivered = push.notify(
-                name, f"{int(waited // 60)}분째 전송되지 않았습니다 — {preview}",
+            push.queue(
+                "Unsent-draft", name, f"{int(waited // 60)}분째 전송되지 않았습니다 — {preview}",
                 title=f"✏️ {short} · 미전송 입력",
             )
-            logger.info("Unsent-draft push for %s: delivered to %d subscriber(s)",
-                        name, delivered)
     except Exception as e:  # noqa: BLE001 -- a nag must never take polling down
         logger.warning("Unsent-draft push failed: %s", e)
+
+
+_plans = plan_state.Watcher(os.path.join(_STATE_DIR, "plan-states.json"))
+_PLAN_VERDICT_WAIT_S = 25.0
 
 
 def _push_completions(session_list: list) -> None:
@@ -945,21 +948,39 @@ def _push_completions(session_list: list) -> None:
                 continue
             if _pushed_completions.get(name) == completed_at:
                 continue
+            plan = entry.get("plan") or {}
+            # Asked for a plan and just finished: whether this is the plan is
+            # being judged. A short wait gets the title right.
+            if plan.get("state") == plan_state.PLANNING and time.time() - completed_at < _PLAN_VERDICT_WAIT_S:
+                continue
             _pushed_completions[name] = completed_at
             _save_pushed_completions()
             if entry.get("waiting_id"):
                 # Stopped to ask, not finished. _push_waiting announced it.
                 continue
             short = re.sub(r"^(?:claude|codex)_", "", name)
-            # Logged either way: this path has failed silently in several
-            # different ways, and "did a push go out" should not need a phone
-            # to answer.
-            delivered = push.notify(name, _completion_body(entry),
-                                    title=f"✅ {short}")
-            logger.info("Completion push for %s: delivered to %d subscriber(s)",
-                        name, delivered)
+            # "since" is when this plan was delivered; a later answer about it
+            # is an ordinary completion.
+            fresh_plan = (plan.get("state") == plan_state.READY
+                          and abs(completed_at - (plan.get("since") or 0)) < 60)
+            push.queue("Plan" if fresh_plan else "Completion", name, _completion_body(entry),
+                       title=f"📋 {short} · 기획서 완료 · 수행 대기" if fresh_plan else f"✅ {short}")
     except Exception as e:
         logger.warning("Completion push failed: %s", e)
+
+
+def _push_plan_reminders(session_list: list) -> None:
+    """Once per plan that has waited 15 minutes without a reaction. Never raises."""
+    try:
+        for entry in session_list:
+            name = entry["name"]
+            if entry["state"] == SessionState.WORKING.value or entry.get("waiting_id"):
+                continue
+            if _plans.due(name, time.time()):
+                short = re.sub(r"^(?:claude|codex)_", "", name)
+                push.queue("Plan reminder", name, "기획서가 수행 지시를 기다립니다", title=f"⏰ {short} · 수행 대기 15분")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Plan reminder failed: %s", e)
 
 
 def _codex_questions(name: str) -> int:
@@ -1027,10 +1048,7 @@ def _push_questions(session_list: list) -> None:
                 del _pushed_questions[name]
             if n > last:
                 short = re.sub(r"^(?:claude|codex)_", "", name)
-                delivered = push.notify(name, f"질문 {n}개가 답을 기다립니다",
-                                        title=f"❓ {short}")
-                logger.info("Question push for %s (%d): delivered to %d subscriber(s)",
-                            name, n, delivered)
+                push.queue("Question", name, f"질문 {n}개가 답을 기다립니다", title=f"❓ {short}")
         if changed:
             _save_pushed_questions()
     except Exception as e:  # noqa: BLE001
@@ -1112,8 +1130,7 @@ def _push_waiting(session_list: list) -> None:
             _pushed_waiting[name] = [uid, now]
             changed = True
             short = re.sub(r"^(?:claude|codex)_", "", name)
-            delivered = push.notify(name, entry.get("waiting_text") or "", title=f"❓ {short} · 응답 대기")
-            logger.info("Waiting push for %s: delivered to %d subscriber(s)", name, delivered)
+            push.queue("Waiting", name, entry.get("waiting_text") or "", title=f"❓ {short} · 응답 대기")
         if changed:
             _atomic_json_write(_PUSHED_WAITING_PATH, _pushed_waiting)
     except Exception as e:  # noqa: BLE001
@@ -1134,7 +1151,8 @@ def _content_hash(session_list: list) -> str:
          s.get("context_percent"), s.get("last_prompt", ""), s.get("work_context", ""),
          s.get("recap", ""), s.get("progress"), s.get("last_reply", ""),
          s.get("pending_count"), s.get("working_since"), s.get("state_source"),
-         s.get("questions", 0), s.get("waiting_id"), s.get("path"), s.get("shell"), s.get("cxa"))
+         s.get("questions", 0), s.get("waiting_id"), s.get("path"), s.get("shell"), s.get("cxa"),
+         s.get("plan"))
         for s in session_list
     ], sort_keys=True)
     return hashlib.md5(content_key.encode()).hexdigest()[:8]
@@ -1277,6 +1295,8 @@ def _poll_sessions() -> Dict[str, Any]:
             entry["questions"] = _codex_questions(name)
             if name in cxa:
                 entry["cxa"] = cxa[name]
+        if plan := _plans.view(name):
+            entry["plan"] = plan
         if state_val == SessionState.WAITING_INPUT.value and name not in shell_names:
             request = _waiting_request(name)
             if request:
@@ -1288,6 +1308,7 @@ def _poll_sessions() -> Dict[str, Any]:
     for entry in session_list:
         entry.pop("waiting_text", None)
     _push_completions(session_list)
+    _push_plan_reminders(session_list)
     _push_questions(session_list)
     _push_unsent_drafts(session_list)
 
@@ -1512,6 +1533,7 @@ async def lifespan(app: FastAPI):
 
     app.state.startup_ready.set()
 
+    _plans.start(lambda: _cached_state.get("sessions", []))
     task = asyncio.create_task(_background_poller())
     purge_task = asyncio.create_task(_purge_consumed_loop())
     app.state.purge_consumed_task = purge_task

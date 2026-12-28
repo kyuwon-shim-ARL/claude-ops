@@ -94,6 +94,14 @@ def _no_live_system(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_TS_PERSIST_PATH", str(tmp_path / "timestamps.json"))
     monkeypatch.setattr(server, "_PUSHED_WAITING_PATH", str(tmp_path / "pushed-waiting.json"))
     monkeypatch.setattr(server, "_pushed_waiting", {})
+    # Pushes leave on their own thread; here they happen before the call returns.
+    class Inline:
+        submit = staticmethod(lambda send: send())
+    monkeypatch.setattr(server.push, "_sender", Inline)
+    # The plan watcher reads transcripts and asks a model; tests drive tick() themselves.
+    from ctb_dashboard import plan_state
+    monkeypatch.setattr(server, "_plans", plan_state.Watcher(str(tmp_path / "plan-states.json")))
+    monkeypatch.setattr(plan_state.Watcher, "start", lambda self, sessions: None)
     # The VSCode extension watches this and focuses the terminal it names.
     monkeypatch.setattr(server, "_FOCUS_SIGNAL_PATH", str(tmp_path / "focus-signal.json"))
     # The speech budget is money. A suite run that reached the STT success path

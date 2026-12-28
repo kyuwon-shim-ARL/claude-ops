@@ -53,18 +53,18 @@ def _binary() -> str:
     return shutil.which("claude") or os.path.expanduser("~/.npm-global/bin/claude")
 
 
-def summarize(screen: str) -> str:
-    """Return the spoken briefing for one screen. Raises BriefError."""
+def ask(system: str, text: str) -> str:
+    """One answer from a headless Claude with no tools, hooks or project context."""
     # --setting-sources "" keeps the user's hooks and plugins from firing in
     # a throwaway call; --tools "" and no session file keep it from doing or
     # leaving anything behind.
     cmd = [_binary(), "-p", "--model", MODEL, "--setting-sources", "",
            "--tools", "", "--no-session-persistence",
-           "--system-prompt", SYSTEM]
+           "--system-prompt", system]
     # A neutral cwd, so no project's CLAUDE.md is picked up as context.
     with tempfile.TemporaryDirectory(prefix="ctb-brief-") as cwd:
         try:
-            r = subprocess.run(cmd, input="<screen>\n" + screen + AFTER, capture_output=True,
+            r = subprocess.run(cmd, input=text, capture_output=True,
                                text=True, timeout=TIMEOUT_S, cwd=cwd)
         except subprocess.TimeoutExpired as e:
             raise BriefError(f"claude timed out after {TIMEOUT_S}s") from e
@@ -72,9 +72,15 @@ def summarize(screen: str) -> str:
             raise BriefError(f"cannot run claude: {e}") from e
     if r.returncode != 0:
         raise BriefError(f"claude exited {r.returncode}: {(r.stderr or '').strip()[:200]}")
-    text = (r.stdout or "").strip()
-    if not text:
+    out = (r.stdout or "").strip()
+    if not out:
         raise BriefError("claude returned nothing")
+    return out
+
+
+def summarize(screen: str) -> str:
+    """Return the spoken briefing for one screen. Raises BriefError."""
+    text = ask(SYSTEM, "<screen>\n" + screen + AFTER)
     if _TOOL_MARKUP.search(text):
         raise BriefError("claude answered with tool calls, not a briefing")
     return text

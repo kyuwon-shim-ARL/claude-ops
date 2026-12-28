@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
@@ -209,9 +210,8 @@ def notify(session: str, body: str, title: str = "Claude 작업 완료") -> int:
                 data=payload,
                 vapid_private_key=private,
                 vapid_claims={"sub": _SUBJECT},
-                # Sending happens inside the poll cycle, so a push service
-                # having a bad day delays every session's data by this much
-                # per subscriber. Keep it well under the poll interval.
+                # Sends queue behind each other, so one that hangs delays the
+                # rest by this much per subscriber.
                 timeout=5,
             )
             delivered += 1
@@ -273,3 +273,23 @@ def _host_of(endpoint: str) -> str:
         return urlparse(endpoint).hostname or "?"
     except ValueError:
         return "?"
+
+
+# One at a time, in order. A send takes a second on a good day and tens of
+# seconds on a bad one, and it used to run inside the poll that paints the board.
+_sender = ThreadPoolExecutor(1, thread_name_prefix="push")
+
+
+def queue(kind: str, session: str, body: str, title: str) -> None:
+    """notify() without waiting for the push service.
+
+    Logged either way: pushes have failed silently in several different ways,
+    and "did one go out" should not need a phone to answer.
+    """
+    def send():
+        try:
+            delivered = notify(session, body, title=title)
+            logger.info("%s push for %s: delivered to %d subscriber(s)", kind, session, delivered)
+        except Exception as e:  # noqa: BLE001 -- nobody is waiting for this one
+            logger.warning("%s push for %s failed: %s", kind, session, e)
+    _sender.submit(send)

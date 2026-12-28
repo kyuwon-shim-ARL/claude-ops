@@ -399,6 +399,7 @@
     <button id="btn-find-session" class="hover:bg-white/10 text-xs px-2.5 py-0.5 rounded-full transition-colors cursor-pointer flex-shrink-0" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);" title="세션 검색 (F / Ctrl+F) — 고르면 그 세션 콘솔이 열립니다">🔎 세션 검색</button>
     <button id="btn-next-idle" type="button" class="hover:bg-white/10 text-xs px-2.5 py-0.5 rounded-full transition-colors cursor-pointer flex-shrink-0" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);" title="작업중이 아닌 가장 앞 세션 열기 (Ctrl/Cmd+\)" aria-label="작업중이 아닌 가장 앞 세션으로 이동">⏭ 다음</button>
     <button id="btn-queue" type="button" aria-expanded="false" aria-controls="queue-panel" class="hover:bg-white/10 text-xs px-2.5 py-0.5 rounded-full transition-colors cursor-pointer flex-shrink-0" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);">처리 순서<span id="queue-count" style="display:none;margin-left:6px;min-width:1.6em;padding:0 5px;border-radius:99px;background:rgba(129,140,248,0.24);font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;font-weight:700;text-align:center;"></span></button>
+    <button id="btn-plan" type="button" hidden class="text-xs px-2.5 py-0.5 rounded-full cursor-pointer flex-shrink-0" style="background:#0f766e;color:#fff;border:1px solid #0f766e;font-weight:700;"></button>
     <button id="btn-cxa" type="button" hidden class="text-xs px-2.5 py-0.5 rounded-full cursor-pointer flex-shrink-0" style="background:rgba(245,158,11,0.10);border:1px solid currentColor;" title="마지막 계정 전환 전에 시작한 Codex 세션 보기 · 조회만 합니다"></button>
     <div id="filter-age" class="flex items-center gap-1"></div>
     <span id="filter-count" class="text-xs" style="color:#8b85a0;"></span>
@@ -1360,8 +1361,8 @@
       } catch (_) {}
     }
 
-    function notifyCompletion(sessionName, waiting) {
-      const heading = waiting ? '응답 대기' : '작업 완료';
+    function notifyCompletion(sessionName, waiting, planReady) {
+      const heading = waiting ? '응답 대기' : planReady ? '기획서 완료 · 수행 대기' : '작업 완료';
       const display = shortName(sessionName);
       playBeep();
       // The server pushes the same completion when subscribed, and that one
@@ -1407,12 +1408,13 @@
         // it; only a hook's Stop is exact enough to alert on.
         if (s.agent === 'codex' && s.state_source !== 'hook') continue;
         const fresh = getFreshInfo(s);
-        if (!fresh) continue;
+        // Whether the answer is the plan it was asked for is still being judged.
+        if (!fresh || (s.plan && s.plan.state === 'planning')) continue;
         const lastNotif = cooldowns[s.name] || 0;
         if (now - lastNotif < NOTIF_COOLDOWN) continue;
         cooldowns[s.name] = now;
         changed = true;
-        notifyCompletion(s.name);
+        notifyCompletion(s.name, false, !!s.plan && Math.abs(s.completed_at - s.plan.since) < 60);
       }
       if (changed) saveNotifCooldowns(cooldowns);
     }
@@ -1580,6 +1582,7 @@
         // route a send through the shell path instead of the prompt gate.
         shell: s.shell === true,
         cxa: s.cxa,
+        plan: s.plan || null,
         // Codex's queued questions for you; 0 for every other session.
         questions: s.questions > 0 ? s.questions : 0,
       };
@@ -1831,6 +1834,10 @@
     }
     document.getElementById('btn-find-session')
       .addEventListener('click', openSessionPalette);
+    document.getElementById('btn-plan').addEventListener('click', () => {
+      const [oldest] = window.ctbConsole.waitingPlans();
+      if (oldest) window.ctbConsole.open(oldest.name);
+    });
     const cxaButton = document.getElementById('btn-cxa');
     cxaButton.addEventListener('click', () => window.ctbConsole.openPalette('cxa:'));
     function paintCxa(sessions) {
@@ -2168,7 +2175,7 @@
           <button data-delete-session="${name}" class="del-btn" style="position:absolute;bottom:6px;right:6px;width:24px;height:24px;border-radius:8px;background:${t.pinBtnBg};display:flex;align-items:center;justify-content:center;font-size:12px;border:1px solid ${t.pinBtnBorder};cursor:pointer;touch-action:manipulation;z-index:6;" title="세션 삭제" aria-label="세션 삭제">🗑</button>
           <div class="flex items-center justify-between" style="flex-wrap:wrap;row-gap:2px;">
             <div style="flex:1;min-width:min(100%, 8rem);">
-              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}<span class="ctb-skip" data-skip-name="${name}" aria-hidden="true" style="display:none;"></span><span class="ctb-q" data-q-name="${name}" aria-hidden="true" style="display:none;"></span>${agentBadge}${restartBadge}${display}</span>
+              <span class="font-mono text-sm font-medium session-title" style="color:${t.textPrimary};letter-spacing:-0.01em;" title="${name}">${queueBadge}<span class="ctb-skip" data-skip-name="${name}" aria-hidden="true" style="display:none;"></span><span class="ctb-q" data-q-name="${name}" aria-hidden="true" style="display:none;"></span><span class="ctb-plan" data-plan-name="${name}" hidden></span>${agentBadge}${restartBadge}${display}</span>
               ${wtBranchLabel}
             </div>
             <span class="flex items-center gap-1.5 text-xs" style="color:${t.textSecondary};flex-shrink:0;margin-left:auto;justify-content:flex-end;">

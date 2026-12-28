@@ -199,3 +199,24 @@ def test_sending_without_a_usable_subject_does_not_pretend_to_work(store, monkey
     with patch.object(push_mod, "webpush") as wp:
         assert push_mod.notify("claude_demo", "done") == 0
     wp.assert_not_called()
+
+
+def test_a_slow_push_service_does_not_hold_the_poll(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    gate, sent = threading.Event(), []
+    monkeypatch.setattr(push_mod, "_sender", ThreadPoolExecutor(1))
+
+    def notify(session, body, title):
+        gate.wait(5)
+        if session == "bad":
+            raise OSError("down")
+        sent.append(title)
+
+    monkeypatch.setattr(push_mod, "notify", notify)
+    for name in ("a", "bad", "b"):
+        push_mod.queue("Completion", name, "body", name)
+    assert sent == []   # returned while the first one still hangs
+    gate.set()
+    push_mod._sender.shutdown()
+    assert sent == ["a", "b"]   # in order, and one failure stops nothing

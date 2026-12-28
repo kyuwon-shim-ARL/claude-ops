@@ -2211,7 +2211,12 @@
       '.ctb-skip[data-skip="1"]{background:rgba(107,114,128,.14);color:#6b7280}',
       '.ctb-skip[data-skip="2"]{background:rgba(245,158,11,.18);color:#b45309;box-shadow:inset 0 0 0 1.5px rgba(245,158,11,.6)}',
       '.ctb-skip[data-skip="3"]{background:#dc2626;color:#fff;box-shadow:0 0 0 2px rgba(220,38,38,.25)}',
-      '#ctb-console .con-chip .ctb-skip{margin-right:0}',
+      '#ctb-console .con-chip .ctb-skip,#ctb-console .con-chip .ctb-plan{margin-right:0}',
+      /* A plan being written is quiet; one waiting for the go-ahead is not. */
+      '.ctb-plan:not([hidden]){display:inline-flex;align-items:center;flex-shrink:0;box-sizing:border-box;height:18px;',
+      'padding:0 7px;border-radius:999px;vertical-align:1px;margin-right:6px;font:700 11px/1 system-ui;',
+      'font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:inset 0 0 0 1.5px currentColor}',
+      '.ctb-plan[data-plan-state="ready"]{background:#0f766e;color:#fff;box-shadow:none}',
       /* ❓ N: Codex has questions queued for you. Amber, solid: it is the one
        * badge that means "this working session is waiting on you". */
       '.ctb-q{display:inline-flex;align-items:center;gap:2px;flex-shrink:0;box-sizing:border-box;',
@@ -2279,6 +2284,7 @@
     injectRankStyle();
     paintSkips();
     paintQuestions();
+    paintPlans();
     paintGaze();
     if (!rankTicking && typeof window.setInterval === 'function') {
       rankTicking = true;
@@ -2490,6 +2496,7 @@
             context_percent: (typeof s.context_percent === 'number') ? s.context_percent : null,
             questions: s.questions > 0 ? s.questions : 0,
             cxa: s.cxa,
+            plan: s.plan || null,
             since: (typeof s.updated_at === 'number') ? s.updated_at : null,
             // Carried over so isShellSession works from this fallback too --
             // it is consulted (via sessionCatalog -> sessionOrder) before the
@@ -2906,6 +2913,8 @@
     var who = item.branch ? item.label + ' 워크트리 ' + item.branch : item.label;
     var restart = paintCxaBadge(chip, item);
     if (restart) who += ', ' + restart;
+    var plan = planLabel(item);
+    if (plan) who += ', ' + plan;
     chip.setAttribute('data-who', who + ' ' + agentLabel(item));
     var known = typeof item.context_percent === 'number' && isFinite(item.context_percent);
     if (known) chip.setAttribute('data-ctx', String(item.context_percent));
@@ -3245,6 +3254,12 @@
     qBadge.setAttribute('aria-hidden', 'true');
     qBadge.style.display = 'none';
     chip.appendChild(qBadge);
+    var planBadge = document.createElement('b');
+    planBadge.className = 'ctb-plan';
+    planBadge.setAttribute('data-plan-name', item.name);
+    planBadge.setAttribute('aria-hidden', 'true');
+    planBadge.hidden = true;
+    chip.appendChild(planBadge);
     chip.appendChild(makeStateLabel(item.state));
     chip.appendChild(makeCtxSlot(item.context_percent));
     paintChipName(chip, item);
@@ -9388,6 +9403,7 @@
      * line happened to sit at that position instead. */
     if (state.session !== name) landed = null;
     state.session = name;
+    paintPlans();
     try { localStorage.setItem(LAST_KEY, name); } catch (e) { /* not remembered */ }
     closeFind();
     paintQBar();
@@ -10053,6 +10069,43 @@
     }
   }
 
+  /* 'planning': a plan was asked for and is being written. 'ready': it is
+   * done and nobody has said go -- the wait that costs the most. */
+  function planLabel(item) {
+    var plan = item && !item.shell && item.plan;
+    if (!plan) return '';
+    if (plan.state !== 'ready') return '기획 중';
+    var waited = plan.since ? Date.now() / 1000 - plan.since : 0;
+    return '수행 대기' + (waited >= 60 ? ' · ' + waitWord(waited) : '');
+  }
+
+  /* Oldest first. */
+  function waitingPlans() {
+    return sessionCatalog().filter(function (s) { return !s.shell && s.plan && s.plan.state === 'ready'; })
+      .sort(function (a, b) { return (a.plan.since || 0) - (b.plan.since || 0); });
+  }
+
+  function paintPlans() {
+    var map = catalogMap();
+    var nodes = document.querySelectorAll('.ctb-plan');
+    for (var i = 0; i < nodes.length; i++) {
+      var b = nodes[i];
+      var item = map[b.hasAttribute('data-plan-open') ? state.session : b.getAttribute('data-plan-name')];
+      var label = planLabel(item);
+      if (b.textContent !== label) b.textContent = label;
+      b.hidden = !label;
+      if (!label) continue;
+      b.setAttribute('data-plan-state', item.plan.state);
+      b.title = item.plan.state === 'ready' ? '기획서가 나왔고 수행 지시를 기다립니다' : '기획서를 쓰고 있습니다';
+    }
+    var button = document.getElementById('btn-plan');
+    if (!button) return;
+    var waiting = waitingPlans();
+    button.hidden = !waiting.length;
+    button.textContent = '📋 수행 대기 ' + waiting.length;
+    if (waiting.length) button.title = '가장 오래 기다린 기획서 열기 · ' + waiting[0].label + ' · ' + planLabel(waiting[0]);
+  }
+
   function rankOf(name) {
     var n = (window.ctbQueueOf || {})[name];
     return typeof n === 'number' ? n : Infinity;
@@ -10239,6 +10292,7 @@
     openShell: openShell,
     agentLabel: agentLabel,
     cxaLabel: cxaLabel,
+    waitingPlans: waitingPlans,
     currentAgent: currentAgent,
     close: hide,
     /* The board's F / Ctrl+F: the palette is the board's search too. */
