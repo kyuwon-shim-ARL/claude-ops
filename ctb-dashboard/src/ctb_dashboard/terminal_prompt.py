@@ -23,6 +23,13 @@ _RULE = re.compile(r"[─╌▔━]{5,}")
 _HEADING = re.compile(r"\s{0,2}(?:Would you like to|Do you want to|Folder access)\b")
 # These rows open a text field, so Enter on them does not answer anything.
 _TYPED = re.compile(r"(?:Type |Tell Claude\b)")
+# A Claude dialog taller than the pane says how many of its first rows are cut.
+_CUT = re.compile(r"\s{0,4}↑ \d+ more lines?")
+# Counts down every second and leaves at the first key, so it is never part of
+# what the dialog asks. Narrow panes wrap it.
+_TIMER = re.compile(r"(?m)^ *⚠ " + r"\s+".join(
+    "Claude Code will automatically block this request in".split())
+    + r"\s+(\d[\d:hms ]*),\s+to\s+avoid\s+holding\s+up\s+an\s+unattended\s+session\n?")
 _UNSAFE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
@@ -34,10 +41,14 @@ class Prompt:
     cursor: int
     # The top of a dialog taller than the pane is not on screen.
     partial: bool
+    # Time left before Claude refuses on its own, as printed.
+    deadline: str = ""
+    # The visible end of a cut-off Bash command, without its gutter.
+    tail: str = ""
 
     @property
     def identity(self):
-        return self.title, self.text, self.options
+        return self.title, self.text, self.options, self.tail
 
 
 class Pick(BaseModel):
@@ -76,22 +87,49 @@ def parse(agent: str, screen: str | None) -> Prompt | None:
         return None
     end = next((i for i in range(len(rows)-1, max(0, len(rows)-4), -1)
                 if hint.fullmatch(" ".join(row.strip() for row in rows[i:]))), None)
-    first = next((i for i in reversed(range(end or 0))
+    last = end
+    cut = agent == "claude" and end and _CUT.fullmatch(rows[end-1])
+    if cut:
+        last -= 1
+    first = next((i for i in reversed(range(last or 0))
                   if (m := _OPTION.fullmatch(rows[i])) and m[3] == "1"), None)
-    if first is None or not (parsed := _options(rows[first:end])):
+    if first is None or not (parsed := _options(rows[first:last])):
         return None
     options, cursor = parsed
     above = rows[:first]
-    if agent == "claude":
+    if cut:
+        start = None  # Everything above belongs to the dialog.
+    elif agent == "claude":
         start = next((i+1 for i in reversed(range(first)) if re.fullmatch(r"─{5,}", above[i])), None)
     else:
         start = next((i for i in reversed(range(first)) if _HEADING.match(above[i])), None)
-    body = [row for row in above[start if start is not None else max(0, first-12):] if not _RULE.fullmatch(row.strip())]
+    region = above[start if start is not None else 0 if cut else max(0, first-12):]
+    body = [row for row in region if not _RULE.fullmatch(row.strip())]
     if not body or _UNSAFE.search("\n".join(rows[first:end] + body)):
         return None
     title = body[-1].strip() if agent == "claude" else body[0].strip() if start is not None else ""
     text = "\n".join(re.sub(r"(?<=\S) {3,}", "  ", re.sub(r"[─▔]{5,}", "", row)).rstrip() for row in body)
-    return Prompt(title, re.sub(r"(?m)^ {9,}", " " * 8, text), options, cursor, start is None)
+    timer, tail = _TIMER.search(text), ""
+    if timer:
+        text = text[:timer.start()] + text[timer.end():]
+    if cut:
+        rule = next((i for i, row in enumerate(region) if re.fullmatch(r"╌{5,}", row.strip())), 0)
+        if rule and all(re.match(r" │( |$)", row) for row in region[:rule]):
+            tail = "\n".join(row[3:] for row in region[:rule])
+            text = "\n".join(text.split("\n")[rule:])
+    return Prompt(title, re.sub(r"(?m)^ {9,}", " " * 8, text), options, cursor, start is None,
+                  timer[1].strip() if timer else "", tail)
+
+
+def _whole(prompt, commands):
+    """The recorded command this cut-off dialog shows the end of, or ''.
+
+    Wrapping changes only whitespace. Two different candidates prove nothing.
+    """
+    seen = "".join(prompt.tail.split())
+    found = {c for c in commands if len(seen) >= 20 and "".join(c.split()).endswith(seen)}
+    whole = found.pop() if len(found) == 1 else ""
+    return "" if len(whole) > 18_000 or _UNSAFE.search(whole.replace("\t", "")) else whole
 
 
 def describe(name, agent, info, screen):
@@ -101,7 +139,11 @@ def describe(name, agent, info, screen):
     prompt = parse(agent, screen)
     if not prompt:
         return None
-    card = dict(title=prompt.title, text=prompt.text[:20_000], partial=prompt.partial,
+    whole = _whole(prompt, info.get("_commands", ()))
+    # Why it asks comes first: the command under it can run for pages.
+    text = "\n\n".join(filter(None, (prompt.text, whole or prompt.tail)))
+    card = dict(title=prompt.title, text=text[:20_000], partial=prompt.partial and not whole,
+                deadline=prompt.deadline,
                 options=[dict(number=n, label=label) for n, label in prompt.options if not _TYPED.match(label)])
     if token := codex_approval.offer(name, _stamp(info, prompt)):
         card["id"] = token
@@ -110,7 +152,9 @@ def describe(name, agent, info, screen):
 
 def _stamp(info, prompt):
     from . import turns
-    return turns._hash(info["target"], info.get("_tool_version"), prompt.identity)
+    # Two long commands can end alike. The click is for the one that was read.
+    return turns._hash(info["target"], info.get("_tool_version"), prompt.identity,
+                       _whole(prompt, info.get("_commands", ())))
 
 
 def choose(name, req, state):

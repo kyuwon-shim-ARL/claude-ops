@@ -149,6 +149,7 @@ def describe(name, waiting=lambda: False):
     elif not (approval or {}).get("id"):
         codex_approval.forget(name)
     info.pop("_tool_version", None)
+    info.pop("_commands", None)
     # The strip can say "waiting" for any dialog, known or not (a Claude
     # permission request, a new Codex form). Never leave that one unexplained.
     if not (info["choices"] or info.get("command_approval") or info.get("menu")

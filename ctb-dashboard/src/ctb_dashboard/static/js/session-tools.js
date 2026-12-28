@@ -435,6 +435,9 @@
       preview.hidden = !text;
       if (preview.textContent !== text) preview.textContent = text;
       get('[data-prompt-partial]').hidden = !prompt?.partial;
+      const limit = get('[data-prompt-deadline]');
+      limit.hidden = !prompt?.deadline;
+      limit.textContent = prompt?.deadline ? '확인 시점 기준 ' + prompt.deadline + ' 뒤 Claude가 자동으로 차단합니다.' : '';
       promptOptions.hidden = !id;
       if (promptOptions.dataset.id === id) return;
       // New buttons for a new prompt, so a late click cannot answer its successor.

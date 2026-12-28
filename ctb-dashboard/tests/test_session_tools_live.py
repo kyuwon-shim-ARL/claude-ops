@@ -1117,3 +1117,27 @@ def test_a_double_click_or_a_replaced_prompt_answers_only_once(tools):
     p.wait_for_selector("[data-prompt-options] button:enabled")
     old.evaluate("b => b.click()")
     assert len(p.actions) == 1
+
+
+@pytest.mark.parametrize("width", [390, 1380])
+def test_a_permission_with_a_time_limit_says_so_and_keeps_its_buttons(tools, width):
+    p = tools
+    p.data[CLAUDE].update(choices=[], prompt=terminal_prompt(command="line\n"*120 + "rm last", deadline="1:59"))
+    show(p, width, name=CLAUDE)
+    p.wait_for_selector(ALERT)
+    if not p.is_visible(CHOICES):
+        p.click(ALERT)
+    limit = p.locator("[data-prompt-deadline]")
+    limit.wait_for()
+    assert "1:59 뒤" in limit.inner_text() and not p.is_visible("[data-prompt-partial]")
+    button = p.locator("[data-prompt-options] button").last
+    before = button.element_handle()
+    p.data[CLAUDE]["prompt"]["deadline"] = "1:52"
+    p.click("[data-choice-refresh]")
+    p.wait_for_function("document.querySelector('[data-prompt-deadline]').textContent.includes('1:52')")
+    assert before.evaluate("b => b.isConnected"), "a tick replaced the button under the finger"
+    # A long command scrolls in its own box, so the answer stays reachable.
+    assert button.evaluate("b => b.getBoundingClientRect().bottom <= innerHeight")
+    button.click()
+    p.locator("[data-prompt-options]").wait_for(state="hidden")
+    assert p.actions[-1][2]["pick"] == 3

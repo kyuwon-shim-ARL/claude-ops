@@ -1,0 +1,40 @@
+ │ # line 64: harmless padding
+ │ # line 65: harmless padding
+ │ # line 66: harmless padding
+ │ # line 67: harmless padding
+ │ # line 68: harmless padding
+ │ # line 69: harmless padding
+ │ # line 70: harmless padding
+ │ # line 71: harmless padding
+ │ # line 72: harmless padding
+ │ # line 73: harmless padding
+ │ # line 74: harmless padding
+ │ # line 75: harmless padding
+ │ # line 76: harmless padding
+ │ # line 77: harmless padding
+ │ # line 78: harmless padding
+ │ # line 79: harmless padding
+ │ # line 80: harmless padding
+ │ # line 81: harmless padding
+ │ # line 82: harmless padding
+ │ # line 83: harmless padding
+ │ # line 84: harmless padding
+ │ # line 85: harmless padding
+ │ # line 86: harmless padding
+ │ # line 87: harmless padding
+ │ # line 88: harmless padding
+ │ # line 89: harmless padding
+ │ S=/tmp/demo/none; for p in ga na; do rm -rf $S/$p/run $S/$p/issues; done; echo finished
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Dangerous rm operation on possibly-empty variable path: $S/$p/run in `rm -rf $S/$p/run $S/$p/issues` (rewrite it as
+ │ "${S:?}"/"${p:?}"/run or use a literal path)
+ ⚠ Claude Code will automatically block this request in 1:59, to avoid holding up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 68 more lines
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+

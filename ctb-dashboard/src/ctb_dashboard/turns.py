@@ -135,6 +135,7 @@ class _Index:
         self.chars = self.count = self.followup_count = 0
         self.task = self.candidate = ""
         self.last_call = None
+        self.commands = {}  # Claude Bash calls without a result: one may be asking
         self.phased = False
         self.meter = Meter()
         self.queue = ChoiceQueue()
@@ -197,6 +198,7 @@ class _Index:
 
     def _finish(self, status="incomplete"):
         self.queue.finish(status == "stopped")
+        self.commands.clear()
         self.followup = None
         if self.active:
             self.active.status = status
@@ -216,6 +218,7 @@ class _Index:
         turn.status, turn.finished, turn.message_id = "answered", at, mid
         self.chars += len(turn.answer)
         self.candidate = ""
+        self.commands.clear()
         self._trim()
 
     def _claude_followup(self, at):
@@ -246,6 +249,14 @@ class _Index:
             for block in content:
                 if isinstance(block, dict) and (block.get("type") == "tool_result" or block.get("name") == "AskUserQuestion"):
                     self.queue.claude(block, at, self.offset)
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_result":
+                    self.commands.pop(block.get("tool_use_id"), None)
+                elif block.get("type") == "tool_use" and block.get("name") == "Bash":
+                    command = (block.get("input") or {}).get("command")
+                    if isinstance(command, str) and len(command) <= 20_000:
+                        self.commands[block.get("id")] = command
         if row.get("type") == "user":
             text = _text(content)
             if (row.get("turnOrigin") == "task_notification"
@@ -453,6 +464,8 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
                 for i, turn in enumerate(index.turns):
                     if turn.id == uid:
                         data = {**turn.summary(running), "answer": turn.answer}
+                if index.commands:
+                    info["_commands"] = list(index.commands.values())
                         if source:
                             return {**data, "thread": _hash(index.identity), "truncated": index.truncated}
                         data["question_session"] = _hash(name, index.identity)

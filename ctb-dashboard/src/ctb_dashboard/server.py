@@ -1066,7 +1066,8 @@ def _waiting_request(name: str) -> tuple | None:
         return _turns._hash("ask", re.sub("[☐☒✔\\s]", "", frame.tabs)), title or "질문이 답을 기다립니다"
     if prompt:
         body = prompt.text.replace(prompt.title, "", 1) if prompt.title else prompt.text
-        return _turns._hash(prompt.identity), f"{prompt.title}\n{_one_line(body, 200)}".strip()
+        limit = f"⏱ {prompt.deadline} 뒤 자동 차단\n" if prompt.deadline else ""
+        return _turns._hash(prompt.identity), f"{limit}{prompt.title}\n{_one_line(body, 200)}".strip()
     return "other", "터미널에서 입력을 기다립니다"
 
 
