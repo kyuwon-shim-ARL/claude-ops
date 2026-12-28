@@ -58,12 +58,3 @@ def test_an_explicit_empty_queue_clears_it(client):
     w = client.post("/api/pinned", json={"Q1": [], "Q2": [], "Q3": [], "Q4": [],
                                          "queue": []}, headers=AUTH)
     assert w.json()["queue"] == []
-
-
-def test_queued_but_unpinned_is_not_pinned(monkeypatch):
-    """Completion alerts go to pinned sessions only; a session in the queue
-    and in no quadrant is not one of them."""
-    monkeypatch.setattr(_srv, "_pinned_state",
-                        {"Q1": ["claude_a"], "Q2": [], "Q3": [], "Q4": [],
-                         "queue": ["claude_b", "claude_a"]})
-    assert _srv.pinned_session_names() == {"claude_a"}

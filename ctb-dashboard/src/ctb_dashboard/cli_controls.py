@@ -7,7 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass
 
-from . import answer_source, codex_state, session_input, turns
+from . import answer_source, claude_menu, codex_state, session_input, turns
 from .answer_source import AnswerError
 from .state_detector import SessionState
 
@@ -148,6 +148,8 @@ def _composer(agent, screen):
             return []
         end = codex_state.box_end_index(lines, start)
     else:
+        if claude_menu.active(screen):
+            return []
         rules = [i for i, line in enumerate(lines) if line.startswith("─────")]
         if len(rules) < 2:
             return []

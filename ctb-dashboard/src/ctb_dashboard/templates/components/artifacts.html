@@ -30,6 +30,8 @@
     <section id="ctb-figures" role="tabpanel" aria-labelledby="ctb-tab-artifacts">
     <div class="ar-head">
       <span data-workspace></span>
+      <strong data-viewer-title></strong>
+      <span class="ar-viewer-keys">← → 페이지 이동 · Esc 목록</span>
       <button data-follow aria-pressed="true" title="새 결과가 나오면 바로 표시">최신 보기</button>
       <button data-download aria-label="원본 다운로드" title="원본 다운로드" hidden>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5"/></svg>
@@ -38,7 +40,10 @@
         <svg viewBox="0 0 20 20"><path d="M17 8a7 7 0 1 0-.8 6M17 3v5h-5"/></svg>
       </button>
       <button data-expand aria-label="미리보기 확대" title="미리보기 확대" aria-pressed="false">
-        <svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5"/></svg>
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5"/>
+          <path class="ar-viewer-back" d="m9 4-6 6 6 6m-6-6h14"/>
+        </svg>
       </button>
     </div>
     <div data-notice role="status" hidden></div>

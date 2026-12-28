@@ -214,5 +214,8 @@ class ChoiceQueue:
                          multi=item.get("multiSelect") is True, descriptions=[o.get("description") for o in opts])
             if not q:
                 return
+            # The current CLI identifies tabs and review rows by header alone.
+            if header := _clean(item.get("header")):
+                q["header"] = header
             batch.append(q)
         self.delivered, self.claude_id = batch, call_id

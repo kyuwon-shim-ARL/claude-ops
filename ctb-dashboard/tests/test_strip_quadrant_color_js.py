@@ -72,7 +72,6 @@ def _chips(quad_of):
         {{name:'claude_b', label:'b', branch:null, state:'idle'}},
         {{name:'claude_c', label:'c', branch:null, state:'idle'}},
       ];
-      window.ctbPinned = Object.keys({json.dumps(quad_of)});
       window.ctbQuadOf = {json.dumps(quad_of)};
       c._el().strip = new El('div');
       c._renderStrip();

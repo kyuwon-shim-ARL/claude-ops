@@ -23,7 +23,6 @@ def rig(monkeypatch, tmp_path):
     sent = []
     path = tmp_path / "claude-completions.json"
     monkeypatch.setenv("CTB_CLAUDE_COMPLETIONS_FILE", str(path))
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {NAME})
     monkeypatch.setattr(_srv, "_PUSHED_PATH", str(tmp_path / "pushed.json"))
     monkeypatch.setattr(_srv, "_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(_srv.push, "notify",

@@ -324,19 +324,32 @@ def test_the_prev_pill_walks_back_one_request_at_a_time(board):
         "the request just left behind should now be well down the pane")
 
 
+def with_older_request_outside_window(board):
+    # Keep the only loaded request on screen. Scrolling to the top would
+    # prefetch the older page before the button can ask for it.
+    board.ctb_log = "\n".join(
+        ("❯ 요청 %d" % i) if i in (150, 190) else ("line %03d output" % i)
+        for i in range(200))
+    board.ctb_log_hash = "h-flight"
+    board.ctb_log_window = True
+    open_console(board, "claude_beta")
+    board.wait_for_selector(PREV, state="visible")
+    loaded = board.inner_text("#ctb-console pre")
+    assert "요청 190" in loaded and "요청 150" not in loaded
+
+
 def test_the_prev_pill_offers_the_next_page_of_history(board):
     """The window holds the last N lines, so the oldest turn in it is rarely
     the oldest turn there is. A button that vanishes at the window edge strands
     the reader one press short of what they were walking towards."""
-    with_turns(board)
-    scroll_up(board)                                  # to the very top
-    board.wait_for_timeout(400)
-    assert board.is_visible(PREV), "more history may exist, so keep offering"
+    with_older_request_outside_window(board)
 
     before = logs(board)
     board.click(PREV)
-    board.wait_for_timeout(500)
+    board.wait_for_function("() => window.ctbConsole._state.lines.length === 200",
+                            timeout=4000)
     assert logs(board) > before, "the press has to actually ask for more"
+    assert 0 < where(board, 150) < 80
 
 
 def test_the_walk_survives_the_page_of_history_it_asked_for(board):
@@ -394,16 +407,15 @@ def test_running_out_of_history_hides_the_pill_with_no_other_repaint(board):
     board.ctb_log_hash = "h-exhaust"
     board.ctb_log_window = True
     open_console(board, "claude_beta")
-    # Already deeper than the pane has to give: the next ask brings nothing.
-    board.evaluate("() => { window.ctbConsole._state.depth = 200; }")
-    scroll_up(board)
-    board.wait_for_timeout(300)
-    assert board.is_visible(PREV)
+    # Scrolling up can load the older lines before the first click.
+    board.wait_for_selector(PREV, state="visible")
+    assert board.evaluate("window.ctbConsole._state.lines.length") < 120
 
     # The first press brings back what history there is...
     board.click(PREV)
     board.wait_for_function("() => window.ctbConsole._state.lines.length >= 120",
                             timeout=4000)
+    assert not board.evaluate("window.ctbConsole._state.exhausted")
     # ...and the second gets nothing, which is how the pane says it is done.
     board.click(PREV)
     board.wait_for_function("() => window.ctbConsole._state.exhausted === true",
@@ -567,34 +579,17 @@ def test_a_hold_hides_a_pill_it_could_not_act_on(board):
     """At the window edge the pill offers the next page of history, and a held
     pane cannot be grown. A button that answers a press with nothing -- no
     movement, no fetch, no word -- is worse than an absent one."""
-    with_turns(board)
-    scroll_up(board)                                  # to the oldest turn
-    board.wait_for_timeout(400)
-    assert board.is_visible(PREV)
-
-    board.evaluate("""() => { const el = document.querySelector('#ctb-console pre');
-      el.querySelector("[data-line='2']").dispatchEvent(
-        new MouseEvent('click', {bubbles: true})); }""")
+    with_older_request_outside_window(board)
+    board.click("#ctb-console pre")
     assert frozen(board), "the tap has to have taken hold for this to mean anything"
-    board.wait_for_timeout(200)
-    assert board.is_hidden(PREV)
+    board.wait_for_selector(PREV, state="hidden")
 
 
 def test_going_back_to_live_cancels_a_landing_still_in_flight(board):
     """The press at the window edge fetches before it lands. Enter in the
     meantime says "back to work" -- and the landing, arriving after it, dragged
     the reader off the live end again and unpinned the pane behind them."""
-    # The window starts 40 lines deep, so the turn at 190 is inside it and the
-    # one at 150 is not: pressing has to fetch to reach it.
-    board.ctb_log = "\n".join(
-        ("❯ 요청 %d" % i) if i in (150, 190) else ("line %03d output" % i)
-        for i in range(200))
-    board.ctb_log_hash = "h-flight"
-    board.ctb_log_window = True                       # a window that can grow
-    open_console(board, "claude_beta")
-    board.wait_for_selector(PREV, state="visible")
-    scroll_up(board)                                  # to the oldest loaded turn
-    board.wait_for_timeout(400)
+    with_older_request_outside_window(board)
 
     board.ctb_hold_log = True                         # the next fetch waits
     board.click(PREV)

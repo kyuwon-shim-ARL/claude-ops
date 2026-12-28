@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional, Dict
 from datetime import datetime
 
+from . import claude_menu
 from .sessions import agent_of
 
 logger = logging.getLogger(__name__)
@@ -796,6 +797,9 @@ class SessionStateAnalyzer:
         lines = screen_content.split('\n')
         recent_content = '\n'.join(lines[-25:])
 
+        if claude_menu.active(screen_content):
+            return True
+
         # If working indicators present, NOT waiting for input
         for indicator in self._WORKING_GUARD_PATTERNS:
             if indicator in recent_content:
@@ -1031,6 +1035,10 @@ class SessionStateAnalyzer:
             # because codex_state needs SessionState from this module.
             from .codex_state import detect_codex_state
             state = detect_codex_state(screen_content)
+        elif claude_menu.active(screen_content):
+            # A complete live dialog can quote an error, a limit warning or
+            # a progress message inside the question or one of its options.
+            state = SessionState.WAITING_INPUT
         else:
             detected_states = []
 

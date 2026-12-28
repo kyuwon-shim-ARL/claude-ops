@@ -65,10 +65,10 @@
       desc: '표시된 번호로 세션 전환',
       display: function (mac) { return mac ? 'Cmd+1~9 / Option+1~9' : 'Ctrl+1~9 / Alt+1~9'; } },
     { id: 'rail-prev', group: '세션 이동',
-      desc: '레일의 이전 세션으로 (Shift: 긴급만)',
+      desc: '레일의 이전 세션으로 이동',
       keys: { mod: true, key: '[' } },
     { id: 'rail-next', group: '세션 이동',
-      desc: '레일의 다음 세션으로 (Shift: 긴급만)',
+      desc: '레일의 다음 세션으로 이동',
       keys: { mod: true, key: ']' } },
     { id: 'rail-idle', group: '세션 이동',
       desc: '가장 왼쪽의 유휴 세션으로 이동',
@@ -113,6 +113,12 @@
     { id: 'prev-prompt', group: '출력 탐색',
       desc: '이전 요청으로 이동',
       keys: { mod: true, key: ';' } },
+    { id: 'reader-toggle', group: '출력 탐색', desc: '전체 보기와 결과만 보기 전환',
+      display: function () { return 'Ctrl+Shift+,'; } },
+    { id: 'answer-prev', group: '출력 탐색', desc: '결과만 보기에서 이전 기록으로 이동 (진행 중·중단·미완료 포함)',
+      display: function () { return 'Ctrl+Shift+['; } },
+    { id: 'answer-next', group: '출력 탐색', desc: '결과만 보기에서 다음 기록으로 이동 (진행 중·중단·미완료 포함)',
+      display: function () { return 'Ctrl+Shift+]'; } },
     { id: 'artifact-list', group: '출력 탐색', desc: '그림·표 열기/닫기',
       display: function () { return 'Ctrl+.'; } },
     { id: 'request-list', group: '출력 탐색', desc: '요청 목록 열기/닫기',
@@ -317,6 +323,7 @@
   var ICONS = {
     codex: 'M6 3.5h12q3 0 3 3v11q0 3-3 3H6q-3 0-3-3v-11q0-3 3-3zM7 8.5l3.5 3.5L7 15.5M13 15.5h4',
     claude: 'M12 2v20M2 12h20M7 3.34l10 17.32M3.34 7l17.32 10M3.34 17 20.66 7M7 20.66 17 3.34',
+    bash: 'M8.5 2v20M13 6.5C11 4.4 4 4.4 4 8.5c0 4.6 9.5 2.4 9.5 7 0 4.1-7.5 4.1-10 1.6M15.5 20H22',
     search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM20 20l-4.4-4.4',
     copy: 'M9 9h10v11H9zM5 15V4h10',
     trash: 'M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7M14 10v7',
@@ -333,7 +340,6 @@
     tab: 'M4 12h13M12 7l5 5-5 5M20 6v12',
     enter: 'M20 5v7a2 2 0 0 1-2 2H5M9 10l-4 4 4 4',
     clear: 'M3 12h4M17 12h4M12 3v4M12 17v4M8 8l8 8M16 8l-8 8',
-    bellOff: 'M6 17h12l-1.5-2V11a4.5 4.5 0 0 0-7-3.7M6.8 8.7A4.5 4.5 0 0 0 6.5 11v4L5 17M10 20h4M4 4l16 16',
     pause: 'M8 5v14M16 5v14',
     check: 'M5 12.5l4.5 4.5L19 7',
     alert: 'M12 4l9 16H3zM12 10v4M12 17.5v.5',
@@ -399,6 +405,7 @@
       '.con-agents button:focus-visible{outline:2px solid var(--con-accent)}',
       '[data-agent-tag=codex],[data-switch-agent=codex],[data-active-agent=codex]{--agent-ink:var(--con-codex)}',
       '[data-agent-tag=claude],[data-switch-agent=claude],[data-active-agent=claude]{--agent-ink:var(--con-claude)}',
+      '[data-agent-tag=bash],[data-active-agent=bash]{--agent-ink:var(--con-ok)}',
       '.con-agent-tag,[data-active-agent]{font:650 11px system-ui;color:var(--agent-ink,var(--con-muted));flex-shrink:0}',
       '#ctb-search-list .con-agent-tag{display:inline-flex;justify-content:center;width:26px}',
       ':is(.con-agent-tag,[data-switch-agent],[data-active-agent]) svg path{stroke-width:2.25}',
@@ -830,21 +837,6 @@
       'flex:1;min-width:0;font-size:16px;font-weight:700;letter-spacing:-0.01em;' +
       'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
 
-    /* Why no notification came, where the question is asked. "핀 고정 아님" is
-     * the one reason the page cannot show: the alerts switch reports the
-     * browser's side, but completion pushes go out for pinned sessions only,
-     * so an unpinned session finishing in silence looks exactly like a push
-     * that failed. */
-    var silent = document.createElement('span');
-    silent.appendChild(icon('bellOff', 16));
-    silent.title = '\uc774 \uc138\uc158\uc740 \ud540 \uace0\uc815\uc774 \uc544\ub2c8\ub77c '
-      + '\uc644\ub8cc \uc54c\ub9bc\uc774 \uac00\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.\n'
-      + '\ubcf4\ub4dc\uc5d0\uc11c \uce74\ub4dc\ub97c \uc0c1\ub2e8 \uc0ac\ubd84\uba74\uc73c\ub85c '
-      + '\ub04c\uc5b4\ub2e4 \ub193\uc73c\uba74 \uc54c\ub9bc\uc774 \uc635\ub2c8\ub2e4.';
-    silent.setAttribute('aria-label', '\ud540 \uace0\uc815\uc774 \uc544\ub2c8\ub77c \uc54c\ub9bc \uc5c6\uc74c');
-    silent.style.cssText =
-      'display:none;font-size:12px;flex-shrink:0;cursor:help;opacity:0.75;';
-
     /* The status line lives between the pane and the key pad, not in the
      * header: the eyes are on the box and the keys when a key is pressed,
      * and a line at the top of the sheet was out of view on a phone and out
@@ -882,13 +874,8 @@
       openSearch();
     });
 
-    /* Importance and notifications, where the session is being watched.
-     *
-     * The quadrant a session sits in is set by dragging its card, and a
-     * completion push only goes out for a pinned session -- both live on the
-     * board, which the sheet covers. Deciding "this one matters, tell me when
-     * it stops" from in here is the same decision, made at the moment it
-     * actually comes up. */
+    /* Importance, where the session is being watched. The quadrant is set by
+     * dragging a card on the board, which the sheet covers. */
     var quad = document.createElement('button');
     quad.type = 'button';
     quad.appendChild(icon('pin'));
@@ -994,7 +981,6 @@
       agents.appendChild(b);
     });
     headTools.appendChild(agents);
-    headTools.appendChild(silent);
     headTools.appendChild(quad);
     var headTools2 = document.createElement('span');
     headTools2.style.cssText = headTools.style.cssText;
@@ -1429,7 +1415,7 @@
         b.classList.add('con-walk', d[0] < 0 ? 'con-walk-prev' : 'con-walk-next');
         b.style.display = 'inline-flex';
         b.style.alignItems = 'center';
-        b.addEventListener('click', function () { walkSession(d[0], false); });
+        b.addEventListener('click', function () { walkSession(d[0]); });
         nav.appendChild(b);
       });
     /* Order ‹ › ⏎ >>o (2026-11-26): the usual loop is 다음 then Enter, so
@@ -1739,6 +1725,8 @@
       },
       cancelQuestionMic: function () { if (stt.target && stt.target.question) sttAbort(); },
       panelShortcut: keysLabel(SHORTCUT_BY_ID['panel-toggle']),
+      prevAnswerShortcut: keysLabel(SHORTCUT_BY_ID['answer-prev']),
+      nextAnswerShortcut: keysLabel(SHORTCUT_BY_ID['answer-next']),
       artifactShortcut: keysLabel(SHORTCUT_BY_ID['artifact-list']),
       requestShortcut: keysLabel(SHORTCUT_BY_ID['request-list']),
       choiceShortcut: keysLabel(SHORTCUT_BY_ID['answer-choices']),
@@ -1771,7 +1759,7 @@
     el = { results: results, agents: agents, activeAgent: activeAgent, peerSlot: peerSlot, qbar: qbar, keys: keys, keysMore: more, clip: clip, picker: picker, endPill: endPill, prevPill: prevPill, prevLabel: prevLabel,
            root: root, strip: strip, railHome: railHome, railSkip: railSkip, title: title, status: status, tail: tail, mic: mic,
            frozen: frozen, input: input, listen: listen, questionMic: questionMic,
-           send: send, next: next, silent: silent, quad: quad, quadNum: quadNum,
+           send: send, next: next, quad: quad, quadNum: quadNum,
            headTools: headTools, headTools2: headTools2, answerBtn: answerBtn, trash: trash, headMore: headMore, headBreak: headBreak,
            queue: queuePanel, qToggle: qToggle, qCount: qCount };
 
@@ -2449,6 +2437,17 @@
     return state.order || [];
   }
 
+  /* A successful bash create can arrive before the first snapshot containing
+   * that pane. Carry the explicit choice through the first render and send,
+   * including the no-drafts rule. A project name ending in _sh proves nothing. */
+  var startingShells = new Map();
+  function openShell(name, focusInput) {
+    var item = fallbackItem(name, 'idle');
+    item.shell = true;
+    startingShells.set(name, item);
+    show(name, focusInput);
+  }
+
   /* Every session, not just the ones the grid's filter left showing. The strip
    * and the number shortcuts mirror the grid on purpose -- they are the grid's
    * own shortcuts -- but a search that inherits a filter set behind a
@@ -2461,8 +2460,10 @@
      * order left the palette offering sessions that had all ended, and Enter
      * on one of those opened a console onto nothing. Only a missing array
      * (nothing published yet) falls back. */
-    if (Array.isArray(all)) return all;
-    return sessionOrder();
+    if (!Array.isArray(all)) all = sessionOrder();
+    if (!startingShells.size) return all;
+    all.forEach(function (item) { startingShells.delete(item.name); });
+    return all.concat(Array.from(startingShells.values()));
   }
 
   /* The board tells us it has new session data; both surfaces take it from
@@ -2484,22 +2485,17 @@
       .then(function (data) {
         if (!data || !data.sessions) return;
         state.order = data.sessions.map(function (s) {
-          var stripped = String(s.name).replace(/^(?:claude|codex)[_-]/, '');
-          var wt = stripped.indexOf('_wt_');
-          return {
-            name: s.name,
+          return Object.assign(fallbackItem(s.name, s.state), {
             path: s.path || '',
-            state: s.state,
-            label: wt === -1 ? stripped : stripped.slice(0, wt),
-            branch: wt === -1 ? null : stripped.slice(wt + 4),
             context_percent: (typeof s.context_percent === 'number') ? s.context_percent : null,
             questions: s.questions > 0 ? s.questions : 0,
+            cxa: s.cxa,
             since: (typeof s.updated_at === 'number') ? s.updated_at : null,
             // Carried over so isShellSession works from this fallback too --
             // it is consulted (via sessionCatalog -> sessionOrder) before the
             // board has published anything, e.g. right after a fresh load.
             shell: s.shell === true,
-          };
+          });
         });
         renderStrip();
       })
@@ -2508,7 +2504,7 @@
 
   /* Measured with every tool laid out: if the name still fits, nothing folds.
    * Synchronous, so the trial layout is never painted. The badge and the pin
-   * key come and go on their own (paintSilentBadge, paintQuadBtn), which is
+   * key come and go on their own (paintQuadBtn), which is
    * why renderStrip runs this right after them. */
   function fitHead() {
     if (!el.title || !el.headMore) return;
@@ -2546,30 +2542,18 @@
     el.headMore.setAttribute('aria-label', el.headMore.title);
   }
 
-  /* Pinned is server state the board re-reads on a timer, so this is checked on
-   * every render rather than once when the console opens. */
-  function paintSilentBadge() {
-    if (!el.silent) return;
-    var pinned = window.ctbPinned;
-    if (!state.session || !Array.isArray(pinned)) {
-      el.silent.style.display = 'none';
-      return;
-    }
-    el.silent.style.display = pinned.indexOf(state.session) === -1 ? 'inline' : 'none';
-  }
-
-  /* The pin button says which quadrant the open session is in -- or that it is
-   * in none, which is the same thing as "no completion alert for this one". */
+  /* The pin button says which quadrant the open session is in, or that it is
+   * in none. Alerts go out either way. */
   function paintQuadBtn() {
     if (!el.quad) return;
     if (!state.session) { el.quad.style.display = 'none'; return; }
     el.quad.style.display = '';
     var qid = (window.ctbQuadOf || {})[state.session] || null;
-    var label = qid ? QUAD_LABELS[qid] || qid : '알림 없음';
+    var label = qid ? QUAD_LABELS[qid] || qid : '핀 없음';
     el.quad.setAttribute('data-quad', qid || '');
     if (el.quadNum) el.quadNum.textContent = qid ? qid.slice(1) : '';
-    el.quad.title = '중요도 / 알림 — 현재: ' + label;
-    el.quad.setAttribute('aria-label', '중요도 및 알림 설정, 현재 ' + label);
+    el.quad.title = '중요도 — 현재: ' + label;
+    el.quad.setAttribute('aria-label', '중요도 설정, 현재 ' + label);
   }
 
   function quadMenuOpen() {
@@ -2609,7 +2593,7 @@
       setStatus('이 화면에서는 중요도를 바꿀 수 없습니다', 'var(--con-err)');
       return;
     }
-    var label = qid ? (QUAD_LABELS[qid] || qid) : '알림 없음';
+    var label = qid ? (QUAD_LABELS[qid] || qid) : '핀 없음';
     /* The write is a queued read-modify-write behind an optimistic paint, so
      * the answer can arrive seconds later -- by which time the console may be
      * showing a different session. A result belongs to the session it was
@@ -2664,7 +2648,7 @@
       { qid: 'Q2', text: QUAD_LABELS.Q2 },
       { qid: 'Q3', text: QUAD_LABELS.Q3 },
       { qid: 'Q4', text: QUAD_LABELS.Q4 },
-      { qid: null, text: '🔕 알림 끄기 (핀 해제)' },
+      { qid: null, text: '핀 해제' },
     ];
     rows.forEach(function (r) {
       var b = document.createElement('button');
@@ -2920,6 +2904,8 @@
    * exists. */
   function paintChipName(chip, item) {
     var who = item.branch ? item.label + ' 워크트리 ' + item.branch : item.label;
+    var restart = paintCxaBadge(chip, item);
+    if (restart) who += ', ' + restart;
     chip.setAttribute('data-who', who + ' ' + agentLabel(item));
     var known = typeof item.context_percent === 'number' && isFinite(item.context_percent);
     if (known) chip.setAttribute('data-ctx', String(item.context_percent));
@@ -3079,6 +3065,7 @@
       if (dot) paintDot(dot, item.state);
       if (lab) paintStateLabel(lab, item.state);
       if (ctxSlot) paintCtxSlot(ctxSlot, item.context_percent);
+      syncAgentTag(chip, item);
       paintChipName(chip, item);
       paintChipQueue(chip);
       chip.setAttribute('data-chip-state', item.state);
@@ -3157,6 +3144,7 @@
    * the board dropping it from the list, or its own pane answering 404 --
    * decides nothing: both paths end here. */
   function markChipGone(chip) {
+    paintCxaBadge(chip, null);
     chip.setAttribute('data-gone', '');
     chip.style.opacity = '0.55';
     chip.removeAttribute('data-busy');
@@ -3180,12 +3168,13 @@
     paintChipState(chip, '\uc885\ub8cc\ub428');
   }
 
-  /* The display name for a session the catalogue no longer carries: the same
-   * trimming the board does, done here because there is nothing left to ask. */
-  function shortLabel(name) {
+  /* Keep the board's project and worktree labels before the first snapshot
+   * and when an open session is no longer in the catalogue. */
+  function fallbackItem(name, st) {
     var stripped = String(name).replace(/^(?:claude|codex)[_-]/, '');
     var wt = stripped.indexOf('_wt_');
-    return wt === -1 ? stripped : stripped.slice(0, wt);
+    return { name: name, state: st, label: wt === -1 ? stripped : stripped.slice(0, wt),
+             branch: wt === -1 ? null : stripped.slice(wt + 4) };
   }
 
   function makeChip(item, index) {
@@ -3397,7 +3386,6 @@
 
   function renderStrip() {
     paintAgents();
-    paintSilentBadge();
     paintQuadBtn();
     fitHead();
     renderQueue();
@@ -3442,9 +3430,7 @@
       for (var k = 0; k < all.length; k++) {
         if (all[k].name === state.session) { live = all[k]; break; }
       }
-      var chip = makeChip(live || { name: state.session,
-                                    label: shortLabel(state.session),
-                                    branch: null, state: 'idle' }, -1);
+      var chip = makeChip(live || fallbackItem(state.session, 'idle'), -1);
       if (!live) markChipGone(chip);
       el.strip.appendChild(chip);
       current = chip;
@@ -3551,14 +3537,14 @@
     /* The board republishes on every update; rebuilding rows that did not
      * change would churn the DOM several times a second for nothing. */
     var key = JSON.stringify([names, names.map(function (n) {
-      return [map[n] ? map[n].state : '', quadOf[n] || ''];
+      return [map[n] ? map[n].state : '', !!(map[n] && map[n].shell), quadOf[n] || ''];
     }), state.session, !!queued[state.session], canWrite, dead]);
     if (key === cq.painted && wasOpen) return;
     cq.painted = key;
 
     el.queue.textContent = '';
     names.forEach(function (name, i) {
-      var item = map[name] || { name: name, label: shortLabel(name), branch: null, state: 'unknown' };
+      var item = map[name] || fallbackItem(name, 'unknown');
       var row = document.createElement('div');
       row.className = 'con-qrow';
       row.setAttribute('role', 'listitem');
@@ -4118,6 +4104,10 @@
       return e.repeat || el.results.findQuestions();
     }
     if (state.session && e.ctrlKey && !e.metaKey && el.results) {
+      if (e.shiftKey && (e.code === 'Comma' || e.key === ',' || e.key === '<')) {
+        hideHints();
+        return e.repeat || el.results.toggleReader();
+      }
       var period = e.code === 'Period' || e.key === '.' || (e.shiftKey && e.key === '>');
       var slash = e.code === 'Slash' || e.key === '/' || (e.shiftKey && e.key === '?');
       if (period || slash) {
@@ -4149,15 +4139,23 @@
       bounceSession();
       return true;
     }
+    var dir = e.code === 'BracketLeft' || e.key === '[' || e.key === '{' ? -1
+            : e.code === 'BracketRight' || e.key === ']' || e.key === '}' ? 1 : 0;
+    // Literal Control also on macOS. With Shift the brackets only ever step
+    // through answers. While those load, or in the full terminal, they do nothing.
+    if (dir && e.shiftKey) {
+      if (!e.ctrlKey || e.metaKey) return false;
+      if (state.session && el.results) el.results.stepAnswer(dir);
+      hideHints();
+      return true;
+    }
     if (!accel) return false;
     if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
       showHints();
       return false;
     }
-    var dir = e.code === 'BracketLeft' || e.key === '[' || e.key === '{' ? -1
-            : e.code === 'BracketRight' || e.key === ']' || e.key === '}' ? 1 : 0;
     if (dir) {
-      walkSession(dir, e.shiftKey);
+      walkSession(dir);
       return true;
     }
     if (backslash && !e.shiftKey) {
@@ -4193,10 +4191,7 @@
   });
 
   /* Ctrl/Cmd+[ walks UP the rail one session at a time and Ctrl/Cmd+] walks
-   * DOWN, from wherever the open one sits, wrapping at either end. With Shift
-   * held ({ and }) the walk visits only the 긴급+중요 (Q1) sessions: the ones
-   * worth taking first, without stepping over the rest by hand. From a
-   * session that is not Q1 it goes to the nearest Q1 in that direction.
+   * DOWN, from wherever the open one sits, wrapping at either end.
    *
    * The digits are for jumping to a session you can see; this is for working
    * through them. The board sorts what needs attention to the top, so with
@@ -4210,29 +4205,18 @@
    *
    * Alt is bound as well: Cmd+[ and Cmd+] are history back/forward on a Mac
    * and a browser may take them before the page does. */
-  function stepSession(dir, urgentOnly) {
+  function stepSession(dir) {
     var list = hintOrder || sessionOrder();
     var n = list.length;
     if (!n) return null;
-    var quadOf = window.ctbQuadOf || {};
-    /* urgentOnly is normally the Shift-held boolean the bracket walk passes,
-     * but a caller that wants a different filter -- "not working", say --
-     * hands in a predicate instead. Same parameter, so every other walk (the
-     * digit hints, the frozen-order rule) stays shared code. */
-    var ok = typeof urgentOnly === 'function' ? urgentOnly
-      : function (it) { return !urgentOnly || quadOf[it.name] === 'Q1'; };
     var here = -1;
     for (var i = 0; i < n; i++) {
       if (list[i].name === state.session) { here = i; break; }
     }
     /* Nothing open: the walk begins at the far end of its direction. */
     var idx = here === -1 ? (dir < 0 ? n : -1) : here;
-    for (var step = 1; step <= n; step++) {
-      var j = (idx + dir * step + n * step) % n;
-      if (j === here) break;
-      if (ok(list[j])) return list[j];
-    }
-    return null;
+    var next = (idx + dir + n) % n;
+    return next === here ? null : list[next];
   }
 
   /* Page the tail by a screenful, for a keyboard on an iPad or a phone where
@@ -4263,8 +4247,7 @@
     return true;
   }
 
-  /* Cmd/Ctrl+Shift+Up / Down. Not the bracket keys: those already walk the
-   * session rail, and Shift there means "urgent and important only". */
+  /* Cmd/Ctrl+Shift+Up / Down page the terminal output. */
   document.addEventListener('keydown', function (e) {
     if (!state.session || e.defaultPrevented || keysTaken()) return;
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
@@ -4282,8 +4265,8 @@
   });
 
   /* One step along the rail: the bracket keys and the input row's ‹ ›. */
-  function walkSession(dir, urgentOnly) {
-    var item = stepSession(dir, urgentOnly);
+  function walkSession(dir) {
+    var item = stepSession(dir);
     if (!item || (hintOrder && !inCatalog(item.name))) return;
     if (item.name === state.session) return;
     /* Closed console in the VSCode webview: the same rule the digits follow --
@@ -4475,6 +4458,7 @@
   }
 
   function dropFromOrders(name) {
+    startingShells.delete(name);
     var keep = function (it) { return it.name !== name; };
     if (Array.isArray(window.ctbSessionOrder)) window.ctbSessionOrder = window.ctbSessionOrder.filter(keep);
     if (Array.isArray(window.ctbSessionAll)) window.ctbSessionAll = window.ctbSessionAll.filter(keep);
@@ -4611,7 +4595,8 @@
       }).then(function (r) {
         closing = false;
         if (r.status === 200 && r.body.session) {
-          show(r.body.session, true);
+          if (r.body.shell) openShell(r.body.session, true);
+          else show(r.body.session, true);
           setStatus('복원됨 · ' + r.body.session, 'var(--con-ok)');
         } else if (r.status === 404) {
           setStatus('복원할 세션이 없습니다', 'var(--con-warn)');
@@ -4800,6 +4785,10 @@
   /* Pure, so it can be tested without a DOM. */
   function matchSessions(list, query) {
     var q = String(query || '').trim().toLowerCase();
+    if (q.indexOf('cxa:') === 0) {
+      list = list.filter(cxaLabel);
+      q = q.slice(4).trimStart();
+    }
     var agent = /^(codex|claude|bash)(?:\s+|:\s*)/.exec(q);
     if (agent) {
       list = list.filter(function (item) { return agentLabel(item).toLowerCase() === agent[1]; });
@@ -4906,7 +4895,7 @@
     input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-controls', 'ctb-search-list');
     input.placeholder = '세션 검색';
-    input.title = '모델별 검색 · codex:세션명 / claude:세션명';
+    input.title = '세션 검색 · codex:세션명 / claude:세션명 / bash:세션명 · 계정 전환 전 시작한 세션 cxa:';
     input.style.cssText = [
       'width:100%', 'box-sizing:border-box', 'padding:12px 14px',
       'background:var(--con-well)', 'color:var(--con-text)', 'border:0',
@@ -4959,7 +4948,7 @@
     search.list = list;
   }
 
-  function openSearch() {
+  function openSearch(initial) {
     /* The palette owns the keyboard while it is up, and closing it hands
      * focus to the prompt box. A menu left open underneath would then take
      * Enter as "send the draft" rather than "choose this quadrant". */
@@ -4981,7 +4970,7 @@
     search.sel = null;
     searchNote('');
     search.root.style.display = 'flex';
-    search.input.value = '';
+    search.input.value = typeof initial === 'string' ? initial : '';
     search.cursor = 0;
     renderResults();
     search.input.focus();
@@ -5047,7 +5036,12 @@
     for (var j = 0; j < live.length; j++) {
       if (!have[live[j].name]) search.catalog.push(live[j]);
     }
-    return search.catalog;
+    // Keep the frozen order but evaluate the filters against live processes.
+    var latest = catalogMap();
+    return search.catalog.map(function (item) {
+      var now = latest[item.name];
+      return Object.assign({}, item, {cxa:now && now.cxa, shell:now ? now.shell : item.shell});
+    });
   }
 
   /* The current state of every session, by name. Built once per render
@@ -5144,6 +5138,8 @@
   function paintRowWho(row, item) {
     var who = item.branch ? item.label + ' \uc6cc\ud06c\ud2b8\ub9ac ' + item.branch : item.label;
     who += ' ' + agentLabel(item);
+    var restart = paintCxaBadge(row, item);
+    if (restart) who += ', ' + restart;
     if (item.name === state.session) who += ', \ud604\uc7ac \uc5f4\ub9b0 \uc138\uc158';
     row.setAttribute('data-who', who);
   }
@@ -5152,6 +5148,7 @@
    * are pointing at must not vanish as you reach for it, and a list that
    * shortens under the cursor moves every choice below it. */
   function markRowGone(row) {
+    paintCxaBadge(row, null);
     row.setAttribute('data-gone', '');
     row.style.opacity = '0.45';
     var dot = row.querySelector('.ctb-sdot');
@@ -5238,6 +5235,11 @@
    * you are pointing at must not vanish as you reach for it. */
   function syncPalette(flash) {
     if (!searchOpen() || !search.catalog) return;
+    var map = catalogMap();
+    if (/^\s*cxa:/i.test(search.input.value) && search.hits.some(function (s) { return !cxaLabel(map[s.name]); })) {
+      renderResults();
+      return;
+    }
     /* Membership first. Patching rows cannot show a session that has no row,
      * so a palette opened before the board had data sat on "일치하는 세션
      * 없음" until the user typed another letter -- the arrival of the very
@@ -5246,7 +5248,6 @@
      * is redrawn, which keeps every existing row where it was and keeps the
      * selection, because the selection is a name. */
     appendNewRows();
-    var map = catalogMap();
     var rows = search.list.querySelectorAll('[data-search-session]');
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
@@ -5259,7 +5260,8 @@
       row.style.opacity = '';
       if (dot) paintDot(dot, live.state);
       if (lab) paintStateLabel(lab, live.state);
-      /* The row keeps the name it was drawn with; only the word changes. */
+      syncAgentTag(row, live, 18);
+      paintRowWho(row, live);
       paintRowState(row, stateText(live.state));
       if (flash && flash[name]) flashElement(row, live.state);
     }
@@ -6068,8 +6070,30 @@
   }
 
   function agentLabel(item) {
-    if (item.shell) return 'bash';
+    if (item.shell || (item.shell === undefined && isShellSession(item.name))) return 'bash';
     return isCodexSession(item.name) ? 'Codex' : 'Claude';
+  }
+
+  function cxaLabel(item) {
+    if (!item || item.shell || !isCodexSession(item.name)) return '';
+    return item.cxa === 'stale' ? '재시작 필요' : item.cxa === 'pending' ? '재시작 대기' : '';
+  }
+
+  function paintCxaBadge(host, item) {
+    var label = cxaLabel(item), badge = host.querySelector('[data-cxa-badge]');
+    if (!label) {
+      if (badge) badge.remove();
+      return '';
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.setAttribute('data-cxa-badge', '');
+      badge.style.cssText = 'font:650 11px system-ui;color:var(--con-warn);flex:none';
+      host.querySelector('.con-agent-tag').after(badge);
+    }
+    badge.textContent = host.hasAttribute('data-switch-session') ? (item.cxa === 'pending' ? '…' : '↻') : label;
+    badge.title = label + ' · 계정 전환 전 시작 · !cxa status로 확인';
+    return label;
   }
 
   function agentTag(item, size) {
@@ -6078,16 +6102,18 @@
     tag.className = 'con-agent-tag';
     tag.setAttribute('data-agent-tag', label.toLowerCase());
     tag.title = label;
-    if (item.shell) tag.textContent = label;
-    else {
-      tag.setAttribute('role', 'img');
-      tag.setAttribute('aria-label', label);
-      tag.appendChild(icon(label.toLowerCase(), size || 16));
-    }
+    tag.setAttribute('role', 'img');
+    tag.setAttribute('aria-label', label);
+    tag.appendChild(icon(label.toLowerCase(), size || 16));
     return tag;
   }
 
-  function currentAgent() { return isCodexSession(state.session) ? 'codex' : 'claude'; }
+  function syncAgentTag(host, item, size) {
+    var tag = host.querySelector('.con-agent-tag');
+    if (tag && tag.title !== agentLabel(item)) tag.replaceWith(agentTag(item, size));
+  }
+
+  function currentAgent() { return agentLabel({name:state.session}).toLowerCase(); }
 
   var openingPeer = null;
   function paintAgents() {
@@ -6099,7 +6125,11 @@
       el.activeAgent.setAttribute('data-active-agent', current.toLowerCase());
       el.activeAgent.setAttribute('data-agent-label', current);
       el.activeAgent.setAttribute('aria-label', '현재 ' + current + ' 세션');
-      el.activeAgent.replaceChildren(current === 'bash' ? current : icon(current.toLowerCase(), 23));
+      el.activeAgent.replaceChildren(icon(current.toLowerCase(), 23));
+      paintAnswerBtn(state.session);
+      el.input.placeholder = current === 'bash'
+        ? 'bash 명령 · 에이전트 없이 실행 (Enter 전송)'
+        : '지시 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
     }
     var on = /^(codex|claude)_/.test(state.session) && !(here && here.shell);
     el.agents.style.display = on ? 'flex' : 'none';
@@ -6986,6 +7016,7 @@
    * poll kept a capture-pane request going out every two seconds for it. Say
    * what happened and stop; the strip is still there to switch away with. */
   function sessionGone() {
+    startingShells.delete(state.session);
     stopPolling();
     closeFind();
     /* The pane is replaced by a sentence; hits into it point at nothing. */
@@ -7537,7 +7568,7 @@
   }
 
   function gotoPrevPrompt() {
-    if (el.results && el.results.previous()) return;
+    if (el.results && el.results.stepAnswer(-1)) return;
     if (!state.session || !state.lines) return;
     /* Already loading towards one. A second press would bump walkAsk and
      * cancel the search it is waiting on. */
@@ -8967,6 +8998,11 @@
           }
           pollTail();
         } else if (r.status === 409) {
+          if (!shell && r.body.reason === 'awaiting_choice' && state.session === sent && el.results) {
+            el.results.choiceRefused();
+            say('선택 대기 중 · 답할 질문 또는 전체 보기에서 선택하세요', 'var(--con-warn)');
+            return;
+          }
           /* A plain session refused for sitting at a shell (Claude exited,
            * crashed, or was never started) is not a dead end -- the text can
            * still go in as a shell command, the same way shell=True would
@@ -9378,13 +9414,6 @@
     /* Folded again for each session: opened, the tools are what cut the name. */
     state.headOpen = false;
     fitHead();
-    /* The one visible sign that a send here goes to bash, not Claude --
-     * everything else about the box (Enter to send, Shift+Enter for a
-     * newline) is unchanged. */
-    paintAnswerBtn(name);
-    el.input.placeholder = isShellSession(name)
-      ? 'bash 명령 · 에이전트 없이 실행 (Enter 전송)'
-      : '지시 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
     /* The last pane this console painted for the session, if there is one,
      * goes up at once -- a switch between two sessions should feel like
      * turning a page, not like a first load. The poll that starts below
@@ -10207,15 +10236,17 @@
 
   window.ctbConsole = {
     open: show,
+    openShell: openShell,
     agentLabel: agentLabel,
+    cxaLabel: cxaLabel,
     currentAgent: currentAgent,
     close: hide,
     /* The board's F / Ctrl+F: the palette is the board's search too. */
-    openPalette: function () {
+    openPalette: function (initial) {
       if (searchOpen()) { search.input.focus(); search.input.select(); return; }
       hideHints();
       fetchOrder();
-      openSearch();
+      openSearch(initial);
     },
     paletteOpen: searchOpen,
     /* The dashboard's own shortcuts sit behind this sheet; they ask. */

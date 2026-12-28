@@ -54,7 +54,7 @@ def current(p):
     ("requests", "Control+Backslash"),
     ("history-search", "Control+["),
     ("splitter", "Alt+2"),
-    ("side-tab", "Control+Shift+]"),
+    ("side-tab", "Alt+]"),
 ])
 def test_session_navigation_works_after_focus_moves(page, focus, chord):
     p = page
@@ -77,7 +77,7 @@ def test_session_navigation_works_after_focus_moves(page, focus, chord):
     assert p.evaluate("document.activeElement.closest('#ctb-reader,#ctb-request-dock,#ctb-artifacts,"
                       "#ctb-artifacts-grip') !== null")
     target = {"Control+3": order[2], "Control+]": order[1], "Control+Backslash": order[1],
-              "Control+[": order[-1], "Alt+2": order[1], "Control+Shift+]": "codex_lab2"}[chord]
+              "Control+[": order[-1], "Alt+2": order[1], "Alt+]": order[1]}[chord]
     p.keyboard.press(chord)
     assert current(p) == target, (focus, chord, current(p), order)
     assert p.input_value(INPUT) == ""
@@ -86,6 +86,23 @@ def test_session_navigation_works_after_focus_moves(page, focus, chord):
     p.keyboard.press("Control+Tab")
     assert current(p) == "claude_alpha"
     assert p.input_value(INPUT) == "원래 세션 초안"
+
+
+def test_shift_brackets_never_change_the_session(page):
+    p = page
+    p.focus("#ctb-tab-artifacts")
+    for key in ("Control+Shift+]", "Control+Shift+["):
+        p.keyboard.press(key)
+        assert current(p) == "claude_alpha"
+    p.click("[data-read-toggle]")
+    assert not p.is_visible(READER)
+    for key in ("Control+Shift+]", "Control+Shift+[", "Alt+Shift+]", "Alt+Shift+["):
+        p.keyboard.press(key)
+        assert current(p) == "claude_alpha", key
+    # Nor open one from the board.
+    p.evaluate("window.ctbConsole.close()")
+    p.keyboard.press("Control+Shift+]")
+    assert not current(p)
 
 
 def test_peer_shortcut_switches_agent_in_place_with_independent_drafts(page):
@@ -266,12 +283,18 @@ def test_shortcuts_are_discoverable_in_tooltip_and_help(page):
     switch = p.locator('[data-switch-agent="codex"]')
     assert "Ctrl+Shift+Tab" in switch.get_attribute("title")
     assert switch.get_attribute("aria-keyshortcuts") == "Control+Shift+Tab Alt+Shift+\\"
+    for direction, key in (("prev", "["), ("next", "]")):
+        button = p.locator(f"[data-read-{direction}]")
+        assert "Ctrl+Shift+" + key in button.get_attribute("title")
+        assert button.get_attribute("aria-keyshortcuts") == "Control+Shift+" + key
     p.focus(READER)
     p.keyboard.press("Shift+?")
     p.wait_for_selector('text=같은 폴더에서 Codex ↔ Claude 전환')
     assert "Ctrl+Shift+Tab" in p.inner_text("#con-help-panel")
     assert "Alt+Shift+\\" in p.inner_text("#con-help-panel")
     assert "Ctrl+/" in p.inner_text("#con-help-panel")
+    assert "Ctrl+Shift+[" in p.inner_text("#con-help-panel")
+    assert "Ctrl+Shift+]" in p.inner_text("#con-help-panel")
     p.keyboard.press("Control+/")
     assert not p.is_visible("#ctb-questions")
     p.keyboard.press("Control+Shift+Tab")

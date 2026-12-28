@@ -4,23 +4,38 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from typing import BinaryIO
 
 from .answer_source import AnswerError
 
 logger = logging.getLogger(__name__)
 MAX_FILE = 16 * 1024 * 1024
+MAX_PDF = 100 * 1024 * 1024
 MAX_STORED = 128 * 1024 * 1024
 KEEP = 12
 
 
-def _blob_id(data: bytes) -> str:
+def preview_limit(path: str | Path) -> int:
+    return MAX_PDF if Path(path).suffix.lower() == ".pdf" else MAX_FILE
+
+
+def _blob_id(data: bytes | BinaryIO) -> str:
     # Same identifier as 'git hash-object', so Git and observed versions
     # (including the current file) need only appear once in the selector.
-    return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    size = len(data) if isinstance(data, bytes) else os.fstat(data.fileno()).st_size
+    digest = hashlib.sha1(f"blob {size}\0".encode())
+    if isinstance(data, bytes):
+        digest.update(data)
+    else:
+        while size and (block := data.read(min(size, 1 << 20))):
+            digest.update(block)
+            size -= len(block)
+    return digest.hexdigest()
 
 
 def _database(state_dir: str):
@@ -83,10 +98,13 @@ def _commits(root: Path, path: str):
                 yield commit, int(stamp), fields[3].decode("ascii")
 
 
-def versions(root: Path, state_dir: str, item: str, path: str, current: bytes) -> list:
-    seen = {_blob_id(current)}
+def versions(root: Path, state_dir: str, item: str, path: str, current: bytes | BinaryIO) -> list:
+    commits = list(_commits(root, path))
+    # Large PDFs cannot be in the snapshot cache. Only scan one when
+    # Git actually has a version of that file to compare against.
+    seen = {_blob_id(current)} if commits or isinstance(current, bytes) else set()
     out = []
-    for commit, stamp, blob in _commits(root, path):
+    for commit, stamp, blob in commits:
         if blob not in seen:
             seen.add(blob)
             out.append({"id": "git-" + commit, "source": "git", "modified": stamp})
@@ -116,8 +134,9 @@ def read_revision(root: Path, state_dir: str, item: str, path: str, revision: st
             if "git-" + commit != revision:
                 continue
             try:
-                if int(_git(root, "cat-file", "-s", blob)) > MAX_FILE:
-                    raise AnswerError(413, "이 버전은 미리보기 용량을 초과합니다")
+                limit = preview_limit(path)
+                if int(_git(root, "cat-file", "-s", blob)) > limit:
+                    raise AnswerError(413, f"이 버전은 미리보기 한도인 {limit >> 20} MiB를 초과합니다.")
                 return _git(root, "cat-file", "blob", blob)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise AnswerError(404, "커밋에서 파일을 읽지 못했습니다") from exc

@@ -49,13 +49,17 @@ from . import question_store as _question_store
 from . import question_context as _question_context
 from . import question_handoff as _question_handoff
 from . import session_models as _session_models
+from . import claude_menu as _claude_menu, claude_picker as _claude_picker, terminal_prompt as _terminal_prompt
+from . import codex_approval as _codex_approval
+from . import codex_menu as _codex_menu
 from . import session_choices as _session_choices
 from . import visualize as _visualize
 from . import ten_seconds as _ten_seconds
 from .math_source import read_blocks as _read_math_blocks
 from . import claude_hook
 from .claude_hook import published as published_completions
-from .codex_state import (HookState, answering_questions, combine, hook_state_path,
+from .cxa_status import dashboard as _cxa_warnings
+from .codex_state import (HookState, answering_questions, combine, command_approval, hook_state_path, menu_footer,
                           new_queued_prompt, queued_questions, read_hook_state, title_state)
 from .sessions import agent_of, get_all_claude_sessions, get_session_path, get_sessions_activity
 from .context_usage import load_context_by_tmux_session
@@ -863,19 +867,15 @@ def _push_unsent_drafts(session_list: list) -> None:
     words they never wrote. box_is_ghost() tells the two apart by the dim
     attribute the suggestion is drawn with.
 
-    Pinned sessions only, and never raising, for the same reasons as
-    _push_completions.
+    Every session, and never raising, for the same reasons as _push_completions.
     """
     try:
-        pinned = pinned_session_names()
-        if not pinned:
-            return
         now = time.time()
         for entry in session_list:
             name = entry.get("name")
             # A shell session's box can hold a secret mid-typing; it is never
             # screen-scraped (see _poll_sessions) and must not be nagged about.
-            if name not in pinned or entry.get("shell"):
+            if entry.get("shell"):
                 continue
             box = _box_draft(name)
             if not box or box[1]:      # empty box, or a suggestion nobody typed
@@ -908,15 +908,12 @@ def _push_unsent_drafts(session_list: list) -> None:
 def _push_completions(session_list: list) -> None:
     """Push a finished session to every subscribed phone.
 
-    Pinned sessions only, matching the in-page alerts: with 71 sessions, pushing
-    all of them would make the lock screen useless. Nothing here may raise --
-    polling drives the whole UI, and a push service having a bad day must not
-    take it down with it.
+    Every session, pinned or not, matching the in-page alerts: the user works
+    through them in queue order, so a silent one is a missed one. Nothing here
+    may raise -- polling drives the whole UI, and a push service having a bad
+    day must not take it down with it.
     """
     try:
-        pinned = pinned_session_names()
-        if not pinned:
-            return
         for entry in session_list:
             name = entry.get("name")
             completed_at = entry.get("completed_at")
@@ -924,7 +921,7 @@ def _push_completions(session_list: list) -> None:
             # runs _probe_session at all -- and a push would risk carrying
             # typed text anyway, so it is excluded on principle, not just
             # because completed_at is always unset here.
-            if not completed_at or name not in pinned or entry.get("shell"):
+            if not completed_at or entry.get("shell"):
                 continue
             # While Codex streams its final answer it draws no status line, so
             # a screen-read card says IDLE and "done" would go out mid-turn,
@@ -950,6 +947,9 @@ def _push_completions(session_list: list) -> None:
                 continue
             _pushed_completions[name] = completed_at
             _save_pushed_completions()
+            if entry.get("waiting_id"):
+                # Stopped to ask, not finished. _push_waiting announced it.
+                continue
             short = re.sub(r"^(?:claude|codex)_", "", name)
             # Logged either way: this path has failed silently in several
             # different ways, and "did a push go out" should not need a phone
@@ -1005,17 +1005,16 @@ _pushed_questions: Dict[str, int] = _load_pushed_questions()
 
 
 def _push_questions(session_list: list) -> None:
-    """Push when a pinned Codex session's queued questions appear or increase.
+    """Push when a Codex session's queued questions appear or increase.
 
     A steady count is not repeated; a fall (answered) is remembered, so the next
     rise pushes again. Never raises, like _push_completions.
     """
     try:
-        pinned = pinned_session_names()
         changed = False
         for entry in session_list:
             name = entry.get("name")
-            if "questions" not in entry or name not in pinned:
+            if "questions" not in entry:
                 continue
             n = entry["questions"]
             last = _pushed_questions.get(name, 0)
@@ -1038,6 +1037,88 @@ def _push_questions(session_list: list) -> None:
         logger.warning("Question push failed: %s", e)
 
 
+def _waiting_request(name: str) -> tuple | None:
+    """(id, summary) of what a waiting session asks, None if nobody was asked.
+
+    A menu the person opened (/model, /usage, Codex's answer view) also reads as
+    waiting, and ringing their phone about their own menu is noise. Codex's
+    queued questions have their own push.
+    """
+    agent = agent_of(name)
+    screen = _state_analyzer.get_screen_content(name, use_cache=True) or ""
+    lines = screen.rstrip().split("\n")
+    prompt = _terminal_prompt.parse(agent, screen)
+    if agent == "codex":
+        menu = _codex_menu.parse(screen)
+        if menu and (menu["kind"] != "other" or (menu_footer(lines) or ("", ""))[1] == "select"):
+            return None
+        if not prompt and (approval := command_approval(lines)):
+            text = approval.command or approval.reason
+            return _turns._hash("approval", text), text or "실행 승인을 기다립니다"
+        if not prompt and (answering_questions(lines) or queued_questions(lines)):
+            return None
+    elif _claude_menu.confirmation(screen) or _claude_menu.parse(screen):
+        return None
+    elif frame := _claude_picker.frame(screen):
+        # Ticks change while it is being answered. Its headers do not.
+        picker = _claude_picker.parse(screen)
+        title = " ".join(row.removeprefix("│ ") for row in picker.title) if picker else ""
+        return _turns._hash("ask", re.sub("[☐☒✔\\s]", "", frame.tabs)), title or "질문이 답을 기다립니다"
+    if prompt:
+        body = prompt.text.replace(prompt.title, "", 1) if prompt.title else prompt.text
+        return _turns._hash(prompt.identity), f"{prompt.title}\n{_one_line(body, 200)}".strip()
+    return "other", "터미널에서 입력을 기다립니다"
+
+
+# What each waiting session was last announced for: [id, last time it was seen].
+# On disk like the two records above, so a restart does not ring again.
+_PUSHED_WAITING_PATH = os.path.join(_STATE_DIR, "pushed-waiting.json")
+# One misread poll in the middle of a wait is not a new request.
+_WAITING_GAP_S = 15.0
+
+
+def _load_pushed_waiting() -> Dict[str, list]:
+    try:
+        with open(_PUSHED_WAITING_PATH) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, list) and len(v) == 2
+            and isinstance(v[0], str) and isinstance(v[1], (int, float))}
+
+
+_pushed_waiting: Dict[str, list] = _load_pushed_waiting()
+
+
+def _push_waiting(session_list: list) -> None:
+    """Push once when any session starts waiting for the user. Never raises."""
+    try:
+        now = time.time()
+        changed = False
+        for entry in session_list:
+            name, uid = entry.get("name"), entry.get("waiting_id")
+            seen = _pushed_waiting.get(name)
+            if not uid:
+                if seen and now - seen[1] >= _WAITING_GAP_S:
+                    del _pushed_waiting[name]
+                    changed = True
+                continue
+            if seen and seen[0] == uid:
+                seen[1] = now
+                continue
+            _pushed_waiting[name] = [uid, now]
+            changed = True
+            short = re.sub(r"^(?:claude|codex)_", "", name)
+            delivered = push.notify(name, entry.get("waiting_text") or "", title=f"❓ {short} · 응답 대기")
+            logger.info("Waiting push for %s: delivered to %d subscriber(s)", name, delivered)
+        if changed:
+            _atomic_json_write(_PUSHED_WAITING_PATH, _pushed_waiting)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Waiting push failed: %s", e)
+
+
 def _content_hash(session_list: list) -> str:
     """What the stream compares to decide a push is worth sending.
 
@@ -1052,7 +1133,7 @@ def _content_hash(session_list: list) -> str:
          s.get("context_percent"), s.get("last_prompt", ""), s.get("work_context", ""),
          s.get("recap", ""), s.get("progress"), s.get("last_reply", ""),
          s.get("pending_count"), s.get("working_since"), s.get("state_source"),
-         s.get("questions", 0), s.get("path"), s.get("shell"))
+         s.get("questions", 0), s.get("waiting_id"), s.get("path"), s.get("shell"), s.get("cxa"))
         for s in session_list
     ], sort_keys=True)
     return hashlib.md5(content_key.encode()).hexdigest()[:8]
@@ -1107,7 +1188,9 @@ def _poll_sessions() -> Dict[str, Any]:
 
     # Parallel probe: ~1-2s instead of ~30s for 26 sessions
     with ThreadPoolExecutor(max_workers=8) as pool:
+        report = pool.submit(_cxa_warnings) if any(agent_of(n) == "codex" for n in probeable) else None
         probed = dict(zip(probeable, pool.map(_probe_session, probeable)))
+        cxa = report.result() if report else {}
 
     # Blank, idle placeholder for a shell session -- same tuple shape as
     # _probe_session so the loop below treats every session uniformly. Built
@@ -1178,7 +1261,7 @@ def _poll_sessions() -> Dict[str, Any]:
             "working_since": working_since,       # epoch float when WORKING started, null otherwise
             "last_activity": activity_map.get(name, 0),  # tmux session_activity epoch (staleness filter)
             "shell": name in shell_names,  # bash-only session -- never screen-scraped
-            "agent": agent_of(name),       # "claude" | "codex" -- picks rules and the card badge
+            "agent": "bash" if name in shell_names else agent_of(name),
             "state_source": state_source,  # "screen" | "hook" | "title" -- how the state was read
             # How completed_at came about. A Codex completion is pushed (here and by
             # the Telegram monitor) only from a "hook" or a "title"-observed stretch:
@@ -1189,10 +1272,20 @@ def _poll_sessions() -> Dict[str, Any]:
             "completion_note": (_completion_notes.get(name, "")
                                 if _completion_sources.get(name) == "hook" else ""),
         }
-        if entry["agent"] == "codex" and name not in shell_names:
+        if entry["agent"] == "codex":
             entry["questions"] = _codex_questions(name)
+            if name in cxa:
+                entry["cxa"] = cxa[name]
+        if state_val == SessionState.WAITING_INPUT.value and name not in shell_names:
+            request = _waiting_request(name)
+            if request:
+                entry["waiting_id"], entry["waiting_text"] = request
         session_list.append(entry)
 
+    _push_waiting(session_list)
+    # The board polls ids. What is being asked goes to the phone only.
+    for entry in session_list:
+        entry.pop("waiting_text", None)
     _push_completions(session_list)
     _push_questions(session_list)
     _push_unsent_drafts(session_list)
@@ -1207,6 +1300,8 @@ def _poll_sessions() -> Dict[str, Any]:
     # on the next good poll.
     for gone in (set(_pushed_completions) - active_names) if active_names else ():
         del _pushed_completions[gone]
+    for gone in (set(_pushed_waiting) - active_names) if active_names else ():
+        del _pushed_waiting[gone]
     for gone in (set(_pushed_questions) - active_names) if active_names else ():
         del _pushed_questions[gone]
     for gone in set(_screen_idle_since) - active_names:
@@ -1517,10 +1612,12 @@ async def root(request: Request):
     nonce = secrets.token_hex(16)
     # Allow existing inline scripts (tailwind config, main app JS) via 'unsafe-inline'.
     # Alpine uses @alpinejs/csp (eval-free build) so no 'unsafe-eval' needed.
+    # A report's own CSP blocks resource loading. The enclosing page must
+    # also prevent the sandbox from navigating its frame to an external site.
     csp = (
         f"script-src 'self' 'unsafe-inline' 'nonce-{nonce}' "
         "https://cdn.tailwindcss.com https://cdn.jsdelivr.net "
-        "https://fonts.googleapis.com; object-src 'none'"
+        "https://fonts.googleapis.com; object-src 'none'; frame-src 'self'"
     )
     response = templates.TemplateResponse(
         request,
@@ -1933,7 +2030,10 @@ def _shell_command_allowed(cmd: str | None) -> bool:
     if cmd is None:
         return False
     base = cmd.strip().lstrip("-").lower()
-    return is_shell(cmd) or base in _SHELL_PROMPT_ALLOWED_EXTRA
+    # tmux can report the interpreter leading an SSH wrapper's process
+    # group as python3.12 even when it was launched with python3.
+    return (is_shell(cmd) or base in _SHELL_PROMPT_ALLOWED_EXTRA
+            or re.fullmatch(r"python3\.[0-9]+", base) is not None)
 
 
 async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> Dict[str, Any]:
@@ -1970,7 +2070,7 @@ async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> 
     if not _shell_command_allowed(cmd):
         return _refuse(
             "command_not_allowed",
-            f"'{cmd}'는 셸 전송이 허용된 명령이 아닙니다. Claude로 전달될 수 있어 막았습니다.",
+            f"현재 실행 중인 '{cmd}'에는 셸 입력을 보낼 수 없습니다. 터미널에서 직접 입력하세요.",
         )
     # A command on the allow-list can still be Claude itself, sharing a
     # process group with the bash that launched it -- tmux then reports the
@@ -1979,8 +2079,7 @@ async def _shell_prompt(name: str, req: "PromptRequest", client: str | None) -> 
     if await loop.run_in_executor(None, _pane_runs_agent, name):
         return _refuse(
             "claude_running",
-            "이 텍스트는 Claude로 전달될 수 있어 막았습니다. "
-            "bash 프롬프트일 때만 셸 전송을 쓸 수 있습니다.",
+            "이 창에서 Claude 또는 Codex가 실행 중이라 셸 입력을 차단했습니다.",
         )
 
     # A single line only: send_shell_line types exactly what it is given and
@@ -2589,9 +2688,19 @@ async def _private_read(read):
         raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
+def _awaits_input(name: str) -> bool:
+    """The strip's "입력 대기", re-read now so an answered prompt clears at once."""
+    state = _state_analyzer.get_state(name, None, False)
+    if state == SessionState.WAITING_INPUT:
+        return True
+    # A Codex title can announce a prompt whose screen no rule recognizes.
+    return (state != SessionState.WORKING and agent_of(name) == "codex"
+            and title_state(_pane_title(name) or "") == SessionState.WAITING_INPUT)
+
+
 @app.get("/api/sessions/{name}/controls", dependencies=[Depends(require_control_token)])
 async def session_controls(name: str):
-    return await _private_read(lambda: _session_models.describe(name))
+    return await _private_read(lambda: _session_models.describe(name, lambda: _awaits_input(name)))
 
 
 async def _session_action(name, request, action, operation, body):
@@ -2624,9 +2733,25 @@ async def update_session_model(name: str, body: _session_models.ModelChange, req
     return await _session_action(name, request, "model", _session_models.change, body)
 
 
+@app.post("/api/sessions/{name}/model-menu", dependencies=[Depends(require_control_token)])
+async def choose_session_model(name: str, body: _codex_menu.MenuAction, request: Request):
+    choose = _codex_menu.choose if agent_of(name) == "codex" else _session_models.choose_menu
+    return await _session_action(name, request, "model_menu", choose, body)
+
+
 @app.post("/api/sessions/{name}/answer-choice", dependencies=[Depends(require_control_token)])
 async def answer_choice(name: str, body: _session_choices.Answers, request: Request):
     return await _session_action(name, request, "answer_choice", _session_choices.answer, body)
+
+
+@app.post("/api/sessions/{name}/command-approval", dependencies=[Depends(require_control_token)])
+async def decide_command(name: str, body: _codex_approval.Decision, request: Request):
+    return await _session_action(name, request, "command_approval", _codex_approval.decide, body)
+
+
+@app.post("/api/sessions/{name}/terminal-choice", dependencies=[Depends(require_control_token)])
+async def pick_terminal_option(name: str, body: _terminal_prompt.Pick, request: Request):
+    return await _session_action(name, request, "terminal_choice", _terminal_prompt.choose, body)
 
 
 @app.post("/api/sessions/{name}/handoff", dependencies=[Depends(require_control_token)])
@@ -2648,6 +2773,14 @@ async def list_turns(name: str, since: str = "", copy: str | None = None):
     return await _private_read(read)
 
 
+def _answer_scope(name, turn, data):
+    """Only a saved final reply can authorize attachments beyond the project."""
+    if (turn and data.get("id") == turn and data.get("status") == "answered" and data.get("answer")
+            and data.get("question_session") and data.get("version")):
+        return name, data["question_session"], data["version"]
+    return None
+
+
 def _with_result_files(name: str, data: dict, turn=""):
     html = data.get("html", "")
     if "<a " not in html:
@@ -2657,7 +2790,8 @@ def _with_result_files(name: str, data: dict, turn=""):
     except CreateError:
         return data  # The answer remains readable when its project is unavailable.
     issues = {}
-    files = _artifacts.library(root, _STATE_DIR).answer_links(html, turn, issues)
+    scope = _answer_scope(name, turn, data)
+    files = _artifacts.library(root, _STATE_DIR).answer_links(html, turn if scope else "", issues, scope=scope)
     return {**data, "files": files, "file_issues": issues}
 
 
@@ -2778,6 +2912,16 @@ async def _artifact_read(name: str, read):
     return await _private_read(lambda: read(_artifacts.library(session_workspace(name), _STATE_DIR)))
 
 
+def _artifact_answer(name, turn):
+    if not turn:
+        return {}
+    data = _turns.detail(name, turn)
+    scope = _answer_scope(name, turn, data)
+    if not scope:
+        raise _answer_source.AnswerError(404, "해당 답변에서 자료를 확인할 수 없습니다.")
+    return {"turn": turn, "html": data["html"], "scope": scope}
+
+
 @app.get("/api/sessions/{name}/artifacts", dependencies=[Depends(require_control_token)])
 async def list_artifacts(name: str, since: str = ""):
     return await _artifact_read(name, lambda lib: lib.listing(since))
@@ -2791,8 +2935,7 @@ async def artifact_versions(name: str, uid: str):
 @app.get("/api/sessions/{name}/artifacts/{uid}/download", dependencies=[Depends(require_control_token)])
 async def download_artifact(name: str, uid: str, revision: str = "", turn: str = ""):
     def read(lib):
-        html = _turns.detail(name, turn)["html"] if turn else ""
-        return lib.download(uid, revision, turn, html)
+        return lib.download(uid, revision, **_artifact_answer(name, turn))
 
     filename, content = await _artifact_read(name, read)
     return Response(content, media_type="application/octet-stream", headers={
@@ -2806,11 +2949,11 @@ async def download_artifact(name: str, uid: str, revision: str = "", turn: str =
 async def artifact_preview(name: str, uid: str, revision: str = "", page: int = Query(1, ge=1, le=1_000_000),
                            sheet: str = Query("", max_length=128), turn: str = ""):
     def read(lib):
-        html = _turns.detail(name, turn)["html"] if turn else ""
-        return lib.preview(uid, revision, page, sheet, turn, html)
+        return lib.preview(uid, revision, page, sheet, **_artifact_answer(name, turn))
 
     media, content, saved, pages = await _artifact_read(name, read)
-    headers = {"X-Content-Type-Options": "nosniff", "X-CTB-Snapshot": "none" if turn else "ok" if saved else "failed"}
+    snapshot = "none" if turn or saved is None else "ok" if saved else "failed"
+    headers = {"X-Content-Type-Options": "nosniff", "X-CTB-Snapshot": snapshot}
     if pages:
         headers["X-CTB-Pages"] = str(pages)
     if media == "application/json":
@@ -2901,19 +3044,6 @@ async def session_ticket_links(response: Response):
     response.headers["X-Server-Time"] = str(int(time.time()))
     response.headers["X-Badge-TTL"] = str(_BADGE_TTL)
     return {"links": links, "ttl": _BADGE_TTL}
-
-
-def pinned_session_names() -> set:
-    """Every pinned session, flattened out of the quadrants."""
-    names = set()
-    state = _pinned_state or {}
-    # The quadrants only: the queue is a list too, and reading it here would
-    # turn on completion alerts for a session nobody pinned.
-    for qid in ("Q1", "Q2", "Q3", "Q4"):
-        value = state.get(qid)
-        if isinstance(value, list):
-            names.update(v for v in value if isinstance(v, str))
-    return names
 
 
 @app.get("/sw.js")

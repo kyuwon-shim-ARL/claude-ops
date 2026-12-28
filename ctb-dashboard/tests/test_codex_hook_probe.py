@@ -114,7 +114,6 @@ def test_the_stream_hash_moves_when_only_the_source_changes():
 
 def _pushed(monkeypatch, entry):
     sent = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {entry["name"]})
     monkeypatch.setattr(_srv, "_save_pushed_completions", lambda: None)
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: sent.append((name, title)) or 1)
@@ -189,7 +188,6 @@ def _poll_with(monkeypatch, names, tmp_path):
 @pytest.fixture
 def pushes(monkeypatch, tmp_path):
     sent = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {"codex_h"})
     monkeypatch.setattr(_srv, "_PUSHED_PATH", str(tmp_path / "pushed.json"))
     monkeypatch.setattr(_srv, "_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(_srv.push, "notify",

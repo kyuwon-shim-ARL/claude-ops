@@ -91,6 +91,8 @@ def _no_live_system(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(server, "_PINNED_PERSIST_PATH", str(tmp_path / "pinned.json"))
     monkeypatch.setattr(server, "_TS_PERSIST_PATH", str(tmp_path / "timestamps.json"))
+    monkeypatch.setattr(server, "_PUSHED_WAITING_PATH", str(tmp_path / "pushed-waiting.json"))
+    monkeypatch.setattr(server, "_pushed_waiting", {})
     # The VSCode extension watches this and focuses the terminal it names.
     monkeypatch.setattr(server, "_FOCUS_SIGNAL_PATH", str(tmp_path / "focus-signal.json"))
     # The speech budget is money. A suite run that reached the STT success path
@@ -115,6 +117,7 @@ def _no_live_system(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "pane_has_codex", lambda name: False)
     # Read for every codex session each poll; "no hook" is the harmless default.
     monkeypatch.setattr(server, "_codex_hook_state", lambda name: None)
+    monkeypatch.setattr(server, "_cxa_warnings", lambda: {})
     # Read for a Claude session with a completion; "no hook-managed Claude" is the
     # harmless default, and the monitor's published decisions go to a temp file.
     monkeypatch.setattr(server, "claude_hook_lookup", lambda name: None)

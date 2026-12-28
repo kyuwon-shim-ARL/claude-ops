@@ -37,23 +37,42 @@ _CELL = re.compile(r"\\\||\x60[^\x60]*\x60|[^|\x60\\]+|[\\\x60]|\|")
 _MARKS = re.compile(r"(\*\*|__|\x60)(.+?)\1")
 
 
-def local_target(root: Path, href: str, types=LINK_TYPES) -> tuple[Path, str] | None:
-    """Resolve a URL lexically. The library opens each component without following links."""
-    if not href or len(href) > 4096 or href.startswith("//"):
+def local_path(href: str) -> tuple[Path, str] | None:
+    """Decode a local reference exactly once. Never resolve symlinks or ~other."""
+    if (not href or len(href) > 4096 or href.startswith("//")
+            or any(ord(c) < 32 or ord(c) == 127 for c in href)):
         return None
     try:
         url = urlsplit(href)
-        if url.netloc or url.scheme not in ("", "file", "sandbox"):
+        if url.netloc or (url.scheme and not href.startswith(("file:///", "sandbox:/"))):
             return None
         path = unquote(url.path, errors="strict")
-        if "\\" in path or "\0" in path:
+        if (not path or path.startswith("//") or path.endswith("/") or "\\" in path
+                or re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|%[a-fA-F0-9]{2}", path)
+                or re.search(r"%(?![a-fA-F0-9]{2})", url.path)):
             return None
-        rel = (root / path).relative_to(root)
-        if ".." in rel.parts or rel.suffix[1:].lower() not in types:
+        if path.startswith("~"):
+            if not path.startswith("~/") or path.startswith("~//"):
+                return None
+            path = Path.home() / path[2:]
+        path = Path(path)
+        if ".." in path.parts:
             return None
-        return rel, unquote(url.fragment, errors="strict")
+        return path, unquote(url.fragment, errors="strict")
     except ValueError:
         return None
+
+
+def local_target(root: Path, href: str, types=LINK_TYPES) -> tuple[Path, str] | None:
+    """Keep ordinary links and transcript indexing inside the current checkout."""
+    ref = local_path(href)
+    if not ref:
+        return None
+    path, fragment = ref
+    path = root / path
+    if path.is_relative_to(root) and path.suffix[1:].lower() in types:
+        return path.relative_to(root), fragment
+    return None
 
 
 def table_preview(rows):

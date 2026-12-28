@@ -144,7 +144,6 @@ def test_the_title_flag_does_not_leak_into_the_next_turn(probe):
 
 def _pushed(monkeypatch, entry):
     sent = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {entry["name"]})
     monkeypatch.setattr(_srv, "_save_pushed_completions", lambda: None)
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: sent.append(name) or 1)

@@ -107,7 +107,87 @@ def test_the_active_symbol_matches_switcher_and_rail_across_themes(page):
         assert colors[0] != colors[1]
     show(page, "claude_alpha_sh")
     assert not page.is_visible(CODEX)
-    assert page.inner_text("[data-active-agent]") == "bash"
+    assert not page.is_visible(CLAUDE)
+    active = page.locator('[data-active-agent="bash"]')
+    assert active.is_visible() and "bash" in active.get_attribute("aria-label")
+    path = active.locator("svg path").get_attribute("d", timeout=1200)
+    assert path and path not in marks.values()
+    assert page.locator('[data-switch-session="claude_alpha_sh"] [data-agent-tag="bash"] path').get_attribute("d") == path
+    assert page.inner_text('[data-session-name="claude_alpha_sh"] .agent-badge') == "bash"
+
+
+def test_new_shell_is_ready_before_the_first_snapshot(page):
+    name = "claude_atlas_sh"
+    sent = []
+
+    def created(route):
+        assert route.request.post_data_json == {"project": "atlas", "shell": True}
+        route.fulfill(json={"session": name, "status": "created", "path": "/projects/atlas"})
+
+    def prompt(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"status": "sent", "confirmed": True})
+
+    page.route("**/api/sessions/create", created)
+    page.route(f"**/api/sessions/{name}/prompt", prompt)
+    page.keyboard.press("n")
+    page.click("[data-project=atlas]")
+    page.check("#new-session-shell")
+    page.click(MODAL + " button:has-text('세션 시작')")
+    page.wait_for_function("n => window.ctbConsole._state.session === n", arg=name)
+    chip = page.locator(f'[data-switch-session="{name}"]')
+    assert page.is_visible('[data-active-agent="bash"]')
+    assert chip.locator('[data-agent-tag="bash"] svg').is_visible()
+    assert not chip.evaluate("e => e.hasAttribute('data-gone')")
+    assert not page.is_visible(CLAUDE) and not page.is_visible(CODEX)
+    assert "bash" in page.get_attribute(".con-input", "placeholder")
+    assert not page.is_visible("[data-copy-answer]")
+    assert not any(f"/{name}/turns" in path for path in page.ctb_requests)
+    page.fill(".con-input", "shell-first-line")
+    assert not page.evaluate("JSON.stringify(localStorage).includes('shell-first-line')")
+    with page.expect_response(f"**/api/sessions/{name}/prompt"):
+        page.press(".con-input", "Enter")
+    assert sent == [{"text": "shell-first-line", "shell": True}]
+    page.ctb_sessions.append(dict(_session(name), shell=True, agent="bash"))
+    page.ctb_set_state(name, "idle")
+    assert chip.count() == 1
+    assert chip.locator('[data-agent-tag="bash"] svg').is_visible()
+    assert not chip.locator('[data-agent-tag="claude"],[data-agent-tag="codex"]').count()
+
+
+def test_restored_shell_keeps_its_worktree_and_yields_to_a_later_live_marker(page):
+    name = "claude_atlas_wt_topic_sh"
+    page.route("**/api/sessions/restore", lambda route: route.fulfill(
+        json={"session": name, "status": "created", "shell": True, "worktree": "topic"}))
+    page.keyboard.press("Alt+Shift+q")
+    page.wait_for_function("n => window.ctbConsole._state.session === n", arg=name, timeout=2500)
+    chip = page.locator(f'[data-switch-session="{name}"]')
+    assert page.evaluate("ctbConsole.currentAgent()") == "bash"
+    assert chip.locator('[data-agent-tag="bash"] svg').is_visible()
+    assert "topic_sh" in chip.inner_text()
+    assert not any(f"/{name}/turns" in path for path in page.ctb_requests)
+
+    # A real Claude worktree called topic_sh can later reuse this tmux name.
+    page.ctb_sessions.append(dict(_session(name), shell=False, agent="claude"))
+    page.ctb_set_state(name, "idle")
+    page.wait_for_selector('[data-active-agent="claude"]', timeout=2000)
+    assert not page.evaluate("n => ctbConsole._isShellSession(n)", name)
+    assert chip.locator('[data-agent-tag="claude"] svg').is_visible()
+    assert "bash" not in page.get_attribute(".con-input", "placeholder")
+
+
+def test_late_shell_marker_repaints_the_open_rail_and_controls(page):
+    name = "claude_late_sh"
+    show(page, name)
+    page.ctb_sessions.append(dict(_session(name), shell=True, agent="bash"))
+    page.ctb_set_state(name, "idle")
+    page.wait_for_selector('[data-active-agent="bash"]', timeout=1800)
+    chip = page.locator(f'[data-switch-session="{name}"]')
+    assert chip.locator('[data-agent-tag="bash"] svg').is_visible()
+    assert "bash" in chip.get_attribute("aria-label")
+    assert "bash" in page.get_attribute(".con-input", "placeholder")
+    assert not page.is_visible("[data-copy-answer]")
+    assert not page.is_visible(CLAUDE) and not page.is_visible(CODEX)
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -124,8 +204,8 @@ def test_ctrl_f_uses_rail_symbols_without_visible_agent_names(page, width):
             document.dispatchEvent(new Event('ctb-theme'));
         }""", theme)
         colors = set()
-        for agent in ("codex", "claude"):
-            row = page.locator(f'[data-search-session="{agent}_alpha"]')
+        for agent, name in (("codex", "codex_alpha"), ("claude", "claude_alpha"), ("bash", "claude_alpha_sh")):
+            row = page.locator(f'[data-search-session="{name}"]')
             mark = row.locator(f'[data-agent-tag="{agent}"]')
             assert mark.locator('svg').is_visible()
             assert agent not in row.inner_text().lower()
@@ -133,15 +213,14 @@ def test_ctrl_f_uses_rail_symbols_without_visible_agent_names(page, width):
             assert agent in row.get_attribute('aria-label').lower()
             assert mark.bounding_box()['width'] <= 28
             assert row.evaluate("r => r.scrollWidth <= r.clientWidth")
-            rail = page.locator(f'[data-switch-session="{agent}_alpha"] [data-agent-tag]')
+            rail = page.locator(f'[data-switch-session="{name}"] [data-agent-tag]')
             assert mark.locator('path').get_attribute('d') == rail.locator('path').get_attribute('d')
             color = mark.locator('svg').evaluate('e => getComputedStyle(e).color')
             assert color == rail.locator('svg').evaluate('e => getComputedStyle(e).color')
             colors.add(color)
-        assert len(colors) == 2
-    assert page.inner_text('[data-search-session="claude_alpha_sh"] [data-agent-tag]') == 'bash'
+        assert len(colors) == 3
     results = page.locator('#ctb-search-list [role=option]')
-    for agent, count in (("codex", 2), ("claude", 1)):
+    for agent, count in (("bash", 1), ("codex", 2), ("claude", 1)):
         search.fill(f"{agent}:alpha")
         assert results.count() == count
         assert results.locator(f'[data-agent-tag="{agent}"] svg:visible').count() == count

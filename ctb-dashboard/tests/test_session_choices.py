@@ -427,6 +427,88 @@ def codex_notice(count):
     return "• Queued follow-up inputs\n  ? "+str(count)+" questions\n    shift+← to answer\n" + EMPTY
 
 
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("changed", ["", "title", "option", "other"])
+def test_native_inline_code_matches_the_displayed_question_and_every_option(choices, monkeypatch, opened, changed):
+    from ctb_dashboard import cli_controls as cli
+    from ctb_dashboard.choice_queue import question
+
+    q = question("k", "상태를 `cat ~/job-a/status`로 확인한 뒤 `node_1`에서 진행할까요?",
+                 ["`node_1` 사용 (권장)", "**나중에** 실행"], "")
+    choices.info["choices"] = [q]
+    displayed = dict(q, title="상태를 cat ~/job-a/status로 확인한 뒤\n  node_1에서 진행할까요?",
+                     options=["node_1 사용 (권장)", "나중에 실행"])
+
+    def screen(cursor=0):
+        raw = codex_question([displayed], 0, focus=cursor)
+        if changed == "title":
+            return raw.replace("job-a", "job-b")
+        if changed == "option":
+            return raw.replace("node_1 사용", "node_2 사용")
+        if changed == "other":
+            return raw.replace("Other", "기존 입력")
+        return raw
+
+    choices.screen = screen() if opened else codex_notice(1)
+    if opened:
+        choices.state = server.SessionState.WAITING_INPUT
+
+    def step(pane, key):
+        choices.log.append(key)
+        if key == "Enter":
+            choices.info["choices"], choices.screen = [], EMPTY
+        else:
+            choices.screen = {"S-Left": screen(), "Down": screen(1)}[key]
+
+    monkeypatch.setattr(cli, "press", step)
+    response = post(choices, C, target=choices.get(C)["target"], answers=[dict(id=q["id"], options=[1])])
+    assert response.status_code == (409 if changed else 200)
+    assert choices.log == ([] if opened else ["S-Left"]) + ([] if changed else ["Down", "Enter"])
+    if changed:
+        assert "확인하지 못해" in response.json()["detail"]
+    else:
+        assert response.json()["status"] == "sent"
+
+
+def test_native_markdown_preserves_literal_code_and_typed_answer():
+    from ctb_dashboard.choice_queue import question
+    from ctb_dashboard.codex_picker import _cursor
+
+    prompt = "확인 ``a`b`` 및 **경로**\n\n```sh\nprintf `word`\n```\n`끝` 질문?"
+    q = question("k", prompt, ["`x_y_z`", "닫기"], "")
+    answer = "`내 답` **그대로**"
+    rendered = dict(q, title="확인 a`b 및 경로\n  printf `word`\n  끝 질문?", options=["x_y_z", "닫기"])
+    screen = codex_question([rendered], 0, 2, answer)
+    assert _cursor(screen, [q], 0, answer) == 2
+    for token, altered in [("a`b", "ab"), ("`word`", "word"), ("x_y_z", "xyz"), (answer, "내 답 그대로")]:
+        assert _cursor(screen.replace(token, altered), [q], 0, answer) is None
+
+
+def test_native_inline_styles_preserve_every_command_and_link_target():
+    from ctb_dashboard.choice_queue import question
+    from ctb_dashboard.codex_picker import _cursor
+
+    url = "https://example.com/report?a=1&b=2"
+    q = question("k", f"**`a ** b`** 또는 [결과]({url}) 확인?",
+                 ["_새 작업_ 또는 __상태__", "~~제외~~", r"\`보존\`"], "")
+    displayed = dict(q, title=f"a ** b 또는 결과 ({url}) 확인?", options=["새 작업 또는 상태", "제외", "`보존`"])
+    screen = codex_question([displayed], 0)
+    assert _cursor(screen, [q], 0) == 0
+    for token, altered in [("**", ""), ("b=2", "b=3"), (url, ""), ("제외", ""), ("`보존`", "보존")]:
+        assert _cursor(screen.replace(token, altered), [q], 0) is None
+
+
+@pytest.mark.parametrize("title", ["문자 `단독", "a_b_c", "2 * 3 * 4", "문자 ``A`"])
+def test_native_unpaired_marks_and_operators_are_not_discarded(title):
+    from ctb_dashboard.choice_queue import question
+    from ctb_dashboard.codex_picker import _cursor
+
+    q = question("k", title, [], "")
+    screen = codex_question([q], 0)
+    assert _cursor(screen, [q], 0) == 0
+    assert _cursor(screen.replace("`", "").replace("_", "").replace("*", ""), [q], 0) is None
+
+
 @pytest.mark.parametrize("options", [[], OPTIONS])
 def test_native_picker_renders_fences_but_requires_the_entire_code_and_question(options):
     from ctb_dashboard.choice_queue import question

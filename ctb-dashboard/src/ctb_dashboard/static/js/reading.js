@@ -7,11 +7,13 @@
   const last = rows => rows[rows.length - 1];
   const countRequests = rows => rows.reduce((n,t) => n + t.requests.length, 0);
   const flat = s => s.replace(/\s+/g, ' ').trim();
-  const prompt = turn => turn.requests.map(r => r.text).join('\n\n');
+  const isFollowup = turn => turn.requests[0].kind === 'followup';
+  const prompt = turn => isFollowup(turn) ? 'Claude 후속 답변' : turn.requests.map(r => r.text).join('\n\n');
   function formatPair(turn, data) {
     if (data?.version !== turn.version || (turn.status === 'answered' && !data.answer)) {
       throw new Error('기록 변경 · 새로고침 후 다시 복사하세요.');
     }
+    if (isFollowup(turn)) return '## Claude ' + turn.number + ' 답변\n' + data.answer;
     const text = turn.requests.map(r => r.text).join('\n\n### 추가 요청\n');
     const reply = turn.status === 'answered' ? data.answer : '[' + labels[turn.status] + ']';
     return '## 요청 ' + turn.number + '\n' + text + '\n\n### 답변\n' + reply;
@@ -31,6 +33,37 @@
     return (d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + '.') +
       pair(d.getMonth()+1) + '.' + pair(d.getDate()) + ' ' + pair(d.getHours()) + ':' + pair(d.getMinutes());
   }
+  function fileInfo(href, label, description, sidebar, blocked) {
+    let path = href;
+    try { path = decodeURI(href); } catch (_) { /* Keep malformed links selectable. */ }
+    const info = el('button', 'ⓘ');
+    info.type = 'button';
+    info.dataset[blocked ? 'fileReason' : 'fileInfo'] = '';
+    info.title = description + '\n' + path;
+    info.setAttribute('aria-label', label + (blocked ? ' · 파일 경로와 사유 확인' : ' · 파일 경로 확인'));
+    info.setAttribute('aria-expanded', 'false');
+    const note = el('small', description, 'rd-file-reason');
+    const address = el('bdi', path);
+    address.dataset.filePath = '';
+    const copy = el('button', '경로 복사');
+    copy.type = 'button';
+    copy.dataset.copyPath = '';
+    const status = el('span');
+    status.setAttribute('role', 'status');
+    note.append(address, copy, status);
+    note.hidden = true;
+    info.onclick = () => {
+      note.hidden = !note.hidden;
+      status.textContent = '';
+      info.setAttribute('aria-expanded', String(!note.hidden));
+    };
+    copy.onclick = async () => {
+      const current = () => note.isConnected && !note.hidden;
+      const ok = await sidebar.writePlain(path, current);
+      if (current()) status.textContent = ok ? '복사됨' : '위 경로를 직접 선택해 복사하세요.';
+    };
+    return [info, note];
+  }
   function renderProse(data, sidebar) {
     // The server sanitizes Markdown. Keep external navigation explicit and
     // never let a relative link target this dashboard.
@@ -48,23 +81,9 @@
       link.removeAttribute('href');
       const item = data.files?.[href];
       if (!sidebar || !item?.id) {
-        if (sidebar && /^[^?#]+\.[a-z0-9]{1,12}(?:[?#]|$)/i.test(href)) {
+        if (sidebar && href && (data.file_issues?.[href] || /^[^?#]+\.[a-z0-9]{1,12}(?:[?#]|$)/i.test(href))) {
           const reason = data.file_issues?.[href] || '이 세션에서 파일 위치를 확인하지 못했습니다.';
-          let path = href;
-          try { path = decodeURI(href); } catch (_) { /* Preserve malformed paths for inspection. */ }
-          const info = el('button', 'ⓘ');
-          info.type = 'button';
-          info.dataset.fileReason = '';
-          info.title = reason + '\n' + path;
-          info.setAttribute('aria-label', link.textContent + ' · 파일 경로와 사유 확인');
-          info.setAttribute('aria-expanded', 'false');
-          const note = el('small', reason + '\n' + path, 'rd-file-reason');
-          note.hidden = true;
-          info.onclick = () => {
-            note.hidden = !note.hidden;
-            info.setAttribute('aria-expanded', String(!note.hidden));
-          };
-          link.replaceWith(...link.childNodes, info, note);
+          link.replaceWith(...link.childNodes, ...fileInfo(href, link.textContent, reason, sidebar, true));
         }
         return;
       }
@@ -86,7 +105,15 @@
         action.setAttribute('aria-controls', 'ctb-artifacts');
         action.onclick = () => sidebar.openFile(item, action);
       }
-      link.replaceWith(action);
+      const details = fileInfo(href, action.textContent, save ? '원본 다운로드' : '미리보기 · 원본 다운로드', sidebar);
+      if (item.home) {
+        // The link's label may have nothing to do with the actual file.
+        const short = filename.split('/').slice(-2).join('/');
+        const origin = el('bdi', short, 'rd-file-origin');
+        origin.title = filename;
+        action.setAttribute('aria-label', action.textContent + ' · ' + filename);
+        link.replaceWith(action, origin, ...details);
+      } else link.replaceWith(action, ...details);
     });
     template.content.querySelectorAll('table').forEach(table => {
       const wrap = el('div', '', 'rd-table');
@@ -116,11 +143,19 @@
     const progress = get('[data-read-progress]'), scroll = get('.rd-scroll');
     const jumpLive = get('[data-jump-live]'), dismissSend = get('[data-dismiss-send]');
     const answerHeading = get('[data-final-heading]'), positionLabel = get('[data-position]');
+    const jumpAnswer = el('button', '답변으로 ↓', 'rd-jump');
+    jumpAnswer.type = 'button';
+    jumpAnswer.dataset.jumpAnswer = '';
+    jumpAnswer.setAttribute('aria-controls', 'ctb-final');
+    jumpAnswer.hidden = true;
+    const jumpQuestion = get('[data-jump-question]');
     const navigation = get('.rd-bar');
     const prev = get('[data-read-prev]'), next = get('[data-read-next]'), latest = get('[data-read-latest]');
     const openRequests = get('[data-open-requests]'), openQuestions = get('[data-open-questions]');
     const openChoices = get('[data-open-choices]'), openArtifacts = get('[data-open-artifacts]');
     const inbox = get('#ctb-choice-alert');
+    prev.title += ' (' + consoleView.prevAnswerShortcut + ')';
+    next.title += ' (' + consoleView.nextAnswerShortcut + ')';
     openArtifacts.title = get('#ctb-tab-artifacts').title = '그림·표와 문서 보기 (' + consoleView.artifactShortcut + ')';
     get('#ctb-tab-requests').title = '요청 목록 (' + consoleView.requestShortcut + ')';
     get('#ctb-tab-choices').title = '답할 질문 (' + consoleView.choiceShortcut + ')';
@@ -155,7 +190,7 @@
     // to the terminal for a search or a native picker is temporary.
     const fullViews = new Set();
     let preferReader = true;
-    let name, mode, timer, fetching, loading, filter = 'all', newest = true;
+    let name, mode, timer, fetching, loading, filter = 'all', newest = true, lastCheck = 0;
     let turns = [], models = {}, revision = '', limited = false, message = '';
     let selected, detail, follow = false, onscreen, visiblePrompt, lines = [], raf, quote = '', landing;
     let returning, historyTop, terminalPlace, commandReady = false;
@@ -164,7 +199,8 @@
     const deliveries = new Map(), tracking = new Map();
     const normalize = text => text.trim().replace(/\r\n?/g, '\n').normalize('NFC');
     function foreground() {
-      return !!deliveries.get(name)?.front && mode !== 'questions';
+      const send = deliveries.get(name);
+      return !!send?.front && !send.showAnswer && mode !== 'questions';
     }
     function beginPrompt(session, text) {
       if (!name || session !== name || reader.hidden || !control.token({silent:true})) return;
@@ -187,7 +223,10 @@
       paintDock();
       return (status, body) => {
         if (deliveries.get(session) !== send) return;
-        if (status !== 200) {
+        if (status === 409 && body?.reason === 'awaiting_choice') {
+          // The draft was restored. Keep the result visible beside the chooser.
+          deliveries.delete(session);
+        } else if (status !== 200) {
           send.state = !status ? '전송 확인 불가' : status === 409 ? '전송 거부' : '전송 실패';
           send.hint = !status ? '연결이 끊겼습니다. 다시 보내기 전에 전체 보기를 확인하세요.'
             : '입력창에 요청을 복원했습니다.';
@@ -215,13 +254,28 @@
         refresh(true);
       };
     }
+    function menuReceived(command) {
+      const send = deliveries.get(name);
+      if (!send || send.text.trim() !== command) return;
+      deliveries.delete(name);
+      paintStatus();
+      paintActions();
+      paintDock();
+    }
     function reconcile() {
       const send = deliveries.get(name);
       if (!send) return;
       const text = normalize(send.text);
       const match = turns.find(t => t.requests.some(r => !send.prior.has(r.id) && normalize(r.text) === text));
-      if (!match) return;
-      const focus = foreground() && preferReader;
+      if (!match) {
+        // A background reply can beat the queued user input into Claude's
+        // transcript. Keep the receipt open without covering that answer.
+        if (name.startsWith('claude_') && turns.some(t => t.status === 'answered' && !send.prior.has(t.id))) {
+          send.showAnswer = true;
+        }
+        return;
+      }
+      const focus = send.front && mode !== 'questions' && preferReader;
       deliveries.delete(name);
       if (focus) tracking.set(name, match.id);
       return focus && match;
@@ -248,7 +302,7 @@
         title = newer ? '더 최근에 도착한 답변이 있습니다.' : '접수됨 · 진행 중 ' + top.number;
         const request = last(top.requests);
         when = date(request.time);
-        text = request.text;
+        text = isFollowup(top) ? prompt(top) : request.text;
         if (pending) info = [stage, top.progress?.step, top.progress?.text].filter(Boolean).join(' · ');
       }
       write(get('[data-delivery]'), title);
@@ -296,11 +350,11 @@
     function focusedTurn() {
       return selected || onscreen || last(turns);
     }
-    function choicesChanged(batch, approval) {
-      const count = batch.length + (approval ? 1 : 0);
+    function choicesChanged(batch, dialogTitle) {
+      const count = batch.length + (dialogTitle ? 1 : 0);
       inbox.hidden = !count;
       inbox.textContent = count || '';
-      const title = approval ? '명령 실행 승인 대기' : batch[0]?.title;
+      const title = dialogTitle || batch[0]?.title;
       openChoices.title = get('#ctb-tab-choices').title + (title ? ' · '+title : '');
       paintDock();
     }
@@ -327,10 +381,12 @@
         toggle.textContent = reader.hidden ? '결과만' : '전체 보기';
         toggle.title = reader.hidden ? '요청과 최종 답변만 보기' : '터미널 전체 보기';
       }
+      toggle.title += ' (Ctrl+Shift+,)';
       toggle.setAttribute('aria-pressed', String(!reader.hidden));
       if (!turn) return;
       const visible = !selected && turn === onscreen && visiblePrompt;
-      current.querySelector('span').textContent = flat(visible || last(turn.requests).text);
+      current.querySelector('b').textContent = isFollowup(turn) ? '후속 답변' : '내 요청';
+      current.querySelector('span').textContent = isFollowup(turn) ? date(turn.finished) : flat(visible || last(turn.requests).text);
       full.textContent = prompt(turn);
       const label = turn.status === 'answered' ? '이 결과에 질문' : '이 요청에 질문';
       openQuestions.querySelector('span').textContent = panelQuestion.querySelector('span').textContent = label;
@@ -416,11 +472,14 @@
         get('[data-retry]').textContent = control.token({silent:true}) ? '새로고침' : '제어 토큰 입력';
       }
       if (requests.hidden) return;
-      const total = countRequests(turns);
-      const completed = countRequests(turns.filter(t => t.status === 'answered'));
-      get('[data-history-count]').textContent = '답변 도착 ' + completed + ' / ' + total + '건';
-      get('[data-percent]').textContent = Math.round(100 * completed / total) + '%';
-      requests.querySelector('progress').max = total;
+      const human = turns.filter(t => !isFollowup(t));
+      const total = countRequests(human), extra = turns.length - human.length;
+      const completed = countRequests(human.filter(t => t.status === 'answered'));
+      get('[data-history-count]').textContent = (total ? '답변 도착 ' + completed + ' / ' + total + '건' : '') +
+        (extra ? (total ? ' · ' : '') + '후속 답변 ' + extra + '건' : '');
+      get('[data-percent]').textContent = total ? Math.round(100 * completed / total) + '%' : '';
+      requests.querySelector('progress').hidden = !total;
+      requests.querySelector('progress').max = total || 1;
       requests.querySelector('progress').value = completed;
       const keyword = search.value.toLowerCase().trim();
       const matches = turns.filter(t => !keyword || prompt(t).toLowerCase().includes(keyword));
@@ -462,7 +521,7 @@
         row.setAttribute('aria-current', String(t === focusedTurn()));
         const meta = el('span','','rd-meta');
         meta.append(el('span', t.number + ' · ' + date(t.requests[0].time)), el('b',labels[t.status],t.status));
-        row.append(meta, el('span', t.requests.map(r => flat(r.text)).join(' / '), 'rd-preview'));
+        row.append(meta, el('span', isFollowup(t) ? prompt(t) : t.requests.map(r => flat(r.text)).join(' / '), 'rd-preview'));
         if (t.plan) row.append(el('div', '계획 단계 ' + t.plan.done + '/' + t.plan.total + ' 완료', 'rd-stage'));
         row.onclick = e => {
           if (e.ctrlKey || e.metaKey || e.shiftKey) return pick(e, rows, t);
@@ -497,6 +556,14 @@
       list.replaceChildren(content);
       list.scrollTop = top;
       if (restore) restore.focus({preventScroll:true});
+    }
+
+    function tailChanged() {
+      mapLines();
+      // A changed Claude pane is a hint to recheck its authenticated log.
+      // Never parse an answer from terminal text or interrupt a faster send poll.
+      if (name?.startsWith('claude_') && !reader.hidden && revision && !deliveries.has(name)
+          && Date.now() - lastCheck >= 1000) refresh();
     }
 
     // Match prompt markers from the end. Identical requests can appear more
@@ -548,9 +615,53 @@
       return !reader.hidden && !foreground() && selected && selected.status === 'answered' && detail?.answer &&
         detail.id === selected.id && detail.version === selected.version ? detail : null;
     }
+    async function reloadAnswerFiles(item, button) {
+      const before = visibleAnswer();
+      if (!before || before.id !== item.turn) return;
+      const data = await request('/' + before.id);
+      if (before !== visibleAnswer() || !button.isConnected) return;
+      if (data.id !== before.id || data.version !== before.version || data.question_session !== before.question_session) {
+        await refresh(true);
+        return;
+      }
+      // The final text is unchanged. Update its links in place without
+      // reloading a draft or opening a newly replaced file automatically.
+      if (mode === 'artifacts' && !answers.contains(button)) sidebar.close(false);
+      const links = () => [...answers.querySelectorAll('.rd-file,[data-file-reason]')];
+      const index = links().findIndex(b => (b.dataset.openArtifact || b.dataset.downloadArtifact) === item.id);
+      detail = data;
+      sidebar.answerFiles(data.files);
+      answers.querySelector('.rd-prose').replaceWith(prose(data));
+      const updated = links()[index];
+      if (updated) {
+        updated.focus({preventScroll:true});
+        updated.scrollIntoView({block:'nearest'});
+      }
+    }
+    function updateJumps() {
+      // Exclude the header so showing a button cannot change the threshold.
+      const height = scroll.clientHeight;
+      const long = visibleAnswer() && !original.hidden && height && original.firstElementChild &&
+        original.clientHeight - original.firstElementChild.offsetHeight > Math.max(136, Math.min(268, height * .48));
+      jumpAnswer.hidden = jumpQuestion.hidden = !long;
+      // Even a one-line answer should reach the top of the reader.
+      answerHeading.parentElement.style.minHeight = long ? Math.max(0, height - 24) + 'px' : '';
+    }
+    const jumpSize = new ResizeObserver(updateJumps);
+    jumpSize.observe(original);
+    jumpSize.observe(scroll);
+    jumpAnswer.onclick = () => {
+      scroll.scrollTop += answerHeading.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+      jumpQuestion.focus({preventScroll:true});
+    };
+    jumpQuestion.onclick = () => {
+      scroll.scrollTop = 0;
+      jumpAnswer.focus({preventScroll:true});
+    };
     function paintActions() {
       const answer = visibleAnswer();
       const ready = !!answer;
+      updateJumps();
       speech?.sync(name, answer);
       get('[data-copy-result]').disabled = !ready;
       answerBtn.disabled = !reader.hidden && !ready;
@@ -599,8 +710,7 @@
     }
     function move(direction) {
       const index = turns.indexOf(selected);
-      const pool = direction < 0 ? turns.slice(0,index).reverse() : turns.slice(index+1);
-      return pool.find(t => t.status === 'answered');
+      if (index >= 0) choose(turns[index + direction]);
     }
     function label(text, when) {
       const line = el('div', text, 'rd-label');
@@ -609,19 +719,21 @@
     }
     function paintReader() {
       if (!selected) return;
-      original.hidden = false;
       const turn = selected;
+      original.hidden = isFollowup(turn);
+      answerHeading.firstChild.nodeValue = isFollowup(turn) ? prompt(turn) : '최종 답변';
       const same = detail && detail.id === turn.id && detail.version === turn.version;
       if (!same && detail) {
         detail = null;
         sidebar.answerFiles();
       }
-      prev.disabled = !move(-1);
-      next.disabled = !move(1);
+      // Navigate every recorded turn, including one still waiting for a reply.
+      const index = turns.indexOf(turn);
+      prev.disabled = index <= 0;
+      next.disabled = index < 0 || index === turns.length - 1;
       latest.disabled = follow && turn === recentAnswer();
-      const answered = turns.filter(t => t.status === 'answered');
-      positionLabel.textContent = turn.status === 'answered'
-        ? (answered.indexOf(turn) + 1) + ' / ' + answered.length : labels[turn.status];
+      positionLabel.title = labels[turn.status];
+      write(positionLabel, (index + 1) + ' / ' + turns.length);
       paintActions();
       paintStatus();
       if (mode === 'questions') questions.paint(name, models, turns, turn, detail);
@@ -635,10 +747,12 @@
         previous.append(el('summary', '앞선 요청 '+(turn.requests.length-1)+'개'));
       }
       turn.requests.forEach((r,i) => {
+        if (r.kind === 'followup') return;
         const older = turn.status === 'pending' && r !== last(turn.requests);
         (older ? previous : original).append(label(i ? '추가 요청' : '내 요청 ' + turn.number, r.time), el('p', r.text));
       });
       if (previous.childElementCount) original.append(previous);
+      if (turn.status === 'answered' && !original.hidden) original.firstElementChild?.append(jumpAnswer);
       const note = {pending:'답변을 기다리고 있습니다. 도착하면 여기에 표시됩니다.',
         stopped:'작업이 중단되었습니다.', incomplete:'이 요청의 최종 답변을 확인하지 못했습니다.'};
       answers.replaceChildren(el('div', note[turn.status] || '답변을 불러오는 중…', 'rd-note'));
@@ -663,6 +777,13 @@
           answers.replaceChildren(prose(data));
           window.ctbAnswerUsage(answers, data.usage);
           paintActions();
+        } else if (data.last_progress) {
+          const {text, step, time} = data.last_progress;
+          const update = el('section', '', 'rd-last-progress');
+          update.append(label('마지막 진행 상황', time));
+          if (step) update.append(el('strong', step));
+          if (text) update.append(el('p', text));
+          answers.append(update);
         }
         if (mode === 'questions') questions.paint(name, models, turns, selected, data);
         if (returning?.id === data.id) {
@@ -775,8 +896,8 @@
     openArtifacts.onclick = () => sidebar.toggleSection('artifacts');
     openRequests.onclick = () => sidebar.toggleSection('requests');
     openChoices.onclick = () => sidebar.toggleSection('choices');
-    prev.onclick = () => choose(move(-1));
-    next.onclick = () => choose(move(1));
+    prev.onclick = () => move(-1);
+    next.onclick = () => move(1);
     latest.onclick = () => choose(recentAnswer(), true);
     get('[data-copy-result]').onclick = copyAnswer;
     get('[data-order]').onclick = e => {
@@ -877,9 +998,13 @@
         return;
       }
       const first = !turns.length;
-      let count = 0;
+      let count = 0, extra = 0;
       turns = data.turns;
       for (const t of turns) {
+        if (isFollowup(t)) {
+          t.number = '후속 ' + (++extra);
+          continue;
+        }
         t.number = '#' + (count + 1);
         count += t.requests.length;
         if (t.requests.length > 1) t.number += '–' + count;
@@ -933,8 +1058,9 @@
         } else selected = follow ? recentAnswer() : match;
       }
       if (received && mode !== 'questions') {
-        selected = received;
-        follow = received === last(turns);
+        // Both the receipt and subsequent final replies can land in a single poll.
+        selected = turns.slice(turns.indexOf(received) + 1).every(isFollowup) ? last(turns) : received;
+        follow = selected === last(turns);
         setReader(true);
       }
       if (!selected && mode === 'questions') selected = focusedTurn();
@@ -951,6 +1077,7 @@
     async function refresh(force=false) {
       if (!name || document.hidden || (fetching && !force)) return;
       if (!control.token({silent:true})) return lock();
+      lastCheck = Date.now();
       clearTimeout(timer);
       if (fetching) fetching.abort();
       const job = fetching = new AbortController();
@@ -1033,13 +1160,21 @@
       showLog();
       return true;
     }
-    function previous() {
-      if (reader.hidden) return false;
-      prev.click();
+    function stepAnswer(direction) {
+      // An empty loading screen has no answer navigation yet.
+      if (reader.hidden || !selected) return false;
+      // Even at either end, keep this shortcut in the current session.
+      if (!reader.closest('[inert]')) (direction < 0 ? prev : next).click();
       return true;
     }
-    return {bind, readView, lock, refresh, escape, clearSelection, previous, showLog, mapLines, renderProse, visibleAnswer, askQuestion,
-      questionPosition, choicesChanged, visitTerminal, beginPrompt, findQuestions, closeHandoff:() => handoff?.close(),
+    function toggleReader() {
+      if (!name || dock.hidden || toggle.hidden) return false;
+      if (sidebar.covers()) sidebar.close(false);
+      toggle.click();
+      return true;
+    }
+    return {bind, readView, lock, refresh, reloadAnswerFiles, escape, clearSelection, stepAnswer, showLog, mapLines:tailChanged, renderProse, visibleAnswer, askQuestion,
+      questionPosition, choicesChanged, visitTerminal, toggleReader, beginPrompt, menuReceived, findQuestions, closeHandoff:() => handoff?.close(),
       questionPending:() => mode === 'questions' && questions.pending(),
       mainModel:questions.mainModel,
       listen:() => speech?.toggle(), pauseSpeech:() => speech?.pause(),

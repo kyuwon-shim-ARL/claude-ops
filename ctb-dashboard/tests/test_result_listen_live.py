@@ -59,6 +59,8 @@ def test_speaker_follows_the_selected_answer_including_tables_without_a_brief(bo
     p.evaluate('finish()')
     assert not p.is_visible(SPEAKER + '[data-speaking]')
     p.click('[data-read-prev]')
+    assert '중단' in p.inner_text(READER) and not p.is_visible(PLAYER)
+    p.click('[data-read-prev]')
     p.wait_for_selector(READER + ':has-text("최종 결과 one")')
     assert not p.is_visible(PLAYER)
     p.click(SPEAKER)

@@ -1,7 +1,7 @@
 """Drive the shipped console and its resizable results pane in Chromium."""
 
 import json
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import live_board
 import pytest
@@ -406,10 +406,10 @@ def test_document_pages_sheet_history_and_compare(board):
     assert board.input_value("[data-page]") == "1"
     board.click("[data-page-next]")
     board.wait_for_selector(PREVIEW + " img")
-    assert hits[-1]["page"] == ["2"]
+    assert ["2"] in [h.get("page") for h in hits]
     board.select_option(SELECT, "saved-abc")
     board.wait_for_selector(PREVIEW + " [data-page-next]")
-    assert hits[-1] == {"revision": ["saved-abc"], "page": ["2"]}
+    assert {"revision": ["saved-abc"], "page": ["2"]} in hits
     board.fill("[data-page]", "3")
     board.press("[data-page]", "Enter")
     board.wait_for_selector("[data-page-next]:disabled")
@@ -467,6 +467,107 @@ def test_zoom_pan_scale_fit_resize_and_keyboard(board):
     board.wait_for_function("""w=> document.querySelector('#ctb-artifacts img').offsetWidth > w + 100""", arg=first)
     board.keyboard.press("Escape")
     board.wait_for_function("""w=> Math.abs(document.querySelector('#ctb-artifacts img').offsetWidth-w)<2""", arg=first)
+
+
+def pdf_viewer(p, width=1366, height=768):
+    from io import BytesIO
+    from PIL import Image
+
+    data = BytesIO()
+    Image.new("RGB", (900, 1260), "white").save(data, format="PNG")
+    p.catalog.insert(0, entry("paper", "document", "연구 보고서.pdf", "pdf", path="보고서.pdf"))
+    p.route("**/artifacts/paper**", lambda r: r.fallback() if "/history" in r.request.url else r.fulfill(
+        content_type="image/png", headers={"X-CTB-Pages": "123"}, body=data.getvalue()))
+    show(p, width=width)
+    if not p.is_visible(PANEL):
+        p.click(TOGGLE)
+    p.set_viewport_size(dict(width=width, height=height))
+    p.wait_for_selector(PREVIEW + " img")
+    p.click(PANEL + " [data-expand]")
+
+
+def test_expanded_pdf_width_page_keys_and_persistent_zoom(board):
+    p = board
+    pdf_viewer(p)
+    box = p.locator(PREVIEW + ' .ar-image')
+    img = box.locator('img')
+    assert box.bounding_box()['height'] >= 768 - 58
+    assert box.bounding_box()['width'] >= 1366 - 4
+    assert not p.is_visible(PANEL + ' .ar-tabs') and not p.is_visible(PANEL + ' .rd-panel-actions')
+    assert p.is_visible(PANEL + ' [data-download]')
+    p.wait_for_function("() => document.querySelector('#ctb-artifacts img').width >= 1360")
+    assert box.evaluate("e => e === document.activeElement && e.scrollHeight > e.clientHeight")
+
+    def navigate(key, number):
+        p.keyboard.press(key)
+        p.wait_for_function("""n => document.querySelector('[data-page]')?.value === n &&
+          document.querySelector('#ctb-artifacts img')?.naturalWidth""", arg=str(number))
+
+    navigate("ArrowRight", 2)
+    navigate("PageDown", 3)
+    navigate("PageUp", 2)
+    navigate("ArrowLeft", 1)
+    navigate("End", 123)
+    navigate("Home", 1)
+    p.keyboard.press("0")
+    assert img.bounding_box()['height'] == pytest.approx(box.bounding_box()['height'], abs=2)
+    navigate("Space", 2)
+    assert img.bounding_box()['height'] == pytest.approx(box.bounding_box()['height'], abs=2)
+    p.click('[data-zoom-width]')
+    assert img.bounding_box()['width'] >= 1360
+    assert box.evaluate('e => e.scrollTop') == 0
+    p.keyboard.press('+')
+    zoomed = img.bounding_box()['width']
+    assert zoomed > 1366
+    box.focus()
+    navigate("Shift+Space", 1)
+    assert img.bounding_box()['width'] == pytest.approx(zoomed, abs=2)
+    p.focus('[data-page]')
+    p.keyboard.press('ArrowRight')
+    assert p.input_value('[data-page]') == '1'
+    p.keyboard.press('Escape')
+    assert p.is_visible(GRIP) and p.is_visible(SELECT)
+    assert p.is_visible(PANEL + ' .ar-tabs')
+    assert not p.ctb_keys
+
+
+def test_expanded_pdf_keeps_the_page_visible_during_a_slow_turn(board):
+    p = board
+    pdf_viewer(p)
+    pending = []
+    # The next page is already held. A jump still has to wait for the server.
+    p.route('**/artifacts/paper?page=123', lambda r: pending.append(r))
+    with p.expect_request('**/artifacts/paper?page=123'):
+        p.keyboard.press('End')
+    p.wait_for_selector(PREVIEW + '[aria-busy=true]')
+    assert p.is_visible(PREVIEW + ' img')
+    assert p.is_visible(PANEL + ' [data-page]')
+    p.keyboard.press('Escape')
+    assert p.is_visible(GRIP)
+    pending[0].fallback()
+    p.wait_for_function("() => document.querySelector('[data-page]')?.value === '123'")
+    assert not p.is_visible(PANEL + ' .ar-head [data-page]')
+    assert p.locator(PANEL + ' [data-page]').count() == 1
+    assert p.locator(PREVIEW + ' img').count() == 1
+    assert not p.ctb_keys
+
+
+@pytest.mark.parametrize("width,height", [(320, 640), (390, 844), (740, 400)])
+def test_expanded_pdf_keeps_controls_in_reach_on_small_screens(board, width, height):
+    p = board
+    pdf_viewer(p, width, height)
+    rect = p.locator(PREVIEW + ' .ar-scroll').bounding_box()
+    assert rect['width'] >= width - 4 and rect['height'] >= height - (98 if width < 600 else 56)
+    for attr in ('page-next', 'page-prev', 'page', 'zoom-width', 'zoom-fit', 'expand'):
+        button = p.locator(PANEL + ' [data-' + attr + ']')
+        bounds = button.bounding_box()
+        assert bounds and 0 <= bounds['x'] <= width - bounds['width'] + 1
+        assert bounds['y'] + bounds['height'] <= rect['y'] + 1
+    p.click('[data-page-next]')
+    p.wait_for_function("() => document.querySelector('[data-page]')?.value === '2'")
+    p.click('[data-expand]')
+    assert p.is_visible(PANEL + ' .ar-library')
+    assert not p.ctb_keys
 
 
 def test_phone_zoom_controls_and_pdf_navigation_stay_inside_panel(board):
@@ -728,6 +829,105 @@ def test_download_in_answer_table_and_panel_uses_private_original_and_version(bo
     assert not p.ctb_keys
 
 
+def html_viewer(p, html):
+    result_files(p)
+    p.route("**/artifacts/plan", lambda r: r.fulfill(
+        content_type="text/html", body=server._artifacts._HTML_PREFIX + html))
+    show(p)
+    p.click('[data-open-artifact="plan"]')
+    frame = p.frame_locator(PREVIEW + ' iframe')
+    frame.locator('body').wait_for()
+    p.click(PANEL + ' [data-expand]')
+    return frame
+
+
+def test_expanded_html_pages_zoom_and_return_keep_the_live_document(board):
+    p = board
+    frame = html_viewer(p, """
+      <style>body{margin:0}.slide{height:100vh}</style>
+      <section class="slide"><input aria-label="메모"></section>
+      <section class="slide">두 번째</section><section class="slide">세 번째</section>""")
+    iframe = p.locator(PREVIEW + ' iframe')
+    assert iframe.get_attribute("sandbox") == "allow-scripts"
+    bounds = iframe.bounding_box()
+    assert bounds['width'] >= 1436 and bounds['height'] >= 842
+    body = frame.locator('body')
+    content = p.query_selector(PREVIEW + ' iframe').content_frame()
+
+    def page(n):
+        content.wait_for_function("n => Math.abs(scrollY - (n-1)*innerHeight) < 2", arg=n, timeout=1800)
+
+    p.keyboard.press('ArrowRight')
+    page(2)
+    p.keyboard.press('PageDown')
+    page(3)
+    p.keyboard.press('Home')
+    page(1)
+    box = frame.locator('input')
+    box.fill('읽던 문서')
+    p.keyboard.press('ArrowRight')
+    p.keyboard.press('End')
+    assert body.evaluate('() => scrollY') == 0
+    p.click(PANEL + ' [data-page-next]')
+    page(2)
+    p.keyboard.press('PageUp')
+    page(1)
+    initial = body.evaluate('() => innerWidth')
+    p.click(PANEL + ' [data-zoom-in]')
+    content.wait_for_function('w => innerWidth < w', arg=initial)
+    assert iframe.bounding_box()['width'] == pytest.approx(1440, abs=2)
+    p.keyboard.press('0')
+    content.wait_for_function('w => innerWidth === w', arg=initial)
+    box.click()
+    box.evaluate("""b => b.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))""")
+    assert not p.is_visible(GRIP)
+    p.keyboard.press('Escape')
+    p.wait_for_selector(GRIP)
+    assert box.input_value() == '읽던 문서'
+    assert p.is_visible(PANEL + ' .ar-library')
+    assert not p.ctb_keys
+
+
+def test_expanded_html_last_partial_page_goes_back_one_screen(board):
+    p = board
+    html_viewer(p, '<style>body{margin:0;height:230vh}</style>보고서')
+    p.wait_for_selector(PANEL + ' .ar-pager:has-text("1 / 3")')
+    p.keyboard.press('End')
+    p.wait_for_selector(PANEL + ' .ar-pager:has-text("3 / 3")')
+    p.keyboard.press('ArrowLeft')
+    p.wait_for_selector(PANEL + ' .ar-pager:has-text("2 / 3")')
+    p.click(PANEL + ' [data-page-next]')
+    p.wait_for_selector(PANEL + ' [data-page-next]:disabled')
+    p.keyboard.press('ArrowLeft')
+    p.wait_for_selector(PANEL + ' .ar-pager:has-text("2 / 3")')
+    p.keyboard.press('Home')
+    p.wait_for_selector(PANEL + ' .ar-pager:has-text("1 / 3")')
+    assert not p.ctb_keys
+
+
+def test_expanded_html_honors_slide_keys_and_only_relays_real_shortcuts(board):
+    p = board
+    frame = html_viewer(p, """
+        <style>body{margin:0;height:400vh}</style>
+        <button>시작</button>
+        <script>document.addEventListener('keydown', e => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            document.querySelector('button').textContent = '다음 슬라이드';
+          }
+        })</script>""")
+    p.keyboard.press("ArrowRight")
+    deck = frame.get_by_text("다음 슬라이드")
+    deck.wait_for()
+    assert deck.evaluate("() => scrollY") == 0
+    deck.evaluate("""b => b.dispatchEvent(new KeyboardEvent('keydown', {
+      key:'<', code:'Comma', ctrlKey:true, shiftKey:true, bubbles:true}))""")
+    assert p.is_visible(PREVIEW)
+    p.keyboard.press("Control+Shift+Comma")
+    p.wait_for_selector('.con-well')
+    assert not p.is_visible(PANEL) and not p.ctb_keys
+
+
 def test_panel_shortcut_after_interacting_with_a_sandboxed_document(board):
     p = board
     result_files(p)
@@ -900,3 +1100,379 @@ def test_switching_between_answer_files_reuses_the_open_catalogue(board):
     p.wait_for_selector(PREVIEW + ' td')
     assert len([path for path, _, search in p.hits if path.endswith('/artifacts') and not search]) == 1
     assert not any(search.startswith('since=') for _, _, search in p.hits)
+
+
+def home_answer(p, prefix=""):
+    from test_reading_live import turn
+
+    p.catalog = []
+    old, now = turn("old", "이전 요청"), turn("now", "보고서 두 개")
+    files = {"/home/test/" + folder + "/index.html":
+             dict(entry(folder, "document", "index.html", "html", path=f"~/{folder}/index.html"),
+                  turn="now", home=True) for folder in ("report", "starter")}
+    body = "".join(f'<p><a href="{href}">자료 열기</a></p>' for href in files)
+    now_data = {**now, "answer": "결과", "files": files,
+                "html": prefix + body + '<a href="~/한글%20제목/missing.pdf">누락</a>',
+                "file_issues": {"~/한글%20제목/missing.pdf": "파일이 없습니다."}}
+    p.route("**/codex_alpha/turns**", lambda r: r.fulfill(json=(
+        {"turns": [old, now], "revision": "1"} if urlsplit(r.request.url).path.endswith("/turns")
+        else now_data if urlsplit(r.request.url).path.endswith("/now") else {**old, "answer": "이전 결과"})))
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_home_files_show_actual_names_and_copy_without_opening(board, width):
+    p = board
+    home_answer(p)
+    hits = []
+
+    def serve(r):
+        hits.append(urlsplit(r.request.url).query)
+        r.fulfill(content_type="text/html", body="<h1>자료 본문</h1>")
+
+    p.route("**/artifacts/report**", serve)
+    p.evaluate("""() => {
+      window.paths = [];
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText:async text=>window.paths.push(text)}});
+    }""")
+    show(p, width=width)
+    info = p.locator("#ctb-reader [data-file-info]")
+    info.first.wait_for()
+    assert info.count() == 2 and not hits
+    for name in ("report", "starter"):
+        assert name + "/index.html" in p.inner_text("#ctb-reader")
+    p.fill(".con-input", "작업 초안")
+    info.first.press("Enter")
+    note = p.locator(".rd-file-reason:visible")
+    assert "미리보기" in note.inner_text() and "/home/test/report/index.html" in note.inner_text()
+    note.locator("[data-copy-path]").click()
+    assert p.evaluate("window.paths") == ["/home/test/report/index.html"] and not hits
+    info.first.click()
+    p.evaluate("""() => {
+        navigator.clipboard.writeText = () => Promise.reject(Error());
+        document.execCommand = () => false;
+    }""")
+    reason = p.locator("#ctb-reader [data-file-reason]")
+    reason.click()
+    note.locator("[data-copy-path]").click()
+    assert "직접" in note.inner_text() and "~/한글 제목/missing.pdf" in note.inner_text() and not hits
+    assert note.locator("[data-file-path]").evaluate("e => getComputedStyle(e).userSelect !== 'none'")
+    reason.click()
+    launch = p.locator('[data-open-artifact="report"]')
+    launch.click()
+    p.frame_locator(PREVIEW + " iframe").get_by_text("자료 본문").wait_for()
+    assert hits == ["turn=now"]
+    p.click(PANEL + " [data-close]" if width == 390 else TOGGLE)
+    assert launch.evaluate("b => document.activeElement === b")
+    assert p.input_value(".con-input") == "작업 초안"
+    p.click("[data-read-prev]")
+    p.wait_for_selector('#ctb-reader :text("이전 결과")')
+    p.click(TOGGLE)
+    assert not p.locator('[data-item="report"]').count() and not p.locator(PREVIEW + " iframe").count()
+    assert not p.ctb_keys
+
+
+def test_home_preview_is_discarded_on_turn_or_session_change(board):
+    p = board
+    home_answer(p)
+    pending = []
+    p.route("**/artifacts/report**", lambda r: pending.append(r))
+    show(p)
+    p.click('[data-open-artifact="report"]')
+    p.wait_for_selector('[data-item="report"]')
+    p.click("[data-read-prev]")
+    p.wait_for_selector('#ctb-reader :text("이전 결과")')
+    assert not p.locator('[data-item="report"]').count()
+    p.click("[data-read-next]")
+    p.click('[data-open-artifact="report"]')
+    p.wait_for_selector('[data-item="report"]')
+    p.evaluate("() => window.ctbConsole.open('claude_beta')")
+    p.wait_for_function("() => window.ctbConsole._state.session === 'claude_beta'")
+    assert len(pending) == 2
+    for old in pending:
+        try:
+            old.fulfill(content_type="text/html", body="<h1>다른 세션에 노출 금지</h1>")
+        except live_board.sync_api.Error as exc:
+            assert "closed" in str(exc).lower() or "cancel" in str(exc).lower()
+    p.wait_for_timeout(100)
+    assert not p.locator(PREVIEW + " iframe").count() and not p.locator('[data-item="report"]').count()
+
+
+def test_home_html_isolated_from_parent_and_network_and_internal_links(board):
+    from ctb_dashboard.artifacts import _HTML_PREFIX
+
+    p = board
+    shipped = TestClient(server.app).get("/")
+    p.route("http://ctb.test/?board=1", lambda r: r.fulfill(
+        content_type="text/html", body=shipped.content,
+        headers={"Content-Security-Policy": shipped.headers["content-security-policy"]}))
+    p.reload()
+    home_answer(p)
+    attempts = []
+
+    def blocked(r):
+        attempts.append(urlsplit(r.request.url).path)
+        r.abort()
+
+    p.route("https://outside.invalid/**", blocked)
+    p.route("**/artifacts/starter**", blocked)
+    p.route("**/artifacts/report**", lambda r: r.fulfill(content_type="text/html", body=_HTML_PREFIX + """
+        <img src="https://outside.invalid/pixel">
+        <a href="https://outside.invalid/next">외부 링크</a>
+        <a href="~/another/hidden.md">다른 파일</a>
+        <script>
+          try { parent.document.body.dataset.bad = '1'; } catch (_) {}
+          fetch('https://outside.invalid/remote').catch(()=>{});
+          document.body.dataset.done = '1';
+        </script>"""))
+    show(p)
+    p.click('[data-open-artifact="report"]')
+    frame = p.frame_locator(PREVIEW + " iframe")
+    frame.locator("body[data-done]").wait_for()
+    assert not p.get_attribute("body", "data-bad")
+    assert not frame.locator("[data-open-artifact]").count()
+    frame.get_by_text("외부 링크").click()
+    p.wait_for_timeout(180)
+    assert not attempts
+
+
+def test_closing_file_panel_restores_source_after_width_change(board):
+    p = board
+    home_answer(p, prefix="<p>검증 조건</p>" * 40)
+    p.route("**/artifacts/report**", lambda r: r.fulfill(content_type="text/html", body="<h1>검토본</h1>"))
+    show(p)
+    link = p.locator('[data-open-artifact="report"]')
+    link.wait_for()
+    if p.is_visible(PANEL):
+        p.click(TOGGLE)
+    link.evaluate("b => b.scrollIntoView({block:'center'})")
+    offset = "b => b.getBoundingClientRect().top - b.closest('.rd-scroll').getBoundingClientRect().top"
+    before = link.evaluate(offset)
+    link.press("Enter")
+    p.frame_locator(PREVIEW + " iframe").get_by_text("검토본").wait_for()
+    p.click(TOGGLE)
+    assert link.evaluate("b => b === document.activeElement")
+    assert link.evaluate(offset) == pytest.approx(before, abs=2)
+
+
+@pytest.mark.parametrize("download", [False, True])
+@pytest.mark.parametrize("shared", [False, True], ids=["home", "shared-html"])
+def test_stale_answer_link_reloads_metadata_then_waits_for_new_click(board, download, shared):
+    from test_reading_live import turn
+
+    p = board
+    p.catalog = []
+    row = turn("now", "요청\n" * 40)
+    href = "/projects/worklog/work/review-plans/index.html" if shared else "~/새 폴더/결과.md"
+    ids = iter(("first", "replacement"))
+    hits = []
+
+    def read(r):
+        if urlsplit(r.request.url).path.endswith("/turns"):
+            return r.fulfill(json={"turns": [row], "revision": "1"})
+        uid = next(ids)
+        if shared:
+            file = dict(entry(uid, "document", "index.html", "html", path=href.removeprefix("/projects/")),
+                        turn="now", download=download)
+        else:
+            file = dict(entry(uid, "document", "결과.md", "markdown", path=href),
+                        turn="now", home=True, download=download)
+        return r.fulfill(json={**row, "answer": "결과", "files": {href: file},
+                              "html": f'<p><a href="{href}">현재 자료</a></p>'})
+
+    def file(r):
+        assert urlsplit(r.request.url).query == "turn=now"
+        if "/first" in r.request.url:
+            hits.append("first")
+            return r.fulfill(status=404, json={"detail": "파일이 바뀌었습니다."})
+        hits.append("replacement")
+        if download:
+            return r.fulfill(content_type="application/octet-stream", body=b"after")
+        if shared:
+            return r.fulfill(content_type="text/html", body="<h1>새 문서</h1>")
+        r.fulfill(json={"html": "<h1>새 문서</h1>"})
+
+    p.route("**/codex_alpha/turns**", read)
+    p.route("**/artifacts/first**", file)
+    p.route("**/artifacts/replacement**", file)
+    show(p, width=390)
+    p.fill(".con-input", "초안")
+    p.click("[data-jump-answer]")
+    attr = "download" if download else "open"
+    p.click(f'[data-{attr}-artifact="first"]')
+    p.click("[data-reload-answer-files]")
+    new = p.locator(f'[data-{attr}-artifact="replacement"]')
+    new.wait_for()
+    assert new.evaluate("b => b === document.activeElement")
+    assert not p.is_visible(PANEL) and hits == ["first"]
+    assert p.input_value(".con-input") == "초안"
+    if download:
+        with p.expect_download() as saved:
+            new.click()
+        assert saved.value.path().read_bytes() == b"after"
+    else:
+        new.click()
+        if shared:
+            p.frame_locator(PREVIEW + " iframe").get_by_text("새 문서").wait_for()
+        else:
+            p.wait_for_selector(PREVIEW + " h1:text('새 문서')")
+    assert hits == ["first", "replacement"]
+
+
+def numbered_pdf(p, width=390, height=844, start=50, delay=()):
+    """A PDF whose served pages are counted and can be held back."""
+    pdf_viewer(p, width, height)
+    p.pages, p.waiting = [], []
+
+    def serve(r):
+        number = int((parse_qs(urlsplit(r.request.url).query).get("page") or ["1"])[0])
+        p.pages.append(number)
+        if number in delay:
+            return p.waiting.append(r)
+        r.fallback()
+
+    p.route("**/artifacts/paper?*", serve)
+    if start > 1:
+        # Far from the pages the first view already fetched.
+        p.fill("[data-page]", str(start))
+        p.press("[data-page]", "Enter")
+        on_page(p, start)
+        p.focus(PREVIEW + " .ar-image")
+
+
+def on_page(p, number):
+    p.wait_for_function("""n => document.querySelector('[data-page]')?.value === n &&
+        !document.querySelector('#ctb-artifacts [data-preview][aria-busy]')""", arg=str(number))
+
+
+def settled(p, *pages):
+    for _ in range(100):
+        if set(pages) <= set(p.pages):
+            return p.wait_for_timeout(120)
+        p.wait_for_timeout(20)
+    raise AssertionError(f"never prefetched {pages}: {p.pages}")
+
+
+def finger(p, *points, pause=20):
+    cdp = p.context.new_cdp_session(p)
+    cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 2})
+    for i, (x, y) in enumerate(points):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove" if i else "touchStart", "touchPoints": [{"id": 1, "x": x, "y": y}]})
+        p.wait_for_timeout(pause)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def test_neighbouring_pdf_pages_are_ready_before_they_are_opened(board):
+    p = board
+    numbered_pdf(p)
+    p.keyboard.press("ArrowRight")
+    on_page(p, 51)
+    settled(p, 52, 53)
+    seen = list(p.pages)
+    assert len(seen) == len(set(seen)), "a page was fetched twice"
+    # Nothing may be needed from the network for the next turn.
+    p.route("**/artifacts/paper?*", lambda r: r.abort())
+    p.keyboard.press("ArrowRight")
+    on_page(p, 52)
+    p.keyboard.press("ArrowLeft")
+    on_page(p, 51)
+    assert p.locator(PREVIEW + " img").count() == 1 and not p.locator("[data-error]").count()
+
+
+def test_a_page_already_loading_is_joined_not_requested_again(board):
+    p = board
+    numbered_pdf(p, delay={52})
+    p.keyboard.press("ArrowRight")
+    on_page(p, 51)
+    settled(p, 52)
+    p.keyboard.press("ArrowRight")
+    p.wait_for_selector(PREVIEW + "[aria-busy=true]")
+    p.wait_for_timeout(100)
+    assert p.pages.count(52) == 1
+    p.waiting[0].fallback()
+    on_page(p, 52)
+
+
+def test_a_failed_prefetch_is_silent_and_retried_on_open(board):
+    p = board
+    numbered_pdf(p, delay={52})
+    p.keyboard.press("ArrowRight")
+    on_page(p, 51)
+    settled(p, 52)
+    p.waiting.pop().fulfill(status=429, json={"detail": "busy"})
+    p.wait_for_timeout(150)
+    assert not p.locator("[data-error]").count() and p.is_visible(PREVIEW + " img")
+    p.keyboard.press("ArrowRight")
+    settled(p, 52)
+    while not p.waiting:
+        p.wait_for_timeout(20)
+    p.waiting.pop().fallback()
+    on_page(p, 52)
+
+
+def test_prefetched_pages_never_outlive_their_document(board):
+    p = board
+    numbered_pdf(p)
+    p.keyboard.press("ArrowRight")
+    on_page(p, 51)
+    settled(p, 52)
+    p.keyboard.press("Escape")
+    p.select_option(SELECT, "saved-abc")
+    p.wait_for_function("() => document.querySelector('#ctb-artifacts img')?.naturalWidth")
+    revisions = []
+    p.route("**/artifacts/paper?*revision=*", lambda r: (revisions.append(r.request.url), r.fallback()))
+    p.click("[data-page-next]")
+    on_page(p, 52)
+    p.wait_for_timeout(150)
+    assert all("revision=saved-abc" in url for url in revisions)
+
+
+@pytest.mark.parametrize("fitted", [True, False])
+def test_swiping_turns_pdf_pages_on_a_phone(board, fitted):
+    p = board
+    numbered_pdf(p, start=1)
+    p.click("[data-zoom-fit]" if fitted else "[data-zoom-width]")
+    finger(p, (300, 400), (260, 402), (180, 405), (90, 408))
+    on_page(p, 2)
+    finger(p, (90, 400), (140, 402), (220, 405), (310, 408))
+    on_page(p, 1)
+    # First page: nothing before it. The page springs back.
+    finger(p, (90, 400), (180, 402), (310, 405))
+    p.wait_for_timeout(120)
+    assert p.input_value("[data-page]") == "1"
+    assert p.locator(PREVIEW + " .ar-stage").evaluate("e => e.style.transform") == ""
+    assert not p.locator(PREVIEW + " img.ar-zoom").count() or not fitted, "a swipe also zoomed"
+    assert not p.ctb_keys
+
+
+def test_scrolling_panning_pinching_and_small_drags_do_not_turn_the_page(board):
+    p = board
+    numbered_pdf(p, start=1)
+    finger(p, (200, 600), (205, 520), (230, 400), (260, 300))
+    finger(p, (200, 400), (190, 400), (180, 400), pause=120)
+    for _ in range(3):
+        p.click("[data-zoom-in]")
+    box = p.locator(PREVIEW + " .ar-image")
+    before = box.evaluate("e => e.scrollLeft")
+    assert before > 20
+    finger(p, (300, 400), (220, 400), (120, 400))
+    assert box.evaluate("e => e.scrollLeft") > before
+    p.click("[data-zoom-width]")
+    cdp = p.context.new_cdp_session(p)
+    for phase, xs in (("touchStart", (150, 200)), ("touchMove", (60, 90)), ("touchMove", (30, 60))):
+        cdp.send("Input.dispatchTouchEvent", {"type": phase, "touchPoints": [
+            {"id": n, "x": x, "y": 400} for n, x in enumerate(xs)]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    p.wait_for_timeout(150)
+    assert p.input_value("[data-page]") == "1"
+
+
+def test_a_mouse_drag_still_only_moves_the_page(board):
+    p = board
+    numbered_pdf(p, 1366, 768, start=1)
+    p.mouse.move(900, 400)
+    p.mouse.down()
+    p.mouse.move(300, 405, steps=4)
+    p.mouse.up()
+    p.wait_for_timeout(120)
+    assert p.input_value("[data-page]") == "1"

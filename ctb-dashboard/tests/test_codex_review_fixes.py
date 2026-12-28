@@ -252,7 +252,6 @@ def test_the_claude_subset_of_discovery_equals_the_old_claude_filter():
 
 def _completions(monkeypatch, entries):
     sent = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {e["name"] for e in entries})
     monkeypatch.setattr(_srv.push, "notify", lambda name, body, title=None: sent.append(name) or 1)
     monkeypatch.setattr(_srv, "_pushed_completions", {})
     monkeypatch.setattr(_srv, "_save_pushed_completions", lambda: None)

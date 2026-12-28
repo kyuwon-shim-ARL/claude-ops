@@ -35,9 +35,13 @@ def lab(tmp_path, monkeypatch):
     def pane(argv, **_):
         assert argv[:4] == ["tmux", "display-message", "-p", "-t"]
         name = argv[4][1:-1]
-        if name not in {"codex_lab", "claude_lab", "claude_lab_sh", "codex_lab_wt_run"}:
+        if name in {"codex_worklog", "claude_worklog", "codex_worklog_wt_run"}:
+            project = root.parent / "worklog"
+        elif name in {"codex_lab", "claude_lab", "claude_lab_sh", "codex_lab_wt_run"}:
+            project = root
+        else:
             return subprocess.CompletedProcess(argv, 0, "\t\t\n")
-        target = worktree if name.endswith("_run") else root
+        target = project / ".claude/worktrees/run" if name.endswith("_run") else project
         shell = "1" if name.endswith("_sh") else ""
         return subprocess.CompletedProcess(argv, 0, f"{name}\t{shell}\t{target}\n")
 
@@ -356,12 +360,13 @@ def test_unchanged_tree_skips_enumeration_but_finds_edits_adds_and_deletes(lab, 
 TURN_URL = URL.removesuffix("artifacts") + "turns/answer"
 
 
-def linked_answer(monkeypatch, md):
+def linked_answer(monkeypatch, md, url=TURN_URL):
     def detail(name, uid):
-        return {"answer": md, "html": server._turns.render(md)}
+        return {"answer": md, "html": server._turns.render(md), "id": uid,
+                "status": "answered", "version": server._turns._hash(md), "question_session": "thread"}
 
     monkeypatch.setattr(server._turns, "detail", detail)
-    return get(url=TURN_URL).json()
+    return get(url=url).json()
 
 
 def test_result_opens_exact_local_files_before_indexing_and_keeps_markdown_tables(lab, monkeypatch):
@@ -523,7 +528,8 @@ def test_linked_release_excludes_state_symlinks_and_sibling_repositories(lab, ch
     md = " ".join(f"[open](<{checkout}/{path}>)" for path in
                   blocked + [".git/config.md", "link/private.md", "../unrelated/private.md", "%2e%2e/unrelated/private.md"])
     data = linked_answer(monkeypatch, md + f" [open]({outside}/private.md)")
-    assert not data["files"]
+    assert list(data["files"]) == [str(outside / "private.md")]
+    assert get(url=download_url(data["files"][str(outside / "private.md")])).content == b"private"
     local = lab / ".omc/v23-dev/kit-abcdef1234/README.md"
     local.parent.mkdir(parents=True)
     local.write_text("# Active")
@@ -543,6 +549,9 @@ def test_recheck_checkout_registration_and_file_version(lab, checkout, monkeypat
     item, = get(url=TURN_URL).json()["files"].values()
     assert get(url=download_url(item)).content == b"replacement"
     (checkout / ".git").rename(checkout / "old-pointer")
+    # Git still lists the path as prunable. It cannot become a home attachment.
+    assert client.get(download_url(item), headers=AUTH).status_code == 404
+    assert not get(url=TURN_URL).json()["files"]
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     assert client.get(download_url(item), headers=AUTH).status_code == 404
     assert not get(url=TURN_URL).json()["files"]
@@ -592,6 +601,157 @@ def test_report_links_in_a_shared_output_folder_are_scoped_to_the_answer(lab, mo
     assert client.get(book, headers=AUTH).status_code == 404
 
 
+@pytest.mark.parametrize("name", ["codex_lab", "claude_lab"])
+def test_other_projects_html_report_opens_only_from_the_saved_answer(lab, monkeypatch, name):
+    project = lab.parent / "worklog"
+    folder = project / "work/review-plans/2026-12-22/dpeb-integration"
+    folder.mkdir(parents=True)
+    (project / ".git").mkdir()
+    doc = folder / "index.html"
+    doc.write_text('<h1>본문</h1><details id="sources">상세 근거</details><script>void 0</script>')
+    md = f"[본문과 상세 근거를 함께 보는 웹 문서]({doc})"
+    answer = TURN_URL.replace("codex_lab", name)
+    url = URL.replace("codex_lab", name)
+    data = linked_answer(monkeypatch, md, answer)
+    assert data["file_issues"] == {}
+    item = data["files"][str(doc)]
+    assert item["format"] == "html" and item["turn"] == "answer"
+    assert item["path"] == str(doc.relative_to(lab.parent))
+    assert not any(k in item for k in ("checkout", "download", "home"))
+    assert not server._with_result_files(name, {"html": data["html"]})["files"]
+    endpoint = url + "/" + item["id"]
+    target, original = endpoint + "?turn=answer", endpoint + "/download?turn=answer"
+    assert client.get(target).status_code == 403
+    for suffix in ("", "/history", "?turn=other", "?turn=answer&revision=old"):
+        assert client.get(endpoint + suffix, headers=AUTH).status_code == 404
+    response = get(url=target)
+    assert response.headers["x-ctb-snapshot"] == "none"
+    assert response.headers["content-security-policy"] == "sandbox allow-scripts"
+    assert "connect-src 'none'" in response.text and response.content.endswith(doc.read_bytes())
+    assert get(url=original).content == doc.read_bytes()
+    assert not listing(url)
+    linked_answer(monkeypatch, "현재 답변에는 링크가 없습니다.", answer)
+    assert client.get(target, headers=AUTH).status_code == 404
+    linked_answer(monkeypatch, md, answer)
+    doc.write_text("<p>변경됨</p>")
+    assert client.get(target, headers=AUTH).status_code == 404
+    assert client.get(original, headers=AUTH).status_code == 404
+
+
+def test_shared_html_link_and_download_require_a_designated_output_directory(lab, monkeypatch):
+    project = lab.parent / "another"
+    paths = [project / folder / "참고 자료.HTM"
+             for folder in ("work", "outputs", "results", "reports", "artifacts", "deliverables")]
+    private = [project / "internal.html", project / "src/work/app.html",
+               project / "reports/keys/backup.html", project / "work/.state/a.html",
+               project / "work/other-repo/index.htm", project / "outputs/access-token.html"]
+    for path in paths + private:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("<p>report</p>")
+    (project / "work/other-repo/.git").mkdir()
+    (project / "work/link.html").symlink_to(private[0])
+    (project / "work/hard.htm").hardlink_to(private[0])
+    private.extend([project / "work/link.html", project / "work/hard.htm"])
+    for label in ("열기", "다운로드"):
+        md = " ".join(f"[{label}](<{p}>)" for p in paths + private)
+        result = linked_answer(monkeypatch, md)
+        assert set(result["files"]) == set(map(str, paths))
+        assert set(result["file_issues"]) == set(map(str, private))
+        assert "공유 자료 폴더" in result["file_issues"][str(private[0])]
+        for item in result["files"].values():
+            if label == "열기":
+                assert item["format"] == "html" and not item.get("download")
+            else:
+                assert item["download"]
+                assert client.get(URL + "/" + item["id"] + "?turn=answer", headers=AUTH).status_code == 404
+            assert get(url=download_url(item)).content == b"<p>report</p>"
+
+
+@pytest.fixture
+def reader(lab):
+    (lab.parent / "worklog/.claude/worktrees/run").mkdir(parents=True)
+    folder = Path.home() / ".local/state/worklog/session-resume-20261220/reader"
+    folder.mkdir(parents=True)
+    doc = folder / "Worklog-table-preview.html"
+    doc.write_text("<!doctype html><button>보충표 찾기</button>")
+    return doc
+
+
+@pytest.mark.parametrize("name", ["codex_worklog", "claude_worklog", "codex_worklog_wt_run"])
+def test_worklog_reader_only_opens_from_the_recorded_answer(reader, monkeypatch, name):
+    url = URL.replace("codex_lab", name)
+    answer = TURN_URL.replace("codex_lab", name)
+    md = f"[DPEB 연구검토본 시제품 열기 →]({reader})"
+    data = linked_answer(monkeypatch, md, answer)
+    assert not data["file_issues"]
+    item = data["files"][str(reader)]
+    assert item["format"] == "html" and item["turn"] == "answer"
+    assert "checkout" not in item and not item.get("download")
+    assert listing(url) == []
+    endpoint = url + "/" + item["id"]
+    preview_url = endpoint + "?turn=answer"
+    assert client.get(preview_url).status_code == 403
+    for suffix in ("", "/history", "?turn=other", "?turn=answer&revision=saved-x"):
+        assert client.get(endpoint + suffix, headers=AUTH).status_code == 404
+    response = get(url=preview_url)
+    assert response.headers["x-ctb-snapshot"] == "none"
+    assert response.headers["content-security-policy"] == "sandbox allow-scripts"
+    assert "connect-src 'none'" in response.text and response.content.endswith(reader.read_bytes())
+    assert get(url=endpoint + "/download?turn=answer").content == reader.read_bytes()
+    assert not server._with_result_files(name, {"html": data["html"]})["files"]
+    assert not get(url=TURN_URL).json()["files"]
+    linked_answer(monkeypatch, "링크가 사라진 답변", answer)
+    assert client.get(preview_url, headers=AUTH).status_code == 404
+    assert not listing(url)
+
+
+def test_worklog_reader_checks_date_directory_filename_and_version(reader, monkeypatch):
+    from urllib.parse import unquote
+
+    answer = TURN_URL.replace("codex_lab", "codex_worklog")
+    state = reader.parents[2]
+    other = state / "session-resume-20270104/reader/연구 검토.htm"
+    other.parent.mkdir(parents=True)
+    other.write_text("<p>draft</p>")
+
+    def linked():
+        data = linked_answer(monkeypatch, f"[열기](<{other}#chapter>)", answer)
+        href, item = next(iter(data["files"].items()))
+        assert unquote(href) == str(other) + "#chapter" and item["fragment"] == "chapter"
+        return download_url(item).replace("codex_lab", "codex_worklog")
+
+    url = linked()
+    assert get(url=url).content == other.read_bytes()
+    other.write_text("다른 버전")
+    assert client.get(url, headers=AUTH).status_code == 404
+    url = linked()
+    other.parent.rename(other.parent.with_name("moved"))
+    other.parent.symlink_to(other.parent.with_name("moved"))
+    assert client.get(url, headers=AUTH).status_code == 404
+    assert not get(url=answer).json()["files"]
+
+
+def test_worklog_reader_does_not_grant_access_to_private_state(reader, monkeypatch):
+    answer = TURN_URL.replace("codex_lab", "codex_worklog")
+    state = reader.parents[2]
+    private = [state / "session-resume-latest/reader/x.html",
+               state / "session-resume-20261220/other/x.html", state / "x.html",
+               state.parent / "elsewhere/session-resume-20261220/reader/x.html",
+               reader.parent / ".private.html", reader.parent / "data.json", reader.parent / "private.pdf",
+               reader.parent / "nested/x.html", reader.parent / "test.html.bak"]
+    for f in private:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("private")
+    alias = reader.parent / "alias.html"
+    alias.symlink_to(reader)
+    bad = [*private, alias, f"{reader.parent}/%2e%2e/other/x.html", f"{reader.parent}/../other/x.html"]
+    md = " ".join(f"[다운로드]({f})" for f in bad)
+    assert not linked_answer(monkeypatch, md, answer)["files"]
+    missing = reader.with_name("missing.html")
+    data = linked_answer(monkeypatch, f"[열기]({missing})", answer)
+    assert "찾을 수 없" in data["file_issues"][str(missing)]
+
+
 def test_shared_attachment_exclusions_and_missing_file_reasons(lab, monkeypatch):
     other = lab.parent / "examples"
     folder = other / "outputs"
@@ -599,11 +759,11 @@ def test_shared_attachment_exclusions_and_missing_file_reasons(lab, monkeypatch)
     (other / "private.md").write_text("private")
     (folder / ".private.md").write_text("private")
     (folder / "moved.md").symlink_to(other / "private.md")
-    (folder / "script.html").write_text("<script>alert(1)</script>")
+    (other / "script.html").write_text("<script>alert(1)</script>")
     (folder / "report.md").write_text("ok")
     result = linked_answer(monkeypatch,
         f"[다른 문서]({other}/private.md) [숨김]({folder}/.private.md) [링크]({folder}/moved.md) "
-        f"[경로]({folder}/../private.md) [문서]({folder}/script.html) [삭제]({folder}/missing.pdf) "
+        f"[경로]({folder}/../private.md) [문서]({other}/script.html) [삭제]({folder}/missing.pdf) "
         "[로컬](missing.pdf) [다른 형식](example.py)")
     assert result["files"] == {}
     issues = result["file_issues"]
@@ -640,7 +800,8 @@ def test_explicit_downloads_can_reference_exact_attachments_in_projects_and_down
             f"[다운로드]({other}/.비공개.pdf) [다운로드]({Path.home()}/private.pdf) "
             f"[다운로드]({other}/../work/보고서.pdf)")
     files = linked_answer(monkeypatch, md)["files"]
-    assert len(files) == 4
+    assert len(files) == 5
+    assert get(url=download_url(files[str(Path.home() / "private.pdf")])).content == b"private"
     assert listing() == []
     for i, folder in enumerate((other, downloads)):
         for fmt in ("pdf", "hwpx"):

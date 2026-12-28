@@ -336,6 +336,24 @@ def codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
     return owned_codex_rollouts(name, tmux=tmux, proc_root=proc_root)[2]
 
 
+def open_rollouts(pid: int, proc_root: str = "/proc") -> List[str]:
+    """Only the rollout files held open by this process."""
+    found = []
+    fd_dir = f"{proc_root}/{pid}/fd"
+    try:
+        fds = os.listdir(fd_dir)
+    except OSError:
+        return found
+    for fd in fds:
+        try:
+            target = os.readlink(f"{fd_dir}/{fd}")
+        except OSError:
+            continue
+        if _ROLLOUT.search(target) and os.path.exists(target) and target not in found:
+            found.append(target)
+    return found
+
+
 def owned_codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmux,
                          proc_root: str = "/proc") -> Tuple[str, int, List[str]]:
     """Return the pane and owning Codex PID alongside the open files."""
@@ -343,19 +361,7 @@ def owned_codex_rollouts(name: str, *, tmux: Callable[..., Optional[str]] = _tmu
     for pid in descendants(pane_pid, proc_root):
         if _comm(pid, proc_root) != "codex":
             continue
-        found = []
-        fd_dir = f"{proc_root}/{pid}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                target = os.readlink(f"{fd_dir}/{fd}")
-            except OSError:
-                continue
-            if _ROLLOUT.search(target) and os.path.exists(target) and target not in found:
-                found.append(target)
+        found = open_rollouts(pid, proc_root)
         if found:
             return pane_id, pid, sorted(found, key=os.path.getmtime)
     raise AnswerError(404, "이 세션의 Codex 기록 파일을 찾지 못했습니다")

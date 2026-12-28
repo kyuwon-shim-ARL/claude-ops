@@ -1,4 +1,4 @@
-"""CLI-reported token counts and quota windows. No account/API calls."""
+"""CLI-reported token counts, local login changes and quota windows."""
 
 from __future__ import annotations
 
@@ -6,9 +6,15 @@ import json
 import os
 import re
 import stat
+import subprocess
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
+
+from . import answer_source, codex_state, cxa_status
 
 
 def _obj(value):
@@ -88,6 +94,247 @@ def _seconds(iso):
         return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
     except (ValueError, OSError, OverflowError):
         return 0
+
+
+def _slot(folder):
+    """Read the switcher's label only. Never open credentials or saved accounts."""
+    try:
+        fd = os.open(folder / ".current", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            meta = os.fstat(fd)
+            if stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid() and meta.st_nlink == 1:
+                label = f.read(66)
+                if re.fullmatch(rb"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\n?", label):
+                    return label.decode().strip()
+    except OSError:
+        pass
+    return ""
+
+
+@lru_cache(maxsize=8)
+def _login_slot(home, changed_ns):
+    """After a direct login .current may be stale. Only keep cxa's verified label."""
+    helper = Path.home() / "bin/cxa"
+    try:
+        mode = helper.lstat()
+        if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o022:
+            return ""
+        output = subprocess.check_output(
+            [str(helper), "whoami"], timeout=2, cwd="/", stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "CODEX_HOME": str(home), "LANG": "C.UTF-8"})
+        match = re.match(rb"slot: +([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})\n", output)
+        return match[1].decode() if match else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _login(pane, folder):
+    """Return the explicit switch time, credential change time and local label."""
+    codex = pane.agent == "codex"
+    if codex and cxa_status.process_home(Path("/proc") / str(pane.pid)) != folder.parent.resolve():
+        return None
+    try:
+        marker = (folder / ".switched").stat()
+    except FileNotFoundError:
+        marker = None
+    switched = marker.st_mtime if marker else 0
+    label = _slot(folder) if switched else ""
+    if codex:
+        # cxa copies files with cp -p. Only ctime detects a replacement that
+        # retained a previous login's mtime. Never read credentials here.
+        try:
+            auth = (folder.parent / "auth.json").lstat()
+        except FileNotFoundError:
+            return switched, 0, label
+        if not stat.S_ISREG(auth.st_mode) or auth.st_uid != os.getuid():
+            raise OSError("Unverified Codex login")
+        if not marker or auth.st_ctime_ns > marker.st_ctime_ns:
+            verified = _login_slot(folder.parent, auth.st_ctime_ns)
+            if verified and label and verified != label:
+                switched = max(switched, auth.st_ctime)
+            return switched, auth.st_ctime, verified
+    return switched, 0, label
+
+
+def _footer_limits(screen):
+    """Context left and cumulative tokens used are unrelated to account quotas."""
+    lines = screen.split("\n")
+    box = codex_state.input_index(lines)
+    if box is None or not codex_state._layout_is_live(lines, box):
+        return {}
+    footer = lines[codex_state.footer_index(lines, box)]
+    result = {}
+    for field in footer.strip().split(" · "):
+        if field.startswith(("/", "~/")):
+            break
+        match = re.fullmatch(r"(5h|weekly) (\d{1,3})% left", field, re.I)
+        if match:
+            minutes = 300 if match[1].lower() == "5h" else 10080
+            if minutes in result or int(match[2]) > 100:
+                return {}
+            result[minutes] = int(match[2])
+    return result
+
+
+# A menu temporarily replaces the footer. Carry percentages only from
+# this exact process, thread and switch.
+_footers = OrderedDict()
+_footer_lock = threading.Lock()
+
+
+def _peer_samples(path, since):
+    """Read a bounded tail of an open CLI rollout, ignoring prompts and subagents."""
+    size = 256 * 1024
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mtime < since:
+                return
+            meta = _obj(json.loads(f.readline(size)))
+            origin = _obj(meta.get("payload"))
+            if (meta.get("type") != "session_meta" or origin.get("source") != "cli"
+                    or origin.get("parent_thread_id")):
+                return
+            start = max(0, st.st_size - size)
+            f.seek(start)
+            lines = f.read(size).split(b"\n")
+    except (OSError, ValueError, RecursionError):
+        return
+    # The first line can be partial. A later event may describe only one
+    # of the two windows, so keep the newest sample of each independently.
+    for line in lines[1:]:
+        if b'"rate_limits"' not in line:
+            continue
+        try:
+            event = _obj(json.loads(line))
+        except (ValueError, RecursionError):
+            continue
+        payload = _obj(event.get("payload"))
+        if event.get("type") != "event_msg" or payload.get("type") != "token_count":
+            continue
+        at = _seconds(str(event.get("timestamp")))
+        if at >= since and (windows := _limits(payload.get("rate_limits"))):
+            yield at, windows
+
+
+class _AccountResets:
+    """Only reset times are account-wide. Keep percentages and tokens pane-local."""
+
+    def __init__(self, home, login):
+        switched, changed, _ = login
+        self.home = home
+        self.since = max(switched, changed)
+        self.samples = {}
+        self.check_after = 0
+
+    def record(self, at, windows, now):
+        if not self.since <= at <= now:
+            return
+        for w in windows:
+            minutes, reset = w["minutes"], w.get("reset", 0)
+            if minutes not in (300, 10080) or not reset:
+                continue
+            previous, value = self.samples.get(minutes, (0, 0))
+            if at > previous:
+                self.samples[minutes] = at, reset
+            elif at == previous and value != reset:
+                self.samples[minutes] = at, 0
+
+    def fill(self, windows, now):
+        if not any(w["minutes"] in (300, 10080) and not w.get("reset") for w in windows):
+            return windows
+        # Cold dashboard or an idle pane: don't require visiting a busy
+        # sibling first. Amortize the file reads over all polling clients.
+        if time.monotonic() >= self.check_after:
+            peers = cxa_status.recent_pids(self.home, self.since)
+            if peers:
+                self.check_after = time.monotonic() + 30
+                for pid in peers:
+                    for path in answer_source.open_rollouts(pid):
+                        if not Path(path).is_relative_to(self.home / "sessions"):
+                            continue
+                        for at, samples in _peer_samples(path, self.since):
+                            self.record(at, samples, now)
+        result = []
+        for w in windows:
+            _, reset = self.samples.get(w["minutes"], (0, 0))
+            result.append(dict(w, reset=reset) if not w.get("reset") and reset > now else w)
+        return result
+
+
+# A new home, switch time, credential generation or slot gets an empty
+# cache, even if a previously used account name comes back.
+_reset_lock = threading.Lock()
+_account_resets = lru_cache(maxsize=1)(_AccountResets)
+
+
+def current(pane, info, screen):
+    """Reconcile the live meter without rewriting an answer's historical usage."""
+    usage = info.get("usage", {}).copy()
+    codex = pane.agent == "codex"
+    folder = (Path(os.environ.get("CODEX_HOME") or "~/.codex") / "accounts" if codex else
+              Path(os.environ.get("CCA_HOME") or "~/.claude-accounts/slots")).expanduser()
+    try:
+        login = _login(pane, folder)
+    except OSError:
+        return dict(usage, limits=[], as_of="", quota_source="waiting")
+    if login is None:
+        # A custom CODEX_HOME belongs to a different login. Only the
+        # visible meter can describe that pane without crossing homes.
+        usage.update(limits=[], as_of="")
+    switched, changed, label = login or (0, 0, "")
+    if label:
+        usage["account_slot"] = label
+    stamp = _seconds(usage.get("as_of", ""))
+    if switched or changed:
+        # Target.started is field 22 of /proc/<pid>/stat, in ticks since boot.
+        boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+        started = boot + int(pane.started) / os.sysconf("SC_CLK_TCK")
+        if started < switched:
+            return dict(usage, limits=[], as_of="", quota_source="restart")
+        if stamp < max(switched, changed):
+            # A token refresh also touches auth.json. Until a new sample is
+            # available don't claim a different account or reuse its footer.
+            if started < changed:
+                return dict(usage, limits=[], as_of="", quota_source="login")
+            usage.update(limits=[], as_of="", quota_source="waiting")
+    if not codex:
+        return usage
+
+    now = time.time()
+    key = (info["target"], str(folder), switched, changed, label)
+    live = _footer_limits(screen)
+    at = now
+    with _footer_lock:
+        if live:
+            _footers[key] = (at, live)
+            _footers.move_to_end(key)
+            if len(_footers) > 128:
+                _footers.popitem(last=False)
+        elif info.get("menu") and key in _footers:
+            at, cached = _footers[key]
+            if 0 <= now - at < 300 and at >= stamp:
+                live = cached
+    reported = usage.get("limits", [])
+    limits = {w["minutes"]: w for w in reported}
+    for minutes, remaining in live.items():
+        recorded = limits.get(minutes)
+        if recorded and (recorded["remaining"] == remaining or 0 <= now - stamp < 60):
+            continue
+        # The footer supplies just a percentage. The login and window above
+        # still identify the same quota until its recorded reset.
+        reset = recorded.get("reset", 0) if recorded else 0
+        limits[minutes] = dict(minutes=minutes, remaining=remaining, reset=reset if reset > now else 0)
+        usage.update(quota_source="terminal", as_of=_iso(at))
+    if live:
+        usage["limits"] = [limits[m] for m in sorted(limits)]
+    if label and limits:
+        with _reset_lock:
+            account = _account_resets(folder.parent.resolve(), login)
+            account.record(stamp, reported, now)
+            usage["limits"] = account.fill(usage["limits"], now)
+    return usage
 
 
 class Meter:

@@ -23,9 +23,8 @@ def state(tmp_path, monkeypatch):
     _srv._pushed_completions.clear()
 
 
-def _push(monkeypatch, sessions, pinned=("claude_demo",)):
+def _push(monkeypatch, sessions):
     sent = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: set(pinned))
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: sent.append(name) or 1)
     _srv._push_completions(sessions)
@@ -85,6 +84,6 @@ def test_a_record_of_the_wrong_shape_is_discarded(state):
     assert _srv._load_pushed_completions() == {"b": 5}
 
 
-def test_an_unpinned_session_is_never_pushed(state, monkeypatch):
-    """The gate the console's 🔕 badge exists to explain."""
-    assert _push(monkeypatch, [ENTRY], pinned=("claude_other",)) == []
+def test_pins_do_not_decide_who_is_pushed(state, monkeypatch):
+    monkeypatch.setattr(_srv, "_pinned_state", {"Q1": ["claude_other"]})
+    assert _push(monkeypatch, [ENTRY]) == ["claude_demo"]

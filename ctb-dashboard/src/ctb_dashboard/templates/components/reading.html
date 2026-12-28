@@ -110,15 +110,15 @@
 
 <template id="ctb-reading-template">
   <div id="ctb-request-dock" role="group" aria-label="답변 보기" hidden>
-    <button data-read-toggle aria-pressed="false" aria-controls="ctb-reader">결과만</button>
+    <button data-read-toggle aria-pressed="false" aria-controls="ctb-reader" aria-keyshortcuts="Control+Shift+,">결과만</button>
     <div id="ctb-request-text" data-full-request hidden></div>
     <button data-request aria-expanded="false" aria-controls="ctb-request-text">
       <b>내 요청</b><span></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
     </button>
     <div class="rd-bar">
-      <button data-read-prev title="이전 답변" aria-label="이전 답변"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
-      <span data-position></span>
-      <button data-read-next title="다음 답변" aria-label="다음 답변"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
+      <button data-read-prev title="이전 기록" aria-label="이전 기록" aria-keyshortcuts="Control+Shift+["><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+      <span data-position aria-live="polite"></span>
+      <button data-read-next title="다음 기록" aria-label="다음 기록" aria-keyshortcuts="Control+Shift+]"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
       <button data-read-latest>최신</button>
     </div>
     <div class="rd-panel-links" role="group" aria-label="오른쪽 패널">
@@ -150,15 +150,20 @@
     </div>
     <div class="rd-scroll" tabindex="0">
       <article>
-        <div data-original></div>
+        <div data-original id="ctb-original"></div>
         <section data-read-progress aria-label="현재 요청 진행 상황" aria-live="polite" hidden>
           <div class="rd-status-line"><strong>접수됨 · 진행 중</strong><time></time></div>
           <div data-plan hidden><progress aria-label="완료한 계획 단계"></progress><b></b></div>
           <p data-step></p>
           <p data-update></p>
         </section>
-        <div class="rd-label" data-final-heading hidden>최종 답변<time></time><button data-copy-result disabled>답변 복사</button></div>
-        <div data-final></div>
+        <div class="rd-response">
+          <div class="rd-label" data-final-heading hidden>최종 답변<time></time>
+            <button type="button" class="rd-jump" data-jump-question aria-controls="ctb-original" hidden>질문으로 ↑</button>
+            <button data-copy-result disabled>답변 복사</button>
+          </div>
+          <div data-final id="ctb-final"></div>
+        </div>
       </article>
     </div>
     <section id="ctb-result-listen" aria-label="답변 낭독" hidden>

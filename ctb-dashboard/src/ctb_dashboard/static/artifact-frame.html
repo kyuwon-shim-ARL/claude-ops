@@ -18,11 +18,77 @@
       setTimeout(() => {
         document.open();
         bindNavigation(post);
+        bindViewer(port, post);
         document.addEventListener('DOMContentLoaded', () => post('rendered'), {once:true});
         document.write(html);
         document.close();
       }, 0);
     });
+  }
+
+  // A report owns its own controls and slides. For a scrolling document
+  // without its own key handler, one page is the visible part of the frame.
+  function bindViewer(port, post) {
+    let active = false, lastPage, lastTotal;
+    const listen = addEventListener.bind(window);
+    const defer = setTimeout.bind(window);
+    function measure() {
+      const root = document.scrollingElement;
+      const height = Math.max(1, innerHeight);
+      const end = Math.max(0, (root?.scrollHeight || 0) - height);
+      const total = 1 + Math.ceil(end / height);
+      const page = scrollY >= end - 1 ? total : Math.max(1, 1 + Math.floor((scrollY + 1) / height));
+      return {page, total, height, end};
+    }
+    function report() {
+      if (!active) return;
+      const {page, total} = measure();
+      if (page === lastPage && total === lastTotal) return;
+      lastPage = page;
+      lastTotal = total;
+      post({type:'pages', page, total});
+    }
+    function move(key) {
+      if (!['Home','End','ArrowLeft','ArrowRight','PageUp','PageDown'].includes(key)) return false;
+      const {page, height, end} = measure();
+      if (!end) return false;
+      // The last screen may overlap the preceding one. Snap to the same
+      // page boundaries in both directions, including when leaving the end.
+      const back = key === 'ArrowLeft' || key === 'PageUp';
+      const top = key === 'Home' ? 0 : key === 'End' ? end : (back ? page-2 : page) * height;
+      scrollTo({top, behavior:'instant'});
+      return true;
+    }
+    // Touch the report's DOM only after the private port event has ended.
+    port.onmessage = ({data}) => defer(() => {
+      if (typeof data === 'boolean') {
+        active = data;
+        report();
+      } else if (active) move(data);
+    }, 0);
+    listen('scroll', report);
+    listen('resize', report);
+    document.addEventListener('DOMContentLoaded', () => {
+      if (document.body) new ResizeObserver(report).observe(document.body);
+      // Bubble after the report's own handlers. Never convert a script's
+      // synthetic keyboard events into dashboard actions.
+      listen('keydown', e => {
+        if (!active || !e.isTrusted || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+            e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+        if (e.key === 'Escape') {
+          if (!e.shiftKey && !e.repeat) post('exit-viewer');
+          return;
+        }
+        if (e.target.isContentEditable ||
+            e.target.closest?.('input, textarea, select, [role=textbox], [role=slider], [role=combobox]')) return;
+        if (e.key === ' ' && e.target.closest?.('button, a, [role=button]')) return;
+        const key = e.key === ' ' ? (e.shiftKey ? 'PageUp' : 'PageDown') : e.key;
+        if (['+', '=', '-', '0'].includes(key)) {
+          e.preventDefault();
+          post({type:'zoom', key});
+        } else if (move(key)) e.preventDefault();
+      });
+    }, {once:true});
   }
 
   function bindNavigation(post) {
@@ -38,10 +104,11 @@
       const tab = code === 'Tab' && !altKey && (shiftKey ? ctrlKey && !metaKey : ctrlKey || metaKey);
       const panel = code === 'Backquote' && shiftKey && !metaKey && (ctrlKey || altKey);
       const queue = altKey && shiftKey && /^Arrow(Up|Left|Right)$/.test(code);
-      const section = (ctrlKey && !metaKey && (code === 'Slash' || code === 'Period')) ||
+      const bracket = code === 'BracketLeft' || code === 'BracketRight';
+      const section = (ctrlKey && !metaKey && (code === 'Slash' || code === 'Period' || (shiftKey && (bracket || code === 'Comma')))) ||
         (altKey && !shiftKey && code === 'Slash');
       const held = accel && modifier(e.key);
-      const navigate = accel && (/^(BracketLeft|BracketRight)$/.test(code) ||
+      const navigate = accel && ((bracket && !shiftKey) ||
         (code === 'Backslash' && (!shiftKey || altKey)) ||
         (!shiftKey && /^(Digit[1-9]|Backquote)$/.test(code)));
       if (!held && !tab && !panel && !queue && !section && !navigate) return;

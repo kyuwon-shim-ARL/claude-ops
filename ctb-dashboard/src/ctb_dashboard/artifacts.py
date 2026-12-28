@@ -1,7 +1,7 @@
-"""Checkout-scoped figure and table previews for both agents' console.
+"""Checkout catalogue and answer-scoped attachments for both agents' console.
 
 Paths in the API are display labels only. Reads accept an opaque item ID, look
-it up in that checkout's catalogue and open each component without symlinks.
+it up in that checkout's catalogue or the saved answer and open without symlinks.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from .artifact_sources import (
     IMAGE_TYPES,
     LINK_TYPES,
     WORKBOOKS,
+    local_path,
     local_target,
     markdown_tables,
     table_preview,
@@ -48,11 +49,21 @@ MAX_ENTRIES = 100_000
 MAX_MD = 2 * 1024 * 1024
 MAX_DOWNLOAD = 64 * 1024 * 1024
 _DOWNLOAD_ONLY = {"hwpx", "hwp", "docx", "doc", "pptx", "ppt", "odt", "ods", "odp", "zip"}
-_ATTACHMENTS = _DOWNLOAD_ONLY | FILE_TYPES | {"markdown"}
-_CHECKOUT_TYPES = _DOWNLOAD_ONLY | LINK_TYPES
+_ANSWER_TYPES = _DOWNLOAD_ONLY | LINK_TYPES
+_HTML_SUFFIXES = {".html", ".htm"}
+# Links labelled "download" also work outside designated output folders
+# for these formats. HTML must still be in a shared folder across projects.
+_DOWNLOAD_TYPES = _DOWNLOAD_ONLY | FILE_TYPES | {"markdown"}
 # Shared deliverables can be linked by title in a different checkout's
 # recorded answer. Only consider a project's designated output directories.
 _SHARED_OUTPUTS = {"work", "outputs", "results", "reports", "artifacts", "deliverables"}
+_PRIVATE_NAME = re.compile(
+    r"(?<![a-z])(?:tokens?|secrets?|credentials?|passwords?|passwd|passphrases?|"
+    r"(?:api|access|auth|private|ssh)[-_. ]?keys?|id[-_](?:rsa|dsa|ecdsa|ed25519))(?![a-z])", re.I)
+_KEY_DIRS = {"keys", "keyrings", "keystore", "certs", "certificates", "gnupg", "ssh"}
+_PROTECTED = "인증정보, 숨김 경로와 내부 설정은 대시보드에서 열 수 없습니다."
+_OUTSIDE = "홈과 허용된 작업 폴더 밖의 경로입니다."
+_LINK_LIMIT = 128
 RECENT_SECONDS = 300
 RECENT_FILES = 8
 RECENT_BYTES = 8 * 1024 * 1024
@@ -65,17 +76,22 @@ _HTML_PREFIX = ('<!doctype html><meta charset="utf-8"><meta name="referrer" cont
 
 
 class _AnswerLinks(HTMLParser):
-    def __init__(self, html):
+    def __init__(self, html, issues=None):
         super().__init__()
         self.links = {}
+        self.issues = issues
         self.current = None
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag, attrs):
-        if tag == "a" and len(self.links) < 128:
+        if tag == "a":
             href = dict(attrs).get("href")
             if href and not href.lower().startswith(("https:", "http:")):
+                if len(self.links) >= _LINK_LIMIT and href not in self.links:
+                    if self.issues is not None:
+                        self.issues[href] = f"답변 한 건에서 자료 링크를 {_LINK_LIMIT}개까지 확인합니다."
+                    return
                 self.current = href
                 self.links.setdefault(href, False)
 
@@ -108,6 +124,22 @@ def _published(rel: Path) -> bool:
                 and bool(re.fullmatch(r"[\w.-]+-[0-9a-f]{7,64}", parts[2]))))
 
 
+def _worklog_reader(root: Path, path: Path):
+    """Worklog keeps offline reader previews alongside private session state."""
+    base = Path.home() / ".local/state/worklog"
+    if not path.is_relative_to(base) or path.suffix.lower() not in _HTML_SUFFIXES:
+        return None
+    parts = path.relative_to(base).parts
+    if (len(parts) != 3 or parts[1] != "reader"
+            or not re.fullmatch(r"session-resume-[0-9]{8}", parts[0])):
+        return None
+    # session_workspace already checked the active project and worktree.
+    project = projects_root().resolve() / "worklog"
+    if root == project or root.parent == project / ".claude/worktrees":
+        return base
+    return None
+
+
 def _other_checkouts(root: Path) -> list[Path]:
     """Trust Git's live registrations, never a checkout name inferred from a link."""
     if not (root / ".git").exists():
@@ -119,8 +151,9 @@ def _other_checkouts(root: Path) -> list[Path]:
     paths = []
     for record in raw.split(b"\0\0"):
         fields = record.split(b"\0")
-        if (fields[0].startswith(b"worktree ") and b"bare" not in fields
-                and not any(f.startswith(b"prunable") for f in fields)):
+        # A stale registration still reserves the path. It must not fall
+        # through to a general home directory after losing its Git pointer.
+        if fields[0].startswith(b"worktree ") and b"bare" not in fields:
             paths.append(Path(os.fsdecode(fields[0][9:])))
     if root not in paths:
         return []
@@ -148,25 +181,90 @@ def _same_checkout_group(root: Path, other: Path) -> bool:
         return False
 
 
+def _home_enabled():
+    return os.environ.get("CTB_HOME_ANSWER_FILES", "1").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _protected(rel: Path):
+    return any(not _allowed(p) or p.lower() in _KEY_DIRS or _PRIVATE_NAME.search(p) for p in rel.parts)
+
+
+def _shared_or_home(path: Path, download: bool, projects: Path, home: Path) -> Path:
+    """Select one policy. A rejected project path never retries as a home file."""
+    explicit_download = download and path.suffix[1:].lower() in _DOWNLOAD_TYPES
+    if path.is_relative_to(projects):
+        parts = path.relative_to(projects).parts
+        shared = len(parts) >= 3 and parts[1] in _SHARED_OUTPUTS
+        if parts and parts[0] != ".omc" and (shared or explicit_download):
+            return projects
+        raise AnswerError(404, "다른 프로젝트의 공유 자료 폴더 밖에 있는 파일입니다.")
+    if not path.is_relative_to(home) or home == Path("/"):
+        raise AnswerError(404, _OUTSIDE)
+    if _protected(path.relative_to(home)):
+        raise AnswerError(404, _PROTECTED)
+    downloads = home / "Downloads"
+    if explicit_download and path.is_relative_to(downloads):
+        return downloads
+    if not _home_enabled():
+        raise AnswerError(404, "홈 자료 열람이 중지되어 있습니다.")
+    return home
+
+
+def _guarded_attachment(root: Path, rel: Path) -> bool:
+    """Shared HTML has the same ownership and path checks as a home document."""
+    return root == Path.home() or (rel.suffix.lower() in _HTML_SUFFIXES and root == projects_root().resolve())
+
+
+def _check_owned_file(info):
+    if not stat.S_ISREG(info.st_mode):
+        raise AnswerError(404, "심볼릭 링크와 일반 파일이 아닌 대상은 열 수 없습니다.")
+    if info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise AnswerError(404, "다른 사용자의 파일과 하드 링크는 열 수 없습니다.")
+
+
 @contextmanager
 def _file(root: Path, rel: Path, *, attachment=False):
     """Check every parent at open time too: the file may have moved since listing."""
-    parts = rel.parts[1:] if attachment and _published(rel) else rel.parts
+    home = attachment and root == Path.home()
+    guarded = attachment and _guarded_attachment(root, rel)
+    if guarded and _protected(rel):
+        raise AnswerError(404, _PROTECTED)
+    parts = rel.parts[1:] if attachment and not guarded and _published(rel) else rel.parts
     if rel.is_absolute() or not parts or not all(_allowed(part) for part in parts):
+        raise AnswerError(404, _NOT_FOUND)
+    if home and not _home_enabled():
         raise AnswerError(404, _NOT_FOUND)
     try:
         # Linked worktrees may have several parents outside the active project.
         start = Path(root.anchor) if attachment and root.is_absolute() else root
         fd = os.open(start, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            for folder in (root.relative_to(start) / rel).parts[:-1]:
+            prefix = root.relative_to(start)
+            # A shared document may have a repository at projects/<project>,
+            # but a nested repository under its output folder is private.
+            check_git_from = len(prefix.parts) + (0 if home else 1)
+            for i, folder in enumerate((prefix / rel).parts[:-1]):
                 child = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
+                if guarded and i >= check_git_from:
+                    # Inspect only the opened ancestors of the linked file.
+                    # A different or unregistered checkout stays private.
+                    try:
+                        os.stat(".git", dir_fd=fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise AnswerError(404, "등록되지 않은 저장소의 자료는 이 링크로 열 수 없습니다.")
+            if guarded:
+                # Avoid opening a FIFO, socket or device even for metadata.
+                _check_owned_file(os.stat(rel.name, dir_fd=fd, follow_symlinks=False))
             with os.fdopen(os.open(rel.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                    dir_fd=fd), "rb") as fh:
                 info = os.fstat(fh.fileno())
-                if not stat.S_ISREG(info.st_mode):
+                if guarded:
+                    _check_owned_file(info)
+                elif not stat.S_ISREG(info.st_mode):
                     raise AnswerError(404, _NOT_FOUND)
                 yield fh, info
         finally:
@@ -175,22 +273,40 @@ def _file(root: Path, rel: Path, *, attachment=False):
         raise AnswerError(404, _NOT_FOUND) from exc
 
 
-def _read(root: Path, rel: Path, version: str, limit=history.MAX_FILE, *, attachment=False) -> bytes:
+def _download_limit(rel: Path) -> int:
+    return max(MAX_DOWNLOAD, history.preview_limit(rel))
+
+
+@contextmanager
+def _checked_file(root: Path, rel: Path, version: str, limit: int, *, attachment=False, download=False):
     with _file(root, rel, attachment=attachment) as (fh, info):
         if _version(info) != version:
             raise AnswerError(409, "파일이 바뀌었습니다. 목록을 갱신해 주세요.")
-        if info.st_size <= limit:
-            data = fh.read(limit + 1)
-            if _version(os.fstat(fh.fileno())) != version:
-                raise AnswerError(409, "파일을 저장하는 중입니다. 잠시 후 다시 확인하세요.")
-            if len(data) <= limit:
-                return data
-    action = "다운로드" if limit == MAX_DOWNLOAD else "미리보기"
-    raise AnswerError(413, f"파일이 {action} 한도인 {limit // (1024 * 1024)} MiB를 초과합니다.")
+        if info.st_size > limit:
+            action = "다운로드" if download else "미리보기"
+            raise AnswerError(413, f"파일이 {action} 한도인 {limit >> 20} MiB를 초과합니다.")
+        yield fh
+        if _version(os.fstat(fh.fileno())) != version:
+            raise AnswerError(409, "파일을 저장하는 중입니다. 잠시 후 다시 확인하세요.")
+        if attachment and _guarded_attachment(root, rel):
+            # Renaming a containing directory leaves the open inode and its
+            # timestamps intact. Verify the original path before releasing bytes.
+            try:
+                with _file(root, rel, attachment=True) as (_, current):
+                    changed = _version(current) != version
+            except AnswerError as exc:
+                raise AnswerError(409, "파일 경로가 바뀌었습니다. 답변을 다시 불러오세요.") from exc
+            if changed:
+                raise AnswerError(409, "파일이 바뀌었습니다. 답변을 다시 불러오세요.")
+
+
+def _read(root: Path, rel: Path, version: str, limit=history.MAX_FILE, *, attachment=False, download=False) -> bytes:
+    with _checked_file(root, rel, version, limit, attachment=attachment, download=download) as fh:
+        return fh.read(limit)
 
 
 def _version(info):
-    return _key(f"{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}:{info.st_size}")
+    return _key(f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}:{info.st_size}")
 
 
 def _report_tables(file_id, text):
@@ -231,6 +347,8 @@ def _document(root, rel, info):
 
 
 def _unavailable(exc):
+    if exc.message != _NOT_FOUND:
+        return exc.message
     if isinstance(exc.__cause__, FileNotFoundError):
         return "파일을 찾을 수 없습니다. 이동하거나 삭제했는지 확인하세요."
     if isinstance(exc.__cause__, PermissionError):
@@ -253,72 +371,94 @@ class Library:
         self.candidates = []
         self.tree_limited = False
 
-    def _attachments(self, links, turn, issues=None):
+    def _attachments(self, links, turn, scope, issues=None):
         """Only attachments in this exact answer qualify. Never index or snapshot them."""
+        if not scope or not turn:
+            return
         peers = None
         verified = {}
+        # session_workspace also uses the canonical root. A configured alias
+        # must not make its real projects look like unrelated home folders.
+        projects, home = projects_root().resolve(), Path.home()
         for href, download in links.items():
-            base = self.root
-            local = local_target(base, href, _CHECKOUT_TYPES)
-            nested = local and local[0].parts[:2] == (".claude", "worktrees")
-            if local and not nested and not _published(local[0]) and local[0].suffix[1:].lower() in LINK_TYPES:
+            ref = local_path(href)
+            if not ref:
+                if issues is not None:
+                    issues[href] = "파일 주소나 인코딩을 확인하세요."
                 continue
-            target = None if nested else local
-            if not target and href.startswith("/") and local_target(Path("/"), href, _CHECKOUT_TYPES):
+            path, fragment = ref
+            ext = path.suffix[1:].lower()
+            if ext not in _ANSWER_TYPES:
+                if issues is not None:
+                    sensitive = path.is_relative_to(home) and _protected(path.relative_to(home))
+                    issues[href] = _PROTECTED if sensitive else "이 파일 형식은 지원하지 않습니다."
+                continue
+
+            absolute = self.root / path
+            base = None
+            if absolute.is_relative_to(self.root):
+                local = absolute.relative_to(self.root)
+                if local.parts[:2] != (".claude", "worktrees"):
+                    if not _published(local) and ext in LINK_TYPES:
+                        continue  # Normal project link, registered by answer_links.
+                    base = self.root
+            if base is None and path.is_absolute():
+                base = _worklog_reader(self.root, path)
+            if base is None and path.is_absolute():
                 if peers is None:
                     peers = _other_checkouts(self.root)
-                for checkout in peers:
-                    same_repo = local_target(checkout, href, _CHECKOUT_TYPES)
-                    if same_repo:
-                        if checkout not in verified:
-                            verified[checkout] = _same_checkout_group(self.root, checkout)
-                        if verified[checkout]:
-                            base, target = checkout, same_repo
-                        break
-            if not target and href.startswith("/"):
-                for base in (projects_root(), Path.home() / "Downloads"):
-                    target = local_target(base, href, _ATTACHMENTS)
-                    if target:
-                        parts = target[0].parts
-                        if parts[0] == ".omc" or (not download and (
-                                base != projects_root() or len(parts) < 3 or parts[1] not in _SHARED_OUTPUTS)):
-                            target = None
-                        break
-            if not target:
-                continue
-            rel, fragment = target
+                checkout = next((p for p in peers if path.is_relative_to(p)), None)
+                if checkout:
+                    if checkout not in verified:
+                        verified[checkout] = _same_checkout_group(self.root, checkout)
+                    if not verified[checkout]:
+                        if issues is not None:
+                            issues[href] = "같은 저장소의 등록된 작업 폴더인지 확인할 수 없습니다."
+                        continue
+                    base = checkout
             try:
+                if base is None:
+                    base = _shared_or_home(path, download, projects, home)
+                rel = absolute.relative_to(base)
                 with _file(base, rel, attachment=True) as (_, info):
                     item = _document(base, rel, info)
             except AnswerError as exc:
                 if issues is not None:
                     issues[href] = _unavailable(exc)
                 continue
-            item.id = _key(f"{self.root}:{turn}:{base / rel}:{item.version}")
-            save = download or item.format in _DOWNLOAD_ONLY or item.size > history.MAX_FILE
+            limit = _download_limit(rel)
+            if item.size > limit and (item.format == "pdf" or _guarded_attachment(base, rel)):
+                if issues is not None:
+                    issues[href] = f"다운로드 한도인 {limit >> 20} MiB를 넘습니다."
+                continue
+            item.id = _key(repr((self.root, scope, turn, base, rel, item.version)))
+            save = download or item.format in _DOWNLOAD_ONLY or item.size > history.preview_limit(rel)
             checkout = base.name if base == self.root or verified.get(base) else ""
             yield href, base, item, fragment, save, checkout
 
-    def answer_links(self, html: str, turn="", issues=None):
+    def answer_links(self, html: str, turn="", issues=None, *, scope=None):
         """Register only verified answer targets, even while old logs are still indexing."""
-        links = _AnswerLinks(html).links
+        links = _AnswerLinks(html, issues).links
         files, linked = {}, {}
         if turn:
-            for href, _, item, fragment, save, checkout in self._attachments(links, turn, issues):
+            for href, base, item, fragment, save, checkout in self._attachments(links, turn, scope, issues):
                 if save:
                     files[href] = {"id": item.id, "turn": turn, "title": item.title, "download": True}
                 else:
                     files[href] = {**item.public(), "turn": turn, "fragment": fragment}
                     if checkout:
                         files[href]["checkout"] = checkout
+                if base == Path.home():
+                    files[href].update(home=True, path="~/" + item.path)
         for href in links:
-            if href in files:
+            if href in files or (issues is not None and href in issues):
                 continue
             target = local_target(self.root, href)
             if not target:
-                if issues is not None and href not in files:
-                    issues.setdefault(href, "허용된 자료 폴더 밖의 경로입니다." if href.startswith("/")
-                                      else "이 파일 형식이나 경로는 지원하지 않습니다.")
+                if issues is not None:
+                    issues[href] = ("홈 자료는 저장된 최종 답변의 링크에서만 열 수 있습니다."
+                                    if not turn and href.startswith(("/", "~/"))
+                                    else "이 파일 형식이나 경로는 지원하지 않습니다.")
                 continue
             rel, fragment = target
             try:
@@ -340,18 +480,18 @@ class Library:
                 self.linked.pop(next(iter(self.linked)))
         return files
 
-    def _resolve(self, uid, revision, turn, html, *, preview=False):
+    def _resolve(self, uid, revision, turn, html, scope, *, preview=False):
         """Recheck the source answer and version on every page, sheet and download."""
         if not turn:
             return self.root, self._item(uid)
         if not revision:
-            for _, base, item, _, save, _ in self._attachments(_AnswerLinks(html).links, turn):
+            for _, base, item, _, save, _ in self._attachments(_AnswerLinks(html).links, turn, scope):
                 if item.id == uid and not (preview and save):
                     return base, item
-        raise AnswerError(404, _NOT_FOUND)
+        raise AnswerError(404, "파일이나 답변이 바뀌었을 수 있습니다. 답변을 새로 불러와 다시 선택하세요.")
 
-    def download(self, uid: str, revision: str, turn="", html=""):
-        base, item = self._resolve(uid, revision, turn, html)
+    def download(self, uid: str, revision: str, turn="", html="", *, scope=None):
+        base, item = self._resolve(uid, revision, turn, html, scope)
         if not item.path:
             raise AnswerError(404, _NOT_FOUND)
         rel = Path(item.path)
@@ -359,7 +499,7 @@ class Library:
             data = history.read_revision(self.root, self.state_dir, _key(str(self.root / rel)),
                                          item.path, revision)
         else:
-            data = _read(base, rel, item.version, MAX_DOWNLOAD, attachment=bool(turn))
+            data = _read(base, rel, item.version, _download_limit(rel), attachment=bool(turn), download=True)
         return rel.name, data
 
     def _tree_unchanged(self):
@@ -517,13 +657,16 @@ class Library:
         item = self._item(uid)
         if not item.path:
             return {"versions": []}
-        data = _read(self.root, Path(item.path), item.version)
         file_id = _key(str(self.root / item.path))
+        if item.format == "pdf" and item.size > history.MAX_FILE:
+            with _checked_file(self.root, Path(item.path), item.version, history.MAX_PDF) as fh:
+                return {"versions": history.versions(self.root, self.state_dir, file_id, item.path, fh)}
+        data = _read(self.root, Path(item.path), item.version)
         return {"versions": history.versions(self.root, self.state_dir, file_id, item.path, data)}
 
-    def preview(self, uid: str, revision: str, page=1, sheet="", turn="", html=""):
+    def preview(self, uid: str, revision: str, page=1, sheet="", turn="", html="", *, scope=None):
         """Return media type, content, snapshot status and PDF page count."""
-        base, item = self._resolve(uid, revision, turn, html, preview=True)
+        base, item = self._resolve(uid, revision, turn, html, scope, preview=True)
         if not item.path:
             if revision:
                 raise AnswerError(404, _NOT_FOUND)
@@ -531,6 +674,10 @@ class Library:
         file_id = _key(str(self.root / item.path))
         if revision:
             data = history.read_revision(self.root, self.state_dir, file_id, item.path, revision)
+        elif item.format == "pdf" and item.size > history.MAX_FILE:
+            with _checked_file(base, Path(item.path), item.version, history.MAX_PDF, attachment=bool(turn)) as fh:
+                media, content, pages = document_preview.render(fh, "pdf", page, "")
+            return media, content, None, pages
         else:
             data = _read(base, Path(item.path), item.version, attachment=bool(turn))
 

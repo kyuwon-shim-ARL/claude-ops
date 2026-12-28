@@ -33,6 +33,7 @@ def test_shell_session_is_not_probed(monkeypatch):
 
     shell_entry = by_name["claude_b_sh"]
     assert shell_entry["shell"] is True
+    assert shell_entry["agent"] == "bash"
     assert shell_entry["state"] == "idle"
     assert shell_entry["last_prompt"] == ""
     assert shell_entry["work_context"] == ""
@@ -43,6 +44,7 @@ def test_shell_session_is_not_probed(monkeypatch):
     assert shell_entry["path"] == "/tmp/claude_b_sh"
 
     assert by_name["claude_a"]["shell"] is False
+    assert by_name["claude_a"]["agent"] == "claude"
 
 
 def test_poll_passes_the_session_list_as_candidates(monkeypatch):
@@ -70,7 +72,6 @@ def test_poll_passes_the_session_list_as_candidates(monkeypatch):
 
 def test_shell_sessions_are_excluded_from_pushes(monkeypatch):
     pushed = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {"claude_b_sh"})
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: pushed.append(name) or 1)
 
@@ -82,7 +83,6 @@ def test_shell_sessions_are_excluded_from_pushes(monkeypatch):
 def test_unsent_draft_title_drops_the_agent_prefix_for_codex_too(monkeypatch):
     titles = []
     names = ["codex_alpha_wt_feat", "claude_beta"]
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: set(names))
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: titles.append(title) or 1)
     monkeypatch.setattr(_srv, "_box_draft", lambda name: ("typed words", False))
@@ -107,7 +107,6 @@ def test_shell_sessions_are_excluded_from_unsent_draft_nags(monkeypatch):
     a guard that checked `shell` too late, after already reading the box."""
     pushed = []
     box_draft_calls = []
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {"claude_b_sh"})
     monkeypatch.setattr(_srv.push, "notify",
                         lambda name, body, title=None: pushed.append(name) or 1)
 

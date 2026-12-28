@@ -23,7 +23,6 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(_srv, "_probe_session",
                         lambda n: (n, "working", "/tmp/x", None, None, "", None, None, None, "", "",
                                    "screen"))
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: {"codex_q"})
     monkeypatch.setattr(_srv, "_push_unsent_drafts", lambda s: None)
     monkeypatch.setattr(_srv, "_PUSHED_PATH", str(tmp_path / "pushed.json"))
     monkeypatch.setattr(_srv, "_PUSHED_Q_PATH", str(tmp_path / "pushed-q.json"))
@@ -95,8 +94,8 @@ def test_a_steady_count_survives_a_restart_without_ringing(rig):
     assert len(rig.sent) == 1
 
 
-def test_unpinned_sessions_do_not_push(rig, monkeypatch):
-    monkeypatch.setattr(_srv, "pinned_session_names", lambda: set())
+def test_unpinned_sessions_push_too(rig, monkeypatch):
+    monkeypatch.setattr(_srv, "_pinned_state", {})
     rig.ask(2)
     rig.poll()
-    assert rig.sent == []
+    assert [name for name, *_ in rig.sent] == ["codex_q"]

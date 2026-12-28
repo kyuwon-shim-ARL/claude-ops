@@ -12,6 +12,44 @@ from .state_detector import SessionState
 _PASTE_LIMIT = 1000
 _VISIBLE_LINES = 8
 
+# Codex 0.178 draws inline Markdown in question titles and option labels.
+# Protect code, escaped punctuation and complete link targets from emphasis.
+_LITERAL = re.compile(
+    r"\\(?P<escaped>[\\`*_~])"
+    r"|(?<!`)(?P<ticks>`+)(?!`)(?P<code>.+?)(?<!`)(?P=ticks)(?!`)"
+    r"|(?<!!)\[(?P<label>[^\[\]\n]+)\]\((?P<url>[^()\s]+)\)",
+    re.S,
+)
+_STYLES = (
+    re.compile(r"(?<!\*)(\*{1,3})(?!\s)([^*]+?)(?<!\s)\1(?!\*)"),
+    re.compile(r"(?<!\w)(_{1,3})(?!\s)([^_]+?)(?<!\s)\1(?!\w)"),
+    re.compile(r"(?<!~)(~{1,2})(?!\s)([^~]+?)(?<!\s)\1(?!~)"),
+)
+
+
+def _inline(text):
+    literals = []
+
+    def protect(m):
+        literals.append(m["escaped"] or m["code"] or f'{m["label"]} ({m["url"]})')
+        return "\0"  # choice_queue.question rejects NUL in both titles and options
+
+    text = _LITERAL.sub(protect, text)
+    for style in _STYLES:
+        text = style.sub(r"\2", text)
+    saved = iter(literals)
+    return re.sub("\0", lambda _: next(saved), text)
+
+
+def _presentations(q):
+    """Only transform the recorded prompt. The live pane and typed answer are literal."""
+    yield q["title"], q["options"]
+    parts = q.get("title_parts") or [{"text": q["title"]}]
+    if any(p.get("code") for p in parts):
+        yield "".join(p["text"] for p in parts), q["options"]
+    title = "".join(p["text"] if p.get("code") else _inline(p["text"]) for p in parts)
+    yield title, [_inline(option) for option in q["options"]]
+
 
 def present(screen):
     lines = screen.splitlines()
@@ -35,13 +73,6 @@ def _cursor(screen, batch, index, text=""):
         body.pop(0)
     q = batch[index]
     options = q["options"]
-    titles = [q["title"]]
-    # Codex renders a fenced block without its delimiters or language tag.
-    # Compare the complete rendered prompt, including every line of code.
-    parts = q.get("title_parts", [])
-    if any(p.get("code") for p in parts):
-        titles.append("".join(p["text"] for p in parts))
-    expected = []
     cursor = 0
     if options:
         marks = [m for row in body if (m := re.match(r"^›\s*(\d{1,2})\.\s+", row))]
@@ -50,24 +81,23 @@ def _cursor(screen, batch, index, text=""):
         cursor = int(marks[0][1])-1
         if not 0 <= cursor <= len(options):
             return None
-        for i, label in enumerate([*options, text or "Other"]):
-            expected.append(("› " if cursor == i else "") + f"{i+1}. " + label)
-    else:
-        expected.append(text or "Type your answer")
     rendered = "".join("".join(body).split())
 
-    def matches():
-        suffix = "".join(expected)
-        return any(rendered == "".join((title + suffix).split()) for title in titles)
+    def matches(value):
+        for title, labels in _presentations(q):
+            suffix = value or "Type your answer"
+            if labels:
+                suffix = "".join(("› " if cursor == i else "") + f"{i+1}. " + label
+                                 for i, label in enumerate([*labels, value or "Other"]))
+            if rendered == "".join((title + suffix).split()):
+                return True
+        return False
 
-    if not matches():
+    if not matches(text):
         # For a single bracketed paste over 1,000 characters Codex shows a
         # count in place of the text. Only our previously empty field, after
         # that paste, is allowed to match its exact character count.
-        if len(text) <= _PASTE_LIMIT:
-            return None
-        expected[-1] = expected[-1].removesuffix(text) + f"[Pasted Content {len(text)} chars]"
-        if not matches():
+        if len(text) <= _PASTE_LIMIT or not matches(f"[Pasted Content {len(text)} chars]"):
             return None
     return cursor
 
@@ -151,7 +181,7 @@ def answer(pane, target, batch, wanted, custom, state):
     """
     def require(test):
         if not pane.wait(test) or not test(screen := cli.plain(pane.check())):
-            raise AnswerError(409, "Codex 질문 화면이 바뀌었습니다. 전체 보기에서 남은 질문을 확인하세요.")
+            raise AnswerError(409, "Codex 질문과 선택 상태를 확인하지 못해 멈췄습니다. 전체 보기에서 남은 질문을 확인하세요.")
         return screen
 
     def snapshot():

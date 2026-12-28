@@ -20,6 +20,7 @@ import subprocess
 import time
 from typing import Callable
 
+from . import claude_menu, claude_picker
 from .session_readiness import free_text_row
 from .codex_state import box_end_index, input_index
 from .sessions import agent_of
@@ -337,8 +338,8 @@ def _box_text(name: str) -> str | None:
         return None
     lines = screen.split("\n")
     if agent_of(name) == "codex":
-        # No rules to find: Codex's box is the last '\u203a' line (a submitted
-        # prompt higher up also starts with one) and its continuation rows.
+        # The last composer glyph (› or ») starts the box. Submitted prompts
+        # higher up on screen can start with the same character.
         box = input_index(lines)
         if box is None:
             return None
@@ -349,8 +350,11 @@ def _box_text(name: str) -> str | None:
             # A menu row ("› 1. Yes, proceed (y)") in an approval dialog also
             # starts with '›', but a dialog has no footer under it.
             return None
-        inside = "".join(lines[box:end]).replace("\u203a", "", 1)
+        inside = "".join(lines[box:end])[1:]
         return "".join(ch for ch in inside if not ch.isspace())
+    # Retrying Enter after a picker opens could confirm the highlighted row.
+    if claude_menu.active(screen):
+        return None
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500\u2500\u2500\u2500\u2500")]
     if len(rules) < 2:
         return None
@@ -386,9 +390,11 @@ def _submit_when_landed(name: str, body: str) -> bool:
         if _still_ours(_box_text(name), needle, strict):
             break
         time.sleep(_LAND_POLL)
-    # Sent even if the text was never seen: a pane that cannot be read is not
-    # a reason to leave the prompt unsubmitted, and this is what the old path
-    # did in every case.
+    else:
+        # Preserve the timeout fallback for an unreadable pane. A chooser
+        # that appeared after the readiness check would consume this Enter.
+        if not strict and claude_menu.active(_capture(name) or ""):
+            return False
     for _ in range(_ENTER_TRIES):
         _tmux(["tmux", "send-keys", "-t", name, "Enter"])
         time.sleep(_ENTER_SETTLE)
@@ -403,10 +409,6 @@ def _submit_when_landed(name: str, body: str) -> bool:
 # pasted answer.
 _FIELD_TIMEOUT = 2.0
 _FIELD_POLL = 0.1
-
-
-def _no_space(text: str | None) -> str:
-    return "".join(ch for ch in (text or "") if not ch.isspace())
 
 
 def _wait_for(name: str, ok) -> bool:
@@ -441,17 +443,15 @@ def send_free_text(name: str, text: str, row: int, focused: bool) -> bool:
 
     _tmux(["tmux", "load-buffer", "-b", _BUFFER_NAME, "-"], stdin_text=body)
     _tmux(["tmux", "paste-buffer", "-b", _BUFFER_NAME, "-t", name, "-p", "-d"])
-    needle = _no_space(body)[-12:]
     # Enter goes once, never retried: in a multi-question chooser a second
     # Enter would pick an option of the NEXT question.
-    _wait_for(name, lambda s: needle in _no_space(s))
+    if not _wait_for(name, lambda s: claude_picker.field_contains(s, row, body)):
+        return False
     _tmux(["tmux", "send-keys", "-t", name, "Enter"])
     time.sleep(_ENTER_SETTLE)
 
     after = _capture(name)
-    still_open = free_text_row(after) == (row, True)
-    tail = _no_space("\n".join((after or "").split("\n")[-12:]))
-    return not (still_open and needle in tail)
+    return after is not None and not claude_picker.field_contains(after, row, body)
 
 
 def is_shell_session(name: str) -> bool:

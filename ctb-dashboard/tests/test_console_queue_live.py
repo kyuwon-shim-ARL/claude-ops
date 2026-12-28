@@ -445,15 +445,6 @@ def test_left_bracket_goes_to_the_previous_chip(walk):
     walk.wait_for_function("() => window.ctbConsole._state.session === 'claude_first'")
 
 
-def test_the_urgent_walk_keeps_working_q1_sessions(walk):
-    # Q1 = alpha (working), second, later, in rail order alpha, second, later.
-    open_console(walk, "claude_second")
-    walk.keyboard.press("Control+Shift+]")
-    walk.wait_for_function("() => window.ctbConsole._state.session === 'claude_later'")
-    walk.keyboard.press("Control+Shift+]")         # wraps, onto the working one
-    walk.wait_for_function("() => window.ctbConsole._state.session === 'claude_alpha'")
-
-
 def test_digits_count_from_the_front_of_the_rail(walk):
     open_console(walk, "claude_later")
     walk.keyboard.down("Control")

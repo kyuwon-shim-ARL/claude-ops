@@ -35,8 +35,8 @@
       var stored = localStorage.getItem(AGENT_KEY);
       if (stored === 'codex' || stored === 'claude') return stored;
     } catch (e) { /* use the open console */ }
-    return window.ctbConsole && window.ctbConsole.currentAgent
-      ? window.ctbConsole.currentAgent() : 'claude';
+    return window.ctbConsole && window.ctbConsole.currentAgent &&
+      window.ctbConsole.currentAgent() === 'codex' ? 'codex' : 'claude';
   }
 
   function rememberAgent(agent) {
@@ -836,7 +836,10 @@
       }
       if (!r.payload.shell) rememberAgent(r.payload.agent || 'claude');
       hide();
-      if (window.ctbConsole && res.body.session) window.ctbConsole.open(res.body.session);
+      if (window.ctbConsole && res.body.session) {
+        if (r.payload.shell) window.ctbConsole.openShell(res.body.session);
+        else window.ctbConsole.open(res.body.session);
+      }
     }).catch(function (e) {
       if (gen !== _submitGen) return;
       setBusy(false);

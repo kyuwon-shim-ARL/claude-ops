@@ -164,7 +164,12 @@ def _sources(name):
     # Match the request numbers in reading.js, including follow-up prompts.
     sources = {}
     start = 1
+    followups = 0
     for turn in live_turns.listing(name)["turns"]:
+        if turn["requests"][0].get("kind") == "followup":
+            followups += 1
+            sources[turn["id"]] = (f"후속 {followups}", "Claude 후속 답변")
+            continue
         end = start + len(turn["requests"]) - 1
         number = f"#{start}" if end == start else f"#{start}–{end}"
         sources[turn["id"]] = (number, " ".join(r["text"] for r in turn["requests"]))

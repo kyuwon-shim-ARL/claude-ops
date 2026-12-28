@@ -359,6 +359,34 @@ def test_results_default_to_latest_and_follow_completed_answers(board, width):
     assert not p.ctb_keys and not p.questions
 
 
+def test_reader_shortcut_preserves_draft_and_never_sends_a_key(board):
+    p = board
+    show(p)
+    p.wait_for_selector(READER + ' td')
+    box = p.locator('.con-input')
+    box.fill('작성 중')
+    box.evaluate('e => e.setSelectionRange(2, 2)')
+    p.keyboard.press('Control+Shift+Comma')
+    assert p.is_visible('.con-well') and not p.is_visible(READER)
+    assert p.inner_text(TOGGLE) == '결과만'
+    assert box.evaluate('e => e === document.activeElement && e.selectionStart === 2')
+    for flags in ({'isComposing': True}, {'repeat': True}, {'altKey': True}, {'metaKey': True}):
+        box.dispatch_event('keydown', {'key': '<', 'code': 'Comma', 'ctrlKey': True,
+                                       'shiftKey': True, **flags})
+        assert not p.is_visible(READER)
+    box.dispatch_event('keydown', {'key': '<', 'ctrlKey': True, 'shiftKey': True})
+    p.wait_for_selector(READER + ' td')
+    assert box.input_value() == '작성 중' and box.evaluate('e => e === document.activeElement')
+    assert p.inner_text(TOGGLE) == '전체 보기'
+    assert 'Ctrl+Shift+,' in p.get_attribute(TOGGLE, 'title')
+    assert p.get_attribute(TOGGLE, 'aria-keyshortcuts') == 'Control+Shift+,'
+    p.click('#ctb-console [aria-label="단축키 도움말"]')
+    assert 'Ctrl+Shift+,' in p.inner_text('#con-help-panel')
+    p.keyboard.press('Control+Shift+Comma')
+    assert p.is_visible(READER)
+    assert not p.ctb_keys and not p.questions
+
+
 def test_toggle_is_local_to_one_session_and_resets_on_page_reload(board):
     p = board
     show(p)
@@ -465,14 +493,184 @@ def test_request_reader_navigation_and_full_console(board):
     assert '진행 중' in p.inner_text(READER)
     assert not p.query_selector(READER + ' a[href^="javascript"]')
     p.click('[data-read-prev]')
+    assert '수치 검토' in p.inner_text(READER) and '중단' in p.inner_text(READER)
+    assert p.inner_text('[data-position]') == '2 / 4'
+    p.click('[data-read-prev]')
     p.wait_for_selector(READER + ':has-text("최종 결과 one")')
     p.click('[data-read-next]')
+    assert '중단' in p.inner_text(READER) and not p.is_visible('[data-final-heading]')
+    p.click('[data-read-next]')
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    p.click('[data-read-next]')
+    assert p.is_visible('[data-read-progress]') and p.is_disabled('[data-read-next]')
+    assert p.inner_text('[data-position]') == '4 / 4'
+    p.click('[data-read-prev]')
     p.wait_for_selector(READER + ':has-text("최종 결과 three")')
     p.click('[data-read-toggle]')
     assert p.is_visible('.con-well') and not p.is_visible(READER)
     assert 'ordinary output' in p.inner_text('.con-well')
     assert p.is_visible('.con-tray') and p.is_visible('.con-send')
     assert all(token == 'test-token' and 'test-token' not in args for _, token, args in p.hits)
+
+
+@pytest.mark.parametrize('width', [390, 1380])
+def test_shift_brackets_include_stopped_incomplete_and_pending_requests_and_keep_the_draft(board, width):
+    p = board
+    missing = turn('missing', '추가 자료 조사', 'incomplete')
+    p.turns.insert(2, missing)
+    progress = {'text': '두 번째 표 확인 <img src=x>', 'step': '원본 대조', 'time': '2026-12-14T03:02:00Z'}
+    p.route('**/turns/missing', lambda r: r.fulfill(json={
+        **missing, 'answer': '', 'html': '', 'last_progress': progress,
+        'context': {'request': '추가 자료 조사', 'answer': '', 'shortened': False}}))
+    show(p, width)
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    box = p.locator('.con-input')
+    box.fill('작성 중인 요청')
+    assert p.inner_text('[data-position]') == '4 / 5' and p.is_enabled('[data-read-next]')
+    box.press('Control+Shift+[')
+    p.wait_for_selector(READER + ':has-text("마지막 진행 상황")')
+    assert p.inner_text('[data-position]') == '3 / 5'
+    text = p.inner_text(READER)
+    assert '추가 자료 조사' in text and '최종 답변을 확인하지 못했습니다' in text
+    assert progress['text'] in text and progress['step'] in text and not p.locator(READER + ' img').count()
+    assert not p.is_visible('[data-final-heading]') and p.is_disabled('[data-copy-result]')
+    assert p.is_disabled('[aria-label="보고 있는 답변 복사"]')
+    assert box.evaluate('e => e === document.activeElement')
+    p.keyboard.press('Control+Shift+[')
+    assert p.inner_text('[data-position]') == '2 / 5'
+    assert '수치 검토' in p.inner_text(READER) and '중단' in p.inner_text(READER)
+    assert '마지막 진행 상황' not in p.inner_text(READER)
+    p.keyboard.press('Control+Shift+[')
+    p.wait_for_selector(READER + ':has-text("최종 결과 one")')
+    p.keyboard.press('Control+Shift+[')
+    assert p.inner_text('[data-position]') == '1 / 5'
+    p.focus(READER + ' .rd-scroll')
+    p.keyboard.press('Control+Shift+]')
+    assert '중단' in p.inner_text(READER)
+    p.keyboard.press('Control+Shift+]')
+    assert '추가 자료 조사' in p.inner_text(READER)
+    p.keyboard.press('Control+Shift+]')
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    assert p.inner_text('[data-position]') == '4 / 5'
+    assert p.is_enabled('[data-copy-result]') and '마지막 진행 상황' not in p.inner_text(READER)
+    box.press('Control+Shift+]')
+    assert p.inner_text('[data-position]') == '5 / 5'
+    assert '정확도를 확인해 줘.' in p.inner_text('[data-original]')
+    assert '1/4단계 완료' in p.inner_text('[data-read-progress]')
+    assert '답변을 기다리고 있습니다' in p.inner_text('[data-final]')
+    assert not p.is_visible('[data-read-banner]') and not p.is_visible('[data-final-heading]')
+    assert p.is_disabled('[data-copy-result]') and p.is_disabled('[data-read-next]')
+    assert box.evaluate('e => e === document.activeElement')
+    p.keyboard.press('Control+Shift+]')
+    assert p.inner_text('[data-position]') == '5 / 5'
+    p.keyboard.press('Control+Shift+[')
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    assert p.evaluate('window.ctbConsole._state.session') == 'codex_alpha'
+    assert box.input_value() == '작성 중인 요청'
+    assert not p.ctb_keys and not p.questions
+
+
+def test_next_reaches_new_unanswered_work_and_keeps_its_place_as_progress_arrives(board):
+    p = board
+    p.turns = [turn('first', '앞선 요청')]
+    show(p)
+    p.wait_for_selector(READER + ':has-text("최종 결과 first")')
+    assert p.is_disabled('[data-read-next]')
+
+    def refresh():
+        p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    p.turns += [turn('unanswered', '답변 없는 요청', 'incomplete'), turn('live', '새 요청', 'pending')]
+    refresh()
+    p.wait_for_selector('[data-read-next]:enabled')
+    p.keyboard.press('Control+Shift+]')
+    assert p.inner_text('[data-position]') == '2 / 3'
+    assert '답변 없는 요청' in p.inner_text('[data-original]')
+    p.keyboard.press('Control+Shift+]')
+    assert '새 요청' in p.inner_text('[data-original]')
+    assert p.is_visible('[data-read-progress]') and p.is_disabled('[data-copy-result]')
+    p.turns[-1]['progress'] = {'text': '자료 수집 중'}
+    refresh()
+    p.wait_for_selector('[data-read-progress]:has-text("자료 수집 중")')
+    assert p.inner_text('[data-position]') == '3 / 3'
+    p.turns[-1] = turn('live', '새 요청', 'answered')
+    refresh()
+    p.wait_for_selector(READER + ':has-text("최종 결과 live")')
+    assert p.inner_text('[data-position]') == '3 / 3'
+    assert not p.is_visible('[data-read-progress]') and p.is_enabled('[data-copy-result]')
+    p.keyboard.press('Control+Shift+[')
+    assert '답변 없는 요청' in p.inner_text('[data-original]')
+    assert not p.ctb_keys and not p.questions
+
+
+def test_shift_brackets_wait_while_the_history_is_loading(board):
+    p = board
+    held = []
+    p.route('**/turns*', lambda r: held.append(r))
+    # Another session is urgent: the old fallback would have gone there.
+    p.evaluate("""() => { for (const s of window.ctbSessionOrder) window.ctbQuadOf[s.name] = 'Q1';
+        window.ctbConsole.open(window.ctbSessionOrder.find(s => s.name.startsWith('codex_')).name); }""")
+    while not held:
+        p.wait_for_timeout(20)
+    session = p.evaluate('window.ctbConsole._state.session')
+    for key in ('Control+Shift+[', 'Control+Shift+]', 'Control+Shift+['):
+        p.keyboard.press(key)
+        assert p.evaluate('window.ctbConsole._state.session') == session
+    p.unroute('**/turns*')
+    for r in held:
+        r.fallback()
+    p.wait_for_selector(READER + ' .rd-prose')
+    before = p.inner_text('[data-position]')
+    p.keyboard.press('Control+Shift+[')
+    assert p.inner_text('[data-position]') != before
+    assert p.evaluate('window.ctbConsole._state.session') == session
+    assert not p.ctb_keys
+
+
+def test_history_without_any_final_answer_and_late_progress_do_not_cross_requests(board):
+    p = board
+    p.turns = [turn('a', '첫 요청', 'stopped'), turn('b', '둘째 요청', 'incomplete')]
+    held = []
+    p.route('**/turns/a', lambda r: held.append(r))
+    show(p)
+    p.wait_for_selector(READER + ':has-text("둘째 요청")')
+    assert p.inner_text('[data-position]') == '2 / 2'
+    with p.expect_request('**/turns/a'):
+        p.click('[data-read-prev]')
+    assert p.inner_text('[data-position]') == '1 / 2' and p.is_disabled('[data-read-prev]')
+    assert '첫 요청' in p.inner_text(READER) and '중단' in p.inner_text(READER)
+    with p.expect_response('**/turns/b'):
+        p.click('[data-read-next]')
+    held[0].fulfill(json={**p.turns[0], 'answer': '', 'last_progress': {'text': '이전 진행 안내'}})
+    assert p.is_disabled('[data-read-next]') and p.is_disabled('[data-copy-result]')
+    assert '이전 진행 안내' not in p.inner_text(READER)
+    assert '둘째 요청' in p.inner_text(READER) and '최종 답변을 확인하지 못했습니다' in p.inner_text(READER)
+    p.turns[-1] = turn('b', '둘째 요청')
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.wait_for_selector(READER + ':has-text("최종 결과 b")')
+    assert p.inner_text('[data-position]') == '2 / 2' and p.is_enabled('[data-copy-result]')
+    assert '최종 답변을 확인하지 못했습니다' not in p.inner_text(READER)
+
+
+def test_shift_brackets_use_control_even_in_a_docked_mac_preview(board):
+    p = board
+    p.add_init_script("Object.defineProperty(navigator, 'userAgentData', {value:{platform:'macOS'}})")
+    p.reload()
+    item = {'id': 'doc', 'title': 'preview', 'format': 'html', 'source': 'file',
+            'path': 'demo.html', 'kind': 'document', 'modified': 1, 'version': 'first'}
+    p.route('**/artifacts', lambda r: r.fulfill(json={'items': [item], 'fingerprint': 'docs'}))
+    p.route('**/artifacts/doc', lambda r: r.fulfill(body='<button>preview</button>', content_type='text/html'))
+    p.route('**/artifacts/doc/history', lambda r: r.fulfill(json={'versions': []}))
+    show(p)
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    p.click('[data-open-artifacts]')
+    p.frame_locator(PANEL + ' iframe').locator('button').click()
+    p.keyboard.press('Control+Shift+[')
+    p.wait_for_selector(READER + ':has-text("작업이 중단되었습니다")')
+    p.focus(READER + ' .rd-scroll')
+    p.keyboard.press('Control+Shift+]')
+    p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    assert not p.ctb_keys and not p.questions
 
 
 def test_history_filter_sort_resizable_tab_and_waiting_result(board):
@@ -759,6 +957,9 @@ def test_side_question_keeps_focus_and_keyboard_shortcuts_in_the_panel(board):
     box = p.locator(ASK + ' textarea')
     box.fill('입력 중')
     box.press('Control+Shift+f')
+    box.press('Control+Shift+[')
+    assert p.input_value('[data-question-target]') == 'three'
+    assert box.input_value() == '입력 중'
     assert box.evaluate("n => n === document.activeElement")
     assert not p.evaluate("window.ctbConsole._state.held")
     assert not p.ctb_keys and not p.questions
@@ -793,6 +994,8 @@ def test_existing_previous_request_shortcut_tracks_landing_and_result_mode(board
     p.wait_for_selector('[data-request]:has-text("이 모델을")')
     p.click('[data-read-toggle]')
     p.wait_for_selector(READER + ':has-text("최종 결과 three")')
+    p.keyboard.press('Control+;')
+    assert '중단' in p.inner_text(READER)
     p.keyboard.press('Control+;')
     p.wait_for_selector(READER + ':has-text("최종 결과 one")')
     p.keyboard.press("Control+'")
@@ -860,6 +1063,8 @@ def test_copy_header_and_inline_use_the_displayed_result_including_past_answers(
     header = p.locator('#ctb-console [aria-label="보고 있는 답변 복사"]')
     header.click()
     p.click('[data-read-prev]')
+    assert header.is_disabled() and p.is_disabled('[data-copy-result]')
+    p.click('[data-read-prev]')
     p.wait_for_selector(READER + ' [data-final] p:text("최종 결과 one")')
     header.click()
     p.click('[data-copy-result]')
@@ -880,6 +1085,7 @@ def test_copy_cannot_fall_back_to_last_answer_while_loading_or_pending(board):
     show(p)
     p.wait_for_selector(READER + " td")
     p.click('[data-read-prev]')
+    p.click('[data-read-prev]')
     header = p.locator('[aria-label="보고 있는 답변 복사"]')
     assert header.is_disabled(timeout=1100)
     p.click('[data-open-requests]')
@@ -891,3 +1097,65 @@ def test_copy_cannot_fall_back_to_last_answer_while_loading_or_pending(board):
     assert held
     held[0].fulfill(json={**p.turns[0], "answer":"이전 답변", "html":"<p>이전 답변</p>"})
     assert header.is_disabled()
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_long_request_jumps_between_question_and_answer_without_changing_turn(board, width):
+    p = board
+    long_text = "\n".join(f"질문 {i} / 확인할 내용입니다." for i in range(60))
+    p.turns = [turn("short", "짧은 질문"), turn("long", "원래 요청", "answered", long_text),
+               turn("stop", long_text, "stopped"), turn("wait", long_text, "pending")]
+    show(p, width)
+    p.fill(".con-input", "보내지 않은 초안")
+    down = p.locator(READER + " [data-jump-answer]")
+    up = p.locator(READER + " [data-jump-question]")
+    down.wait_for()
+    assert "답변" in down.inner_text() and down.get_attribute("aria-controls") == "ctb-final"
+    assert down.evaluate("""b => b.getBoundingClientRect().bottom < b.closest('.rd-scroll').getBoundingClientRect().bottom""")
+    down.press("Enter")
+    heading = p.locator("[data-final-heading]")
+    assert heading.evaluate("""h => {
+      const box = h.closest('.rd-scroll');
+      return Math.abs(h.getBoundingClientRect().top - box.getBoundingClientRect().top) < 32 &&
+        box.scrollWidth <= box.clientWidth + 1;
+    }""")
+    assert up.evaluate("b => b === document.activeElement")
+    assert p.inner_text("[data-position]") == "2 / 4" and "최종 결과 long" in p.inner_text("[data-final]")
+    assert p.is_enabled("[data-copy-result]")
+    up.click()
+    assert down.evaluate("b => b === document.activeElement && b.closest('.rd-scroll').scrollTop < 2")
+    assert long_text in p.inner_text("[data-original]")
+    down.click()
+    p.keyboard.press("Control+Shift+[")
+    p.wait_for_selector(READER + ':has-text("최종 결과 short")')
+    assert not down.is_visible() and not up.is_visible()
+    p.click("[data-read-next]")
+    down.wait_for()
+    assert down.evaluate("b => b.closest('.rd-scroll').scrollTop < 2")
+    for status in ("작업이 중단", "답변을 기다리고"):
+        p.click("[data-read-next]")
+        p.wait_for_selector('[data-final]:has-text("' + status + '")')
+        assert not down.is_visible() and not up.is_visible()
+    assert p.input_value(".con-input") == "보내지 않은 초안" and not p.ctb_keys
+
+
+def test_question_jump_updates_with_wrapping_and_when_a_pending_answer_arrives(board):
+    p = board
+    text = "조건을 차례대로 확인해 주세요. " * 14
+    p.turns = [turn("wrap", text, "pending")]
+    show(p, 390)
+    p.wait_for_selector("[data-read-progress]")
+    down = p.locator("[data-jump-answer]")
+    assert not down.is_visible()
+    p.turns = [turn("wrap", text)]
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    down.wait_for()
+    p.set_viewport_size({"width": 1440, "height": 920})
+    if p.is_visible(PANEL):
+        p.click("#ctb-artifacts-toggle")
+    down.wait_for(state="hidden")
+    p.set_viewport_size({"width": 390, "height": 640})
+    down.wait_for()
+    down.click()
+    assert p.locator("[data-jump-question]").is_visible()
+    assert not p.ctb_keys

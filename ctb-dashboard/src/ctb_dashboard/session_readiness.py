@@ -11,6 +11,8 @@ this module only maps states to a send/refuse decision.
 
 import re
 
+from . import claude_menu
+from .claude_picker import free_text_row
 from .state_detector import SessionState
 
 # Claude Code draws a bordered input area. If none of these are on screen the
@@ -74,7 +76,7 @@ def is_shell_launch(text: str | None) -> bool:
 _REFUSALS = {
     SessionState.WAITING_INPUT: (
         "awaiting_choice",
-        "세션이 선택/승인을 기다리고 있습니다. 텍스트 대신 키 전송을 쓰세요.",
+        "세션이 선택이나 승인을 기다립니다. ‘답할 질문’에서 선택하거나 전체 보기에서 키를 보내세요.",
     ),
     SessionState.CONTEXT_LIMIT: (
         "context_limit",
@@ -89,54 +91,6 @@ _REFUSALS = {
         "에이전트 결과 후 멈춘 상태입니다. 화면을 확인하세요.",
     ),
 }
-
-
-# AskUserQuestion's chooser, as Claude Code 2.1.282 draws it (captures in
-# tests/fixtures/askq_*.txt):
-#
-#   ❯ 1. Small
-#     2. Large
-#     3. Type something.        <- the free-text row; its digit opens a field
-#   ───────────────────────
-#     4. Chat about this
-#   Enter to select · ↑/↓ to navigate · Esc to cancel
-#
-# The row is found by where it sits, not by its label: text typed into the
-# field replaces "Type something." on screen.
-_NUMBERED_ROW = re.compile(r"^\s*(❯\s*)?(\d+)\.\s+(.*)$")
-_RULE = re.compile(r"^\s*─{5,}\s*$")
-# How many lines a typed answer may wrap onto before the rule.
-_FIELD_WRAP_LINES = 6
-
-
-def free_text_row(screen: str | None) -> tuple[int, bool] | None:
-    """-> (row number, focused) of the chooser's free-text field, or None.
-
-    Only a single-select AskUserQuestion still on the foot of the pane counts.
-    The multi-select form returns None: its digit toggles a checkbox rather
-    than opening a field, so typed text would have nowhere to go.
-    """
-    if not screen:
-        return None
-    lines = [line for line in screen.split("\n") if line.strip()]
-    if len(lines) < 3 or "Enter to select" not in lines[-1]:
-        return None
-    chat = _NUMBERED_ROW.match(lines[-2])
-    if not chat or chat.group(3).strip() != "Chat about this":
-        return None
-    if not _RULE.match(lines[-3]):
-        return None
-    for line in reversed(lines[max(0, len(lines) - 4 - _FIELD_WRAP_LINES):-3]):
-        row = _NUMBERED_ROW.match(line)
-        if not row:
-            continue
-        number = int(row.group(2))
-        if row.group(3).startswith("[") or number != int(chat.group(2)) - 1:
-            return None
-        if not 1 <= number <= 9:
-            return None
-        return number, bool(row.group(1))
-    return None
 
 
 def is_shell(pane_command: str | None) -> bool:
@@ -189,6 +143,11 @@ def classify_readiness(
     if (state == SessionState.WAITING_INPUT and not at_shell
             and free_text_row(screen)):
         return True, "free_text", ""
+
+    # A fresh capture can already show a chooser while the state probe
+    # still describes the empty composer that preceded it.
+    if screen and not at_shell and claude_menu.active(screen):
+        return False, *_REFUSALS[SessionState.WAITING_INPUT]
 
     refusal = _REFUSALS.get(state)
     if refusal is not None:

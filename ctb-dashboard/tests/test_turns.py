@@ -6,7 +6,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-from ctb_dashboard import answer_source, server, turns
+from ctb_dashboard import answer_source, question_store, server, turns
 from ctb_dashboard.answer_source import AnswerError
 
 STAMP = '2026-12-14T03:10:00.000Z'
@@ -120,6 +120,126 @@ def test_claude_split_response_wrappers_hooks_and_interrupt(tmp_path, monkeypatc
     assert turns.detail('claude_alpha', first['id'])['answer'] == 'one\n\ntwo'
     running = True
     assert turns.listing('claude_alpha', listing['revision'])['turns'][-1]['status'] == 'pending'
+
+
+@pytest.fixture
+def claude_log(tmp_path, monkeypatch):
+    path = tmp_path / "claude.jsonl"
+    monkeypatch.setattr(answer_source, "claude_transcript", lambda *a, **kw: (str(path), True))
+    return path
+
+
+def notification():
+    return user("<task-notification><result>hidden</result></task-notification>",
+                origin={"kind": "task-notification"}, turnOrigin="task_notification")
+
+
+def queued(text, **fields):
+    return {"type": "attachment", "attachment": {
+        "type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"},
+        "humanTurn": True, "prompt": text, **fields}}
+
+
+def test_claude_background_reply_is_a_new_result_without_a_made_up_request(claude_log):
+    name = "claude_alpha"
+    write(claude_log, user("검토해 줘"), assistant("먼저 확인했습니다.", mid="first"))
+    before = turns.listing(name, live=True)
+    first, = before["turns"]
+    synthetic = assistant("No response requested.", mid="local")
+    synthetic["message"]["model"] = "<synthetic>"
+    write(claude_log, synthetic, notification(), user("hidden", isCompactSummary=True),
+          assistant("hidden", "tool_use", "step"), assistant("hidden", mid="child", isSidechain=True),
+          assistant("hidden", mid="error", isApiErrorMessage=True))
+    assert turns.listing(name, before["revision"], live=True) == {"unchanged": True}
+    write(claude_log, assistant("추가 검토 완료", mid="second"), assistant("보충표", mid="second"))
+    changed = turns.listing(name, before["revision"], live=True)
+    old, follow = changed["turns"]
+    assert old == first and follow["id"] != first["id"] and follow["status"] == "answered"
+    assert follow["requests"][0]["kind"] == "followup" and not follow["requests"][0]["text"]
+    assert "hidden" not in json.dumps(changed) and "추가 검토" not in str(changed)
+    detail = turns.detail(name, follow["id"])
+    assert detail["answer"] == "추가 검토 완료\n\n보충표"
+    assert not detail["context"]["request"] and "hidden" not in str(detail)
+    assert not turns.question_source(name, follow["id"], follow["version"])["request"]
+    assert turns.detail(name, first["id"])["answer"] == "먼저 확인했습니다."
+    assert turns.selected_answers(name, follow["id"])["answers"][follow["id"]]["answer"] == detail["answer"]
+    write(claude_log, notification(), assistant("마지막 결과", mid="third"))
+    new = turns.listing(name)
+    assert new["turns"][:2] == [first, follow]
+    assert turns.detail(name, new["turns"][-1]["id"])["answer"] == "마지막 결과"
+    turns._index.cache_clear()
+    assert turns.listing(name) == new
+
+
+def test_claude_queued_human_prompts_reach_their_own_answer(claude_log):
+    name = "claude_alpha"
+    write(claude_log, user("원래 요청"))
+    first, = turns.listing(name)["turns"]
+    write(claude_log, queued("추가 지시"), queued("추가 지시"), assistant("처리 완료", mid="one"))
+    done, = turns.listing(name)["turns"]
+    assert done["id"] == first["id"]
+    assert [r["text"] for r in done["requests"]] == ["원래 요청", "추가 지시", "추가 지시"]
+    assert len({r["id"] for r in done["requests"]}) == 3
+    write(claude_log, notification(), queued("실제 사용자 지시"))
+    old, pending = turns.listing(name)["turns"]
+    assert old == done and pending["status"] == "pending"
+    assert [r["text"] for r in pending["requests"]] == ["실제 사용자 지시"]
+    write(claude_log, assistant("후속 지시 처리", mid="two"))
+    answer = turns.detail(name, pending["id"])
+    assert answer["answer"] == "후속 지시 처리" and answer["context"]["request"] == "실제 사용자 지시"
+
+
+def test_claude_automatic_messages_are_not_prompts_and_do_not_resurrect_a_stop(claude_log):
+    name = "claude_alpha"
+    write(claude_log, user("멈출 요청"), user("[Request interrupted by user]"),
+          assistant("hidden", mid="late"),
+          queued("hidden", origin={"kind": "peer"}), queued("hidden", isMeta=True),
+          queued("hidden", commandMode="task-notification"), queued("hidden", humanTurn=False),
+          queued("hidden", origin={}), queued("<bash-input>hidden</bash-input>"),
+          user("hidden", origin={"kind": "task-notification"}, turnOrigin="task_notification"),
+          assistant("백그라운드 결과", mid="task"))
+    listing = turns.listing(name)
+    stopped, follow = listing["turns"]
+    assert stopped["status"] == "stopped" and "hidden" not in str(listing)
+    assert follow["requests"][0]["kind"] == "followup"
+    assert turns.detail(name, follow["id"])["answer"] == "백그라운드 결과"
+
+
+def test_claude_repeated_wakeups_do_not_push_human_requests_out_of_history(claude_log, monkeypatch):
+    name = "claude_alpha"
+    monkeypatch.setattr(turns, "MAX_REQUESTS", 2)
+    write(claude_log, user("처음"), assistant("원래 답변", mid="first"))
+    for i in range(3):
+        write(claude_log, notification(), assistant(f"작업 {i}", mid=f"m{i}"))
+    write(claude_log, user("다음"), assistant("다음 답변", mid="next"))
+    listing = turns.listing(name)
+    assert listing["truncated"]
+    first, second, third, last = listing["turns"]
+    ids = ",".join(t["id"] for t in (first, second, third, last))
+    answers = turns.selected_answers(name, ids)["answers"]
+    assert [a["answer"] for a in answers.values()] == ["원래 답변", "작업 1", "작업 2", "다음 답변"]
+    sources = question_store._sources(name)
+    assert sources[second["id"]] == ("후속 1", "Claude 후속 답변")
+    assert sources[last["id"]] == ("#2", "다음")
+    write(claude_log, user("마지막"))
+    assert [t["id"] for t in turns.listing(name)["turns"][:-1]] == [second["id"], third["id"], last["id"]]
+
+
+def test_claude_silent_wakeup_does_not_replace_a_real_answer(claude_log):
+    name = "claude_alpha"
+    write(claude_log, user("첫 요청"), assistant("첫 답변", mid="one"))
+    before = turns.listing(name)
+    write(claude_log, notification(), assistant("No response requested.", mid="two"))
+    assert turns.listing(name, before["revision"]) == {"unchanged": True}
+    # A later main-agent answer can also follow a Stop hook without a
+    # notification. Its message id distinguishes it from another block.
+    write(claude_log, {"type": "system", "subtype": "stop_hook_summary"},
+          assistant("후속 답변", mid="three"), assistant("둘째 문단", mid="three"),
+          user("이 문구를 그대로 적어 줘."), assistant("No response requested.", mid="four"))
+    first, follow, end = turns.listing(name)["turns"]
+    assert first == before["turns"][0]
+    assert turns.detail(name, follow["id"])["answer"] == "후속 답변\n\n둘째 문단"
+    assert turns.detail(name, end["id"])["answer"] == "No response requested."
 
 
 def test_codex_no_cross_thread_guessing(log, monkeypatch):
@@ -356,6 +476,28 @@ def test_live_summary_changes_without_retargeting_conversation_or_leaking_tools(
     assert finished["status"] == "answered" and "progress" not in finished
 
 
+@pytest.mark.parametrize('end,status', [('turn_aborted', 'stopped'), ('task_complete', 'incomplete')])
+def test_last_progress_only_in_selected_unfinished_detail(log, monkeypatch, end, status):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app, headers={'X-CTB-Secret': 'test'})
+    write(log, item('UserMessage', '표 대조'), response('첫 표 확인', 'commentary'),
+          item('Reasoning', 'hidden'), response('hidden', 'analysis'),
+          response('두 번째 표 확인', 'commentary'),
+          {'type': 'response_item', 'payload': {'type': 'function_call_output', 'output': 'hidden'}},
+          event(end), event('task_started'), item('UserMessage', '다음 요청'), response('다음 답변'))
+    listing = client.get(BASE).json()
+    row, other = listing['turns']
+    uid = row['id']
+    assert row['status'] == status and '표 확인' not in str(listing)
+    detail = client.get(BASE + '/' + uid).json()
+    assert detail['last_progress'] == {'text': '두 번째 표 확인', 'time': STAMP}
+    assert 'hidden' not in str(detail) and '첫 표 확인' not in str(detail)
+    assert detail['answer'] == detail['html'] == detail['context']['answer'] == ''
+    assert 'last_progress' not in turns.detail(SESSION, other['id'])
+    assert '표 확인' not in str(turns.question_source(SESSION, uid, row['version']))
+    assert '표 확인' not in str(turns.selected_answers(SESSION, uid))
+
+
 def test_claude_progress_exposes_only_public_text_and_active_todo(tmp_path, monkeypatch):
     path = tmp_path / "claude.jsonl"
     monkeypatch.setattr(turns, "_source", lambda name: (str(path), True))
@@ -373,3 +515,6 @@ def test_claude_progress_exposes_only_public_text_and_active_todo(tmp_path, monk
     write(path, user("[Request interrupted by user]"))
     ended = turns.listing("claude_alpha", live=True)["turns"][0]
     assert "progress" not in ended and ended["status"] == "stopped"
+    detail = turns.detail("claude_alpha", ended["id"])
+    assert detail["last_progress"] == live["progress"] and "hidden" not in str(detail)
+    assert detail["answer"] == "" and not detail["context"]["answer"]

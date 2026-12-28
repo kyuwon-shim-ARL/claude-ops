@@ -27,6 +27,72 @@ def pdf():
     return b"".join(parts)
 
 
+def large_pdf(path, size):
+    """Leave sparse PDF whitespace before xref so the file is exactly size bytes."""
+    body, trailer = pdf().split(b"\nxref\n", 1)
+    index = b"xref\n" + trailer.split(b"startxref\n")[0] + b"startxref\n"
+    offset = size - len(index) - len(str(size)) - len(b"\n%%EOF")
+    with path.open("wb") as fp:
+        fp.write(body + b"\n")
+        fp.seek(offset)
+        fp.write(index + str(offset).encode("ascii") + b"\n%%EOF")
+    assert path.stat().st_size == size
+
+
+def test_100_mib_pdf_passes_verified_file_to_worker_without_snapshot(lab, monkeypatch):  # noqa: F811
+    from ctb_dashboard import artifact_history, document_preview
+
+    path = lab / "outputs/report.PDF"
+    large_pdf(path, 100 << 20)
+    run = document_preview._run
+
+    def worker(args, **kw):
+        assert "input" not in kw and kw["stdin"].seekable()
+        assert str(path) not in str(args) and str(path) not in str(kw["env"])
+        return run(args, **kw)
+
+    monkeypatch.setattr(document_preview, "_run", worker)
+    monkeypatch.setattr(artifact_history, "remember", lambda *a: pytest.fail("oversized snapshot"))
+    item, = listing()
+    url = "/" + item["id"]
+    first, last = get(url), get(url+"?page=2")
+    assert first.content.startswith(b"\x89PNG") and first.content != last.content
+    assert first.headers["x-ctb-pages"] == "2" and first.headers["x-ctb-snapshot"] == "none"
+    assert get(url+"/history").json() == {"versions": []}
+    assert client.get(URL+url+"?page=3", headers=AUTH).status_code == 404
+    assert len(get(url+"/download").content) == 100 << 20
+
+
+@pytest.mark.parametrize(("suffix", "mib"), [("pdf", 100), ("png", 16), ("xlsx", 16), ("csv", 16)])
+def test_per_format_preview_limit(lab, suffix, mib):  # noqa: F811
+    with (lab / ("outputs/test." + suffix)).open("wb") as fp:
+        fp.truncate((mib << 20)+1)
+    item, = listing()
+    url = URL + "/" + item["id"]
+    result = client.get(url, headers=AUTH)
+    assert result.status_code == 413 and f"{mib} MiB" in result.text
+    if suffix == "pdf":
+        result = client.get(url + "/download", headers=AUTH)
+        assert result.status_code == 413 and "100 MiB" in result.text and "다운로드" in result.text
+
+
+def test_git_pdf_over_16_mib_can_be_opened_and_current_is_not_duplicated(lab):  # noqa: F811
+    path = lab / "outputs/report.pdf"
+    large_pdf(path, 17 << 20)
+    for args in (["init", "-q"], ["add", "outputs/report.pdf"],
+                 ["-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+                  "-c", "commit.gpgSign=false", "commit", "-qm", "first"]):
+        subprocess.run(["git", "-C", str(lab), "-c", "core.hooksPath=/dev/null", *args], check=True)
+    item, = listing()
+    url = "/" + item["id"]
+    assert get(url+"/history").json() == {"versions": []}
+    path.write_bytes(pdf())
+    listing()
+    version, = get(url+"/history").json()["versions"]
+    assert version["source"] == "git"
+    assert get(url+"?page=2&revision="+version["id"]).headers["x-ctb-pages"] == "2"
+
+
 def workbook(value="0.014", *, first_sheet=None):
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"

@@ -1,0 +1,22 @@
+      Building Testing > zz.txt)
+  ⎿  Waiting…
+
+──────────────────────────────────────────────
+ Bash command
+ Create zz.txt and write Installing Building
+ Testing into it
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch zz.txt && echo Installing Building
+  Testing > zz.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for touch
+      zz.txt and echo Installing Building
+      Testing commands in /tmp/claude-1004/s/
+      demo/scratchpad/pc
+   3. Yes, and switch to auto mode · auto
+      mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel

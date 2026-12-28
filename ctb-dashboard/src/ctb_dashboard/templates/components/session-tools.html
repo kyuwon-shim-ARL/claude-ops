@@ -6,19 +6,57 @@
     </button>
   </div>
   <div class="su-list" tabindex="0">
+    <section data-choice-menu aria-labelledby="ctb-menu-title" hidden>
+      <strong id="ctb-menu-title"></strong>
+      <p data-menu-warning hidden>고급 추론은 사용 한도를 더 빠르게 소진합니다.</p>
+      <div data-menu-confirmation hidden>
+        <p>Claude가 대화 기록을 다시 읽어 다음 답변이 느려지고 토큰을 더 사용할 수 있습니다.</p>
+        <div class="su-approval-actions">
+          <button type="button" data-menu-cancel>취소</button>
+          <button type="button" data-menu-confirm>변경 확인</button>
+        </div>
+      </div>
+      <div data-menu-options role="radiogroup" aria-labelledby="ctb-menu-title"></div>
+      <div data-usage-panel hidden>
+        <div data-usage-meter></div>
+        <button type="button" data-usage-open>사용 내역 열기</button>
+        <p data-usage-reset>한도 초기화는 전체 보기에서 확인하세요.</p>
+        <p data-usage-heading></p>
+        <div class="su-pages" data-usage-tabs></div>
+        <pre data-usage-report tabindex="0" aria-label="Codex 사용 내역"></pre>
+      </div>
+      <div class="su-pages">
+        <button type="button" data-menu-previous>이전 목록</button>
+        <button type="button" data-menu-next>다음 목록</button>
+        <button type="button" data-usage-refresh hidden>내역 새로고침</button>
+        <button type="button" data-review-menu>전체 보기에서 선택</button>
+      </div>
+    </section>
     <section data-choice-approval aria-labelledby="ctb-approval-title" hidden>
       <strong id="ctb-approval-title">명령 실행 승인 대기</strong>
       <p data-approval-reason></p>
       <pre data-approval-command></pre>
-      <button type="button" data-review-command>전체 보기에서 명령 확인</button>
-      <small>터미널에서 직접 승인하거나 거절하세요.</small>
+      <p data-approval-shortened hidden>Codex가 인수 일부를 생략했습니다. 허용하면 생략된 내용까지 전송됩니다.</p>
+      <div class="su-approval-actions">
+        <span data-approval-actions></span>
+        <button type="button" data-review-command>전체 보기</button>
+      </div>
+      <small data-approval-manual>전체 보기에서 요청을 확인하고 직접 승인하거나 거절하세요.</small>
     </section>
     <div data-choice-list></div>
     <button data-choice-restore hidden></button>
     <p data-choice-empty></p>
+    <pre data-choice-waiting tabindex="0" aria-label="입력을 기다리는 터미널 화면" hidden></pre>
+    <p data-prompt-partial hidden>터미널 창이 작아 요청의 윗부분이 보이지 않습니다. 필요하면 전체 보기에서 확인하세요.</p>
+    <div data-prompt-options role="group" aria-label="터미널 선택지" hidden></div>
+    <button type="button" data-review-choice hidden>전체 보기에서 확인</button>
   </div>
   <div class="su-foot">
     <p aria-live="polite" data-choice-message hidden></p>
+    <div data-menu-actions hidden>
+      <button type="button" data-menu-back></button>
+      <button type="button" data-menu-pick disabled></button>
+    </div>
     <div>
       <button data-choice-clear>선택 지우기</button>
       <button data-choice-send disabled>답변 보내기</button>

@@ -1,6 +1,6 @@
 """Request history for one exact, live tmux pane.
 
-Index human prompts, completed replies and a transient public progress note.
+Index human prompts, completed replies and the last public progress note.
 Offsets stay private and stable as the transcript grows.
 A cache hit still resolves the active pane
 again, since a session name can survive a CLI restart or a thread switch.
@@ -52,6 +52,11 @@ def _text(blocks, kind="text") -> str:
                      and b.get("type") == kind and isinstance(b.get("text"), str)).strip()
 
 
+def _claude_origin(record):
+    origin = record.get("origin")
+    return origin.get("kind") if isinstance(origin, dict) else origin
+
+
 def render(text: str) -> str:
     if len(text) <= 60_000:
         try:
@@ -86,6 +91,10 @@ class _Turn:
     plan: dict | None = None
     progress: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
+
+    @property
+    def is_followup(self):
+        return self.requests[0].get("kind") == "followup"
 
     def update_progress(self, text, at):
         if note := _preview(text):
@@ -123,24 +132,38 @@ class _Index:
         self.offset = max(0, size - MAX_BYTES)
         self.truncated = self.skip_line = self.offset > 0
         self.turns = deque()
-        self.chars = self.count = 0
+        self.chars = self.count = self.followup_count = 0
         self.task = self.candidate = ""
+        self.last_call = None
         self.phased = False
         self.meter = Meter()
         self.queue = ChoiceQueue()
         self.accounting = None
+        self.followup = None
 
     @property
     def active(self):
         return self.turns[-1] if self.turns and self.turns[-1].status == "pending" else None
 
     def _trim(self):
-        while self.count > MAX_REQUESTS or (self.count > 1 and self.chars > MAX_CHARS):
-            oldest = self.turns[0]
-            self.chars -= len(oldest.requests.pop(0)["text"])
-            self.count -= 1
+        # Frequent background completions must not spend the human request
+        # allowance. Both histories still share the same character budget.
+        while (self.count > MAX_REQUESTS or self.followup_count > MAX_REQUESTS
+               or (self.count + self.followup_count > 1 and self.chars > MAX_CHARS)):
+            slot = 0
+            if self.count > MAX_REQUESTS or self.followup_count > MAX_REQUESTS:
+                followup = self.followup_count > MAX_REQUESTS
+                slot = next(i for i, t in enumerate(self.turns) if t.is_followup == followup)
+            oldest = self.turns[slot]
+            request = oldest.requests.pop(0)
+            self.chars -= len(request["text"])
+            if request.get("kind") == "followup":
+                self.followup_count -= 1
+            else:
+                self.count -= 1
             if not oldest.requests:
-                self.chars -= len(self.turns.popleft().answer)
+                self.chars -= len(oldest.answer)
+                del self.turns[slot]
             self.truncated = True
 
     def _bounded(self, text):
@@ -157,6 +180,7 @@ class _Index:
             return
         text = self._bounded(text)
         uid = _hash(self.identity, self.offset, at, text)
+        self.followup = None
         self.queue.prompt(text, not self.active)
         if not self.active:
             self.turns.append(_Turn(uid))
@@ -173,6 +197,7 @@ class _Index:
 
     def _finish(self, status="incomplete"):
         self.queue.finish(status == "stopped")
+        self.followup = None
         if self.active:
             self.active.status = status
         self.candidate = ""
@@ -193,9 +218,28 @@ class _Index:
         self.candidate = ""
         self._trim()
 
+    def _claude_followup(self, at):
+        # A background task can wake the main agent long after the human
+        # request it belongs to. Don't guess which request or expose the
+        # notification. Keep one dated slot for navigation, with no prompt
+        # text for receipt matching, copies or the side conversation.
+        if not self.active and self.followup is None:
+            uid = _hash(self.identity, self.offset, at, "claude-followup")
+            self.followup = _Turn(uid, requests=[{"id": uid, "time": at, "text": "", "kind": "followup"}])
+
     def _claude(self, row, at):
+        if row.get("type") == "attachment":
+            # Input delivered while Claude is busy can exist *only* here.
+            # The same envelope also carries agent and task messages.
+            item = row.get("attachment")
+            if (isinstance(item, dict) and item.get("type") == "queued_command"
+                    and item.get("commandMode") == "prompt" and not item.get("isMeta")
+                    and item.get("humanTurn", True) is True
+                    and _claude_origin(item) == "human"):
+                self._prompt(item.get("prompt"), at)
+            return
         msg = row.get("message")
-        if not isinstance(msg, dict) or row.get("isCompactSummary"):
+        if not isinstance(msg, dict) or row.get("isCompactSummary") or msg.get("model") == "<synthetic>":
             return
         content = msg.get("content")
         if isinstance(content, list):
@@ -203,14 +247,33 @@ class _Index:
                 if isinstance(block, dict) and (block.get("type") == "tool_result" or block.get("name") == "AskUserQuestion"):
                     self.queue.claude(block, at, self.offset)
         if row.get("type") == "user":
-            if _text(content).startswith("[Request interrupted"):
+            text = _text(content)
+            if (row.get("turnOrigin") == "task_notification"
+                    or _claude_origin(row) == "task-notification"
+                    or text.startswith("<task-notification")):
+                self._claude_followup(at)
+            elif text.startswith("[Request interrupted"):
                 self._finish("stopped")
             else:
                 self._prompt(answer_source._claude_prompt_text(row), at)
         elif row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
-            self.meter.claude(row, self.turns[-1] if self.turns else None, at, self.offset)
+            last = self.turns[-1] if self.turns else None
+            mid = msg.get("id")
+            if last and last.status == "answered" and mid and mid != last.message_id:
+                self._claude_followup(at)
+            self.meter.claude(row, self.followup or last, at, self.offset)
             if msg.get("stop_reason") in ("end_turn", "stop_sequence"):
-                self._reply(_text(content), at, msg.get("id"))
+                text = _text(content)
+                if self.followup and text == "No response requested.":
+                    self.followup = None
+                    return
+                # Only a public final text creates an entry. Thinking, tool
+                # calls and the notification itself never displace a result.
+                if text and self.followup:
+                    self.turns.append(self.followup)
+                    self.followup_count += 1
+                    self.followup = None
+                self._reply(text, at, mid)
             elif self.active and isinstance(content, list):
                 self.active.update_progress(_text(content), at)
                 for block in content:
@@ -222,6 +285,9 @@ class _Index:
         if not isinstance(p, dict):
             return
         kind = p.get("type")
+        if row.get("type") == "response_item" and kind in ("function_call", "custom_tool_call"):
+            # Two consecutive tool calls may display identical permission dialogs.
+            self.last_call = (self.offset, p.get("call_id"))
         # Accounting can arrive immediately after the final response.
         latest = self.accounting
         if row.get("type") == "turn_context":
@@ -370,6 +436,8 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
                 info = index.meter.snapshot(claude_path)
                 info["partial"] = index.truncated and bool(claude_path)
                 info["thread"] = _hash(index.identity)
+                if index.last_call:
+                    info["_tool_version"] = _hash(index.last_call)
                 info["choices"] = index.queue.delivered.copy()
                 return info
             if selection is not None:
@@ -384,12 +452,17 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
             if uid is not None:
                 for i, turn in enumerate(index.turns):
                     if turn.id == uid:
+                        data = {**turn.summary(running), "answer": turn.answer}
                         if source:
-                            return {**turn.summary(running), "answer": turn.answer,
-                                    "thread": _hash(index.identity), "truncated": index.truncated}
+                            return {**data, "thread": _hash(index.identity), "truncated": index.truncated}
+                        data["question_session"] = _hash(name, index.identity)
+                        # Keep the last public update on the opened request only.
+                        # It is neither a final answer nor live progress.
+                        if data["status"] in ("stopped", "incomplete") and turn.progress:
+                            data["last_progress"] = turn.progress.copy()
                         following = (index.turns[i+1].requests[0]["time"] if i+1 < len(index.turns) else None)
-                        return {**turn.summary(running), "answer": turn.answer,
-                                "usage": index.meter.historical(turn, claude_path, following)}
+                        data["usage"] = index.meter.historical(turn, claude_path, following)
+                        return data
                 raise AnswerError(404, "이 요청은 현재 대화 기록에 없습니다. 요청 목록을 새로고침하세요.")
             listing = {"turns": [t.summary(running, live=live) for t in index.turns], "truncated": index.truncated}
             if live:
@@ -407,7 +480,8 @@ def snapshot(name):
 
 def selected_answers(name, copy):
     ids = copy.split(",")
-    if (len(ids) > MAX_REQUESTS or len(set(ids)) != len(ids)
+    limit = MAX_REQUESTS * (2 if name.startswith("claude_") else 1)
+    if (len(ids) > limit or len(set(ids)) != len(ids)
             or not all(re.fullmatch("[a-f0-9]{24}", uid) for uid in ids)):
         raise AnswerError(422, "복사할 요청을 확인하세요.")
     return _load(name, selection=set(ids))

@@ -1,10 +1,14 @@
 """The panel actions stay by the prompt, including when the reader is narrow."""
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
+from ctb_dashboard import turns
 
 from test_reading_live import (  # noqa: F401
     ASK, DOCK, LIST, PANEL, READER, TOGGLE, board, show, turn,
 )
 from test_session_tools_live import CHOICES, CODEX, tools  # noqa: F401
+from test_turns import assistant, claude_log, notification, queued, user, write  # noqa: F401
 
 LINKS = DOCK + " .rd-panel-links"
 ACTIONS = ['artifacts','requests','choices','questions']
@@ -144,6 +148,103 @@ def changed(p):
     p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
 
+@pytest.fixture
+def claude_reader(board, claude_log):  # noqa: F811
+    """Serve an incrementally written Claude transcript to the shipped reader."""
+    name = "claude_alpha"
+    write(claude_log, user("첫 요청"), assistant("첫 답변", mid="first"))
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        query = parse_qs(url.query)
+        if "copy" in query:
+            data = turns.selected_answers(name, query["copy"][0])
+        elif url.path.endswith("/turns"):
+            data = turns.listing(name, query.get("since", [""])[0], live=True)
+        else:
+            data = turns.detail(name, url.path.split("/")[-1])
+        route.fulfill(json=data)
+
+    board.route("**/api/sessions/claude_alpha/turns**", serve)
+    show(board, name=name)
+    board.wait_for_selector(READER + ' [data-final]:has-text("첫 답변")')
+    return board, claude_log
+
+
+def test_claude_new_output_refreshes_results_without_waiting_for_the_idle_poll(claude_reader):
+    p, path = claude_reader
+    write(path, notification(), assistant("비동기 후속 결과", mid="second"))
+    p.ctb_log_hash = "changed"
+    p.ctb_log += "\nterminal output must not be used as the result"
+    p.wait_for_selector(READER + ' [data-final]:has-text("비동기 후속 결과")', timeout=3900)
+    assert "Claude 후속 답변" in p.inner_text(READER)
+    assert "내 요청" not in p.inner_text(READER) and "terminal output" not in p.inner_text(READER)
+    p.keyboard.press("Control+Shift+BracketLeft")
+    p.wait_for_selector(READER + ' [data-final]:has-text("첫 답변")')
+    assert "첫 요청" in p.inner_text(READER)
+    write(path, notification(), assistant("마지막 결과", mid="third"))
+    changed(p)
+    p.wait_for_selector(BANNER + ':has-text("더 최근")')
+    assert "첫 답변" in p.inner_text(READER) and "마지막 결과" not in p.inner_text(READER)
+    p.click("[data-jump-live]")
+    p.wait_for_selector(READER + ' [data-final]:has-text("마지막 결과")')
+    p.click("[data-open-requests]")
+    assert "1 / 1건" in p.inner_text("[data-history-count]")
+    assert p.locator('[data-turn]:has-text("후속 답변")').count() == 2
+    assert not p.ctb_keys
+
+
+def test_claude_receipt_and_background_result_can_arrive_in_a_single_poll(claude_reader):
+    p, path = claude_reader
+    request = submit(p)
+    write(path, user("두 번째 요청"), queued(PROMPT), assistant("답변 도착", mid="second"),
+          notification(), assistant("검토 결과 도착", mid="third"))
+    request.fulfill(json={"submitted": True, "confirmed": True})
+    p.wait_for_selector(READER + ' [data-final]:has-text("검토 결과 도착")')
+    assert not p.is_visible(BANNER)
+    p.keyboard.press("Control+Shift+BracketLeft")
+    p.wait_for_selector(READER + ' [data-final]:has-text("답변 도착")')
+    assert PROMPT in p.inner_text(READER) and "두 번째 요청" in p.inner_text(READER)
+    p.keyboard.press("Control+Shift+BracketRight")
+    p.wait_for_selector(READER + ' [data-final]:has-text("검토 결과 도착")')
+    assert PROMPT not in p.inner_text(READER) and not p.ctb_keys
+
+
+def test_claude_unconfirmed_receipt_does_not_cover_an_unrelated_reply(claude_reader):
+    p, path = claude_reader
+    p.set_viewport_size({"width": 390, "height": 815})
+    request = submit(p)
+    write(path, notification(), assistant("다른 작업 결과", mid="second"))
+    request.fulfill(json={"submitted": True, "confirmed": False})
+    p.wait_for_selector(BANNER + ':has-text("접수 미확인")')
+    p.wait_for_selector(READER + ' [data-final]:has-text("다른 작업 결과")')
+    assert PROMPT in p.inner_text(BANNER) and "접수됨" not in p.inner_text(READER)
+    write(path, queued(PROMPT))
+    changed(p)
+    p.wait_for_selector(PROGRESS + ':has-text("접수됨")')
+    assert not p.is_visible(BANNER) and PROMPT in p.inner_text("[data-original]")
+    write(path, assistant("요청한 답변", mid="last"))
+    changed(p)
+    p.wait_for_selector(READER + ' [data-final]:has-text("요청한 답변")')
+    assert len(p.ctb_hold_prompts) == 1 and not p.ctb_keys
+
+
+def test_claude_followup_copy_has_no_notification_or_fictitious_prompt(claude_reader):
+    p, path = claude_reader
+    p.evaluate("""Object.defineProperty(navigator, 'clipboard', {configurable:true,
+      value:{writeText:async text => {window.copied = text}}})""")
+    write(path, notification(), assistant("최종 보고서", mid="last"))
+    changed(p)
+    p.wait_for_selector(READER + ' [data-final]:has-text("최종 보고서")')
+    p.click("[data-open-requests]")
+    p.locator("[data-select-turn]").first.check()
+    p.click("[data-copy-turns]")
+    p.wait_for_function("!!window.copied")
+    copied = p.evaluate("window.copied")
+    assert "후속" in copied and "최종 보고서" in copied and "요청" not in copied and "hidden" not in copied
+    assert not p.ctb_keys
+
+
 @pytest.mark.parametrize("name,width", [("codex_alpha", 390), ("claude_alpha", 1380)])
 def test_shell_command_preserves_reader_and_opens_terminal_with_one_click_return(board, name, width):  # noqa: F811
     p = board
@@ -151,6 +252,8 @@ def test_shell_command_preserves_reader_and_opens_terminal_with_one_click_return
     show(p, width, name=name)
     p.wait_for_selector(READER+" td")
     if name == CODEX:
+        p.click("[data-read-prev]")
+        assert '중단' in p.inner_text(READER)
         p.click("[data-read-prev]")
         p.wait_for_selector(READER + ':has-text("최종 결과 one")')
     before = p.inner_text(READER + " [data-final]")

@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import textwrap
 import time
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import cli_controls as cli, codex_state, session_choices
+from . import (claude_menu, claude_picker, cli_controls as cli, codex_approval, codex_menu,
+               codex_state, session_choices, terminal_prompt, turns, usage)
 from .answer_source import AnswerError
 from .state_detector import SessionState
 
@@ -56,7 +58,14 @@ def catalog(provider):
     return result
 
 
+def _version(model_id, family):
+    """'claude-opus-5-6[1m]' -> '5.6'. A trailing release date isn't a version."""
+    found = re.search(re.escape(family) + r"-(\d{1,2})(?:-(\d{1,2}))?(?!\d)", model_id, re.I)
+    return ".".join(filter(None, found.groups())) if found else ""
+
+
 def _current(screen, provider, models):
+    """Model key, effort and, for Claude, the version printed next to its name."""
     if provider == "codex":
         lines = screen.split("\n")
         idx = codex_state.input_index(lines)
@@ -69,121 +78,174 @@ def _current(screen, provider, models):
                     if found:
                         effort = next((e for e in data["efforts"]
                                        if re.match(r"\s+" + e + r"\b", footer[found.end():])), "")
-                        return key, effort
-        return "", ""
+                        return key, effort, ""
+        return "", "", ""
     for row in reversed(screen.splitlines()):
-        change = re.match(r"^\s*⎿\s*(?:Set model to|Switched to|Kept model as)\s+(?:Claude )?(\w+)", row, re.I)
+        change = re.match(r"^\s*⎿\s*(?:Set model to|Switched to|Kept model as)\s+(?:Claude )?(\w+)(?: (\d+(?:\.\d+)*))?", row, re.I)
         if change and change[1].lower() in models:
-            return change[1].lower(), ""
+            return change[1].lower(), "", change[2] or ""
     if "Claude Code v" in screen[:300]:
-        header = re.search(r"\b(Sonnet|Opus|Haiku|Fable) [\d.]+ ·", screen[:300])
+        header = re.search(r"\b(Sonnet|Opus|Haiku|Fable) ([\d.]+) ·", screen[:300])
         if header:
-            return header[1].lower(), ""
-    return "", ""
+            return header[1].lower(), "", header[2]
+    return "", "", ""
 
 
-def _menu(screen):
-    """Only the picker explicitly offering a session-only shortcut is safe."""
-    lines = [line.strip() for line in screen.splitlines() if line.strip()][-60:]
-    if not re.search(r"Enter to set as default · s to use this session only(?: ·(?: Esc to cancel)?)?$",
-                     " ".join(lines[-2:])):
-        return None
-    head = next((i for i in range(len(lines)-1, -1, -1) if lines[i] == "Select model"), None)
-    if head is None:
-        return None
-    rows = {}
-    more = 0
-    selected = []
-    for line in lines[head+1:]:
-        m = re.match(r"^([❯↑↓])?\s*([1-9]\d?)\.\s+(\w+)", line)
-        if m:
-            pos = int(m[2])
-            if rows and pos != max(rows)+1:
-                return None
-            if m[1] == "❯":
-                selected.append(pos)
-            rows[pos] = m[3].lower()
-        elif marker := re.fullmatch(r"… \+(\d+) models?", line):
-            more = int(marker[1])
-    if len(selected) == 1 and max(rows) + more <= 12:
-        return rows, selected[0], max(rows) + more
-    return None
-
-
-def _confirmation(screen):
-    rows = [line.strip() for line in screen.splitlines() if line.strip()][-14:]
-    if rows and rows[-1].lower() == "enter to confirm · esc to cancel":
-        rows.pop()
-    if (len(rows) < 5 or "Switch model?" not in rows or rows[-1] != "2. No, go back"
-            or "cached for the current model" not in " ".join(rows)):
-        return ""
-    yes = re.fullmatch(r"❯\s*1\. Yes, switch to (?:Claude )?(\w+)(?: [\d.]+)?", rows[-2], re.I)
-    return yes[1].lower() if yes else ""
+def _menu_id(menu):
+    return turns._hash(menu.rows, menu.cursor, menu.total, menu.effort)
 
 
 def pending(name, key, screen):
     cached = _pending.get(name)
-    if cached and cached[0] == key and cached[2] > time.monotonic() and _confirmation(screen) == cached[1]:
+    if cached and cached[0] == key and cached[2] > time.monotonic() and claude_menu.confirmation(screen) == cached[1]:
         return cached[1]
     return ""
 
 
-def describe(name):
+def _waiting_text(screen):
+    """The foot of an unrecognized prompt, narrowed for the side panel."""
+    rows = [row.rstrip() for row in screen.splitlines()]
+    rows = [re.sub(r"(?<=\S) {3,}", "  ", re.sub(r"[─▔]{5,}", "", row)).rstrip() for row in rows]
+    text = textwrap.dedent("\n".join([row for row in rows if row.strip()][-20:]))
+    # A prompt drawn beside the transcript sits a hundred columns in.
+    return re.sub(r"(?m)^ {9,}", " " * 8, text)[-4000:]
+
+
+def describe(name, waiting=lambda: False):
     pane = cli.locate(name)
     info = pane.snapshot()
     raw = cli.capture(pane.pane)
     screen = cli.plain(raw)
-    info["choices"] = session_choices.visible(pane.agent, info.get("choices", []), screen)
+    recorded = info.get("choices", [])
+    info["choices"] = session_choices.visible(pane.agent, recorded, screen)
     if pane.agent == "codex":
         lines = screen.splitlines()
-        info["command_approval"] = codex_state.command_approval(lines)
+        info["command_approval"] = codex_approval.describe(name, info, screen.split("\n"))
+        info["menu"] = None if info["command_approval"] else codex_menu.describe(screen)
         prompt = codex_state.answering_questions(lines)
         info["terminal_questions"] = prompt[1] if prompt else codex_state.queued_questions(lines)
+    elif menu := claude_menu.parse(screen):
+        info["menu"] = dict(menu.describe(), id=_menu_id(menu))
+    elif info["choices"]:
+        info["terminal_questions"] = len(info["choices"])
+    elif view := claude_picker.frame(screen):
+        info["choice_notice"] = view.notice(recorded)
+    # Pages the person opened (/permissions, "enter select") stay visit-only.
+    listed = info.get("menu") == {"kind": "other"} and codex_state.menu_footer(screen.rstrip().splitlines())
+    known = info["choices"] or info.get("choice_notice") or (info.get("menu") or {}).get("kind", "other") != "other"
+    approval = info.get("command_approval")
+    shown = None
+    if not known and not (listed and listed[1] == "select") and not (approval and approval["command"]):
+        shown = terminal_prompt.describe(name, pane.agent, info, screen)
+        # Codex's edit and permission requests share the command dialog's
+        # options. A command nobody could read, or a menu without a known
+        # request heading (redeeming a usage reset), stays visit-only.
+        if shown and ((approval or info.get("menu")) and shown["partial"]
+                      or approval and shown["title"].startswith("Would you like to run")):
+            shown = None
+    info["prompt"] = shown
+    if shown:
+        info["menu"] = info["command_approval"] = approval = None
+    elif not (approval or {}).get("id"):
+        codex_approval.forget(name)
+    info.pop("_tool_version", None)
+    # The strip can say "waiting" for any dialog, known or not (a Claude
+    # permission request, a new Codex form). Never leave that one unexplained.
+    if not (info["choices"] or info.get("command_approval") or info.get("menu")
+            or info.get("choice_notice") or shown or pending(name, info["target"], screen)) and waiting():
+        info["waiting"] = _waiting_text(screen)
+    info["usage"] = usage.current(pane, info, screen)
     models = catalog(pane.agent)
-    current, effort = _current(screen, pane.agent, models)
+    current, effort, version = _current(screen, pane.agent, models)
     recorded = info.pop("model", "")
     if pane.agent == "claude":
-        recorded = next((k for k in CLAUDE if k in recorded.lower().split("-")), recorded)
+        model_id = recorded
+        recorded = next((k for k in CLAUDE if k in model_id.lower().split("-")), model_id)
+        if not version and (not current or current == recorded):
+            version = _version(model_id, recorded)
     if not effort and (not current or current == recorded):
         effort = info.get("effort", "")
-    return {**info, "provider": pane.agent, "models": list(models.values()), "current": current or recorded,
-            "effort": effort, "source": "screen" if current else "record",
+    current_key = current or recorded
+    label = models[current_key]["label"] if current_key in models else current_key
+    return {**info, "provider": pane.agent, "models": list(models.values()), "current": current_key,
+            "current_label": " ".join(filter(None, (label, version))), "effort": effort, "source": "screen" if current else "record",
             "pending": pending(name, info["target"], screen), "empty": cli.empty(pane.agent, raw)}
 
 
-def _pick(pane, model):
-    # '/model <name>' saves the selection as the default. The menu's 's'
-    # shortcut leaves settings.json untouched, including concurrent edits.
-    pane.submit("/model")
-    if not pane.wait(_menu):
-        raise AnswerError(409, "이 Claude 버전에서 세션 전용 변경 메뉴를 찾지 못했습니다. 터미널을 확인하세요.")
-    # An 80x24 pane shows only three rows. Follow the absolute row number
-    # across scrolls, checking the menu, label and shortcut before each key.
+def _move(pane, menu, *, model=None, dest=None):
+    """Follow absolute row numbers across scrolls, verifying each move."""
     seen = {}
-    expected = count = None
+    total = menu.total
     while True:
-        menu = _menu(cli.plain(pane.check()))
-        if not menu:
+        if menu.total != total or any(i in seen and seen[i] != row for i, row in menu.rows.items()):
             raise AnswerError(409, cli.STALE)
-        rows, cursor, total = menu
-        if expected is not None and (cursor != expected or total != count):
-            raise AnswerError(409, cli.STALE)
-        if any(pos in seen and seen[pos] != label for pos, label in rows.items()):
-            raise AnswerError(409, cli.STALE)
-        seen.update(rows)
-        matches = [pos for pos, label in seen.items() if label == model]
-        if len(matches) == 1 and cursor == matches[0]:
-            cli.press(pane.pane, "s")
+        seen.update(menu.rows)
+        if model:
+            # Header changes look up a name. A click in the live menu is
+            # already bound to one specific, fully displayed row.
+            matches = [i for i, row in seen.items() if row["label"].split()[0].lower() == model]
+            if len(matches) > 1 or (not matches and len(seen) == total):
+                cli.press(pane.pane, "Escape")
+                raise AnswerError(409, "현재 메뉴에서 해당 모델을 하나로 확인할 수 없습니다.")
+            dest = matches[0] if matches else (total if max(seen) < total else 1)
+        if menu.cursor == dest:
             return
-        if len(matches) > 1 or (not matches and len(seen) == total):
-            cli.press(pane.pane, "Escape")
-            raise AnswerError(409, "현재 메뉴에서 해당 모델을 하나로 확인할 수 없습니다.")
-        dest = matches[0] if matches else (total if max(seen) < total else 1)
-        step = 1 if dest > cursor else -1
-        expected, count = cursor+step, total
+        step = 1 if dest > menu.cursor else -1
+        expected = menu.cursor + step
         cli.press(pane.pane, "Down" if step == 1 else "Up")
-        if not pane.wait(lambda text: (new := _menu(text)) and new[1] == expected):
+        if not pane.wait(lambda text: (new := claude_menu.parse(text)) and new.cursor == expected):
             raise AnswerError(409, cli.STALE)
+        menu = claude_menu.parse(cli.plain(pane.check()))
+        if not menu or menu.cursor != expected:
+            raise AnswerError(409, cli.STALE)
+
+
+def choose_menu(name, req, state):
+    pane = cli.locate(name)
+    if pane.agent != "claude" or pane.snapshot()["target"] != req.target:
+        raise AnswerError(409, cli.STALE)
+    menu = claude_menu.parse(cli.plain(pane.check()))
+    if not menu or _menu_id(menu) != req.menu:
+        raise AnswerError(409, cli.STALE)
+    if req.pick == "back":
+        cli.press(pane.pane, "Escape")
+        pane.wait(lambda text: cli._composer("claude", text))
+        closed = cli._composer("claude", cli.plain(pane.check()))
+        return {"status": "navigated" if closed else "unconfirmed"}
+    if req.pick in ("next", "previous"):
+        dest = max(menu.rows)+1 if req.pick == "next" else min(menu.rows)-1
+        if not 1 <= dest <= menu.total:
+            raise AnswerError(409, cli.STALE)
+        _move(pane, menu, dest=dest)
+        return {"status": "navigated"}
+    if not isinstance(req.pick, int) or req.pick >= len(menu.rows):
+        raise AnswerError(409, cli.STALE)
+    dest = min(menu.rows) + req.pick
+    model = menu.model(dest)
+    if model == "default":
+        current = re.search(r"\(currently (?:Claude )?(\w+)", menu.rows[dest]["description"])
+        if current:
+            model = current[1].lower()
+    _move(pane, menu, dest=dest)
+    cli.press(pane.pane, "s")
+    return _claude_result(pane, model)
+
+
+def _claude_result(pane, model):
+    def applied(screen):
+        if not cli._composer("claude", screen):
+            return False
+        # A banner or a previous model switch isn't a receipt for this action.
+        notice = " ".join(screen.rpartition("⎿")[2].split())
+        return re.match(r"Set model to (?:Claude )?" + re.escape(model)
+                        + r"\b[^❯─]{0,80} for this session only\.? ─{5,}", notice, re.I)
+
+    pane.wait(lambda screen: applied(screen) or claude_menu.confirmation(screen) == model)
+    screen = cli.plain(pane.check())
+    if claude_menu.confirmation(screen) == model and model in CLAUDE:
+        _pending[pane.name] = (pane.snapshot()["target"], model, time.monotonic()+300)
+        return {"status": "confirm", "pending": model}
+    return {"status": "applied" if applied(screen) else "unconfirmed"}
 
 
 def change(name, req, state):
@@ -199,7 +261,7 @@ def change(name, req, state):
         _pending.pop(name, None)
         if req.resolve == "cancel":
             cli.press(pane.pane, "Escape")
-            if pane.wait(_menu) and _menu(cli.plain(pane.check())):
+            if pane.wait(claude_menu.parse) and claude_menu.parse(cli.plain(pane.check())):
                 cli.press(pane.pane, "Escape")
             return {"status": "cancelled"}
         cli.press(pane.pane, "Enter")
@@ -209,17 +271,23 @@ def change(name, req, state):
         if pane.agent == "codex":
             pane.submit("/model " + req.model + (" --reasoning=" + req.effort if req.effort else ""))
         else:
-            _pick(pane, req.model)
+            pane.submit("/model")
+            if not pane.wait(claude_menu.parse):
+                raise AnswerError(409, "이 Claude 버전에서 세션 전용 변경 메뉴를 찾지 못했습니다. 터미널을 확인하세요.")
+            menu = claude_menu.parse(cli.plain(pane.check()))
+            if not menu:
+                raise AnswerError(409, cli.STALE)
+            _move(pane, menu, model=req.model)
+            cli.press(pane.pane, "s")
+
+    if pane.agent == "claude":
+        return _claude_result(pane, req.model)
 
     def applied(screen):
-        current, effort = _current(screen, pane.agent, models)
+        current, effort, _ = _current(screen, pane.agent, models)
         box = cli._composer(pane.agent, screen)
         return (current == req.model and (not req.effort or effort == req.effort)
                 and bool(box) and "/model" not in box[0])
 
-    pane.wait(lambda screen: applied(screen) or _confirmation(screen) == req.model)
-    screen = cli.plain(pane.check())
-    if pane.agent == "claude" and _confirmation(screen) == req.model:
-        _pending[name] = (pane.snapshot()["target"], req.model, time.monotonic()+300)
-        return {"status": "confirm", "pending": req.model}
-    return {"status": "applied" if applied(screen) else "unconfirmed"}
+    pane.wait(applied)
+    return {"status": "applied" if applied(cli.plain(pane.check())) else "unconfirmed"}

@@ -140,11 +140,13 @@
     let name, scope, path, open = false, big = false, drag;
     let items = [], shown = [], kind = 'all', count = BATCH, selected, partner, revision = '', comparing = false;
     let tracking = true, signature = '', timer, fetching, painting, versions, urls = [];
-    let location = {}, otherLocation = {}, linked, attachments = [];
+    // Pages around the open one, only for the PDF on screen. In memory only.
+    let warming, pdfPages = new Map();
+    let location = {}, otherLocation = {}, linked, attachments = [], viewer;
     // The library keeps its own selection underneath either conversation.
     // Back returns to that selection. Closing the panel returns to the console.
     let library = 'artifacts', mode = library, activeView, opener, autoChoices = false;
-    let questionOrigin, leavingChat = false;
+    let questionOrigin, fileOrigin, leavingChat = false;
     // Park open conversations per session. On page replacement remember just
     // the current location in this tab, never the text of a conversation.
     const parked = new Map();
@@ -175,13 +177,16 @@
     window.addEventListener('pagehide', bookmark);
     document.addEventListener('visibilitychange', () => { if (document.hidden) bookmark(); });
     const reading = window.ctbReading(panel, consoleView, {
-      covers, close, open:start, toggleSection, openQuestion, openFile, answerFiles, download, downloadIcon:saveOriginal.querySelector('svg'),
+      covers, close, open:start, toggleSection, openQuestion, openFile, answerFiles, download,
+      writePlain:consoleView.writePlain, downloadIcon:saveOriginal.querySelector('svg'),
       lock:() => { tools.lock(); locked(); },
     });
     const tools = window.ctbSessionTools(workspace, panel, {
       offerChoices, choicesChanged:reading.choicesChanged, noteDraft:consoleView.noteDraft,
+      menuReceived:reading.menuReceived,
+      finishUsage:() => { if (activeView === 'choices') close(false); },
       mainModel:reading.mainModel, writePlain:consoleView.writePlain,
-      reviewCommand:() => { if (covers()) close(false); reading.visitTerminal(); },
+      visitTerminal:() => { if (covers()) close(false); reading.visitTerminal(); },
       afterAnswer:() => { consoleView.noteSend(); reading.refresh(true); },
       lock:() => { tools.lock(); reading.lock(); locked(); },
     });
@@ -217,11 +222,42 @@
       grip.setAttribute('aria-valuenow', String(w));
       if (px !== undefined && total) fraction = w / total;
     }
+    function inViewer() {
+      return open && big && mode === 'artifacts' && !comparing &&
+        ['pdf', 'html', 'visualize'].includes(selected?.format);
+    }
+    function syncViewer() {
+      const active = inViewer();
+      panel.classList.toggle('ar-viewer', active);
+      if (active) {
+        const title = find('[data-viewer-title]');
+        title.textContent = selected.title + (revision ? ' · 이전 기록' : '');
+        title.title = origin(selected);
+      }
+      if (!viewer) return;
+      // Move only the controls. Reparenting a live iframe reloads the page
+      // and loses its scroll position and interactive state.
+      const {bar, box} = viewer;
+      if (active && bar.parentNode !== saveOriginal.parentNode) saveOriginal.before(bar);
+      if (!active && bar.parentNode !== box.parentNode) box.before(bar);
+      viewer.expand(active);
+    }
+    function focusDocument() {
+      (preview.querySelector('iframe, .ar-image') || expand).focus({preventScroll:true});
+    }
+    function toggleExpanded() {
+      big = !big;
+      if (inViewer()) track(false);
+      layout();
+      if (inViewer()) focusDocument();
+      else expand.focus({preventScroll:true});
+    }
     function layout() {
       panel.hidden = !open;
       grip.hidden = !open || covers();
       panel.classList.toggle('ar-overlay', small.matches);
       panel.classList.toggle('ar-expanded', big);
+      syncViewer();
       toggle.setAttribute('aria-expanded', String(open));
       toggle.title = open ? '오른쪽 패널 접기' : '자료 패널 열기 · 그림·표, 요청 목록';
       toggle.setAttribute('aria-label', toggle.title);
@@ -235,7 +271,7 @@
       const destination = player ? '낭독' : tabs.find(tab => tab.dataset.view === library).textContent;
       back.querySelector('span').textContent = destination;
       back.setAttribute('aria-label', destination + (player || library === 'requests' ? '으로' : '로') + ' 돌아가기');
-      panel.setAttribute('aria-label', inLibrary ? '세션 자료' : heading.textContent);
+      panel.setAttribute('aria-label', inViewer() ? selected.title : inLibrary ? '세션 자료' : heading.textContent);
       if (covers()) {
         panel.setAttribute('role','dialog');
         panel.setAttribute('aria-modal','true');
@@ -259,6 +295,7 @@
       expand.setAttribute('aria-pressed', String(big));
       expand.title = big ? '목록으로 돌아가기' : '미리보기 확대';
       expand.setAttribute('aria-label', expand.title);
+      if (big) expand.title += ' (Esc)';
       if (open) size();
       behind.forEach(node => { node.inert = covers(); });
       if (covers() && !panel.contains(document.activeElement)) focusPanel();
@@ -266,6 +303,7 @@
     }
     panel.onkeydown = e => {
       if (e.target.closest('dialog[open]')) return;
+      if (inViewer() && !consoleView.blocked()) viewer?.keydown(e);
       if (!covers() || e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
       const tab = [...panel.querySelectorAll('button, input, textarea, summary, select, iframe, a[href], [tabindex="0"]')]
         .filter(n => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
@@ -328,6 +366,17 @@
     function clearPreview() {
       if (painting) painting.abort();
       painting = null;
+      dropPages();
+      releaseContent();
+    }
+    function dropPages() {
+      warming?.abort();
+      warming = null;
+      pdfPages = new Map();
+    }
+    function releaseContent() {
+      viewer?.bar.remove();
+      viewer = null;
       urls.forEach(url => URL.revokeObjectURL(url));
       urls = [];
       preview.replaceChildren();
@@ -339,6 +388,7 @@
     }
     function reset() {
       pause();
+      fileOrigin = null;
       for (const job of downloads) job.abort();
       downloads.clear();
       linked = null;
@@ -360,21 +410,32 @@
       pause();
       layout();
       (opener && opener.getClientRects().length ? opener : toggle).focus({preventScroll:true});
+      if (fileOrigin && opener === fileOrigin.source && opener.getClientRects().length) {
+        // Docking can clamp scrollTop near the bottom, even when the
+        // reader's text wraps exactly as it did before opening the file.
+        const {scroll, offset} = fileOrigin;
+        scroll.scrollTop += opener.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset;
+      }
+      fileOrigin = null;
       opener = null;
     }
     function focusPanel() {
+      if (inViewer()) return focusDocument();
       const input = mode === 'questions' && !covers() && find('#ctb-questions textarea:enabled');
-      const choice = mode === 'choices' && find('#ctb-choices :is([data-choice-approval]:not([hidden]) [data-review-command],input,textarea):enabled:not([hidden])');
+      // A hidden picker can still contain enabled buttons. Skip its entire
+      // subtree so a text-only question receives focus on the first visit.
+      const choice = mode === 'choices' && find('#ctb-choices :is([data-review-command],[data-review-menu],[data-review-choice],[data-menu-cancel],[data-usage-open],input,textarea):enabled:not([hidden],[hidden] *)');
       const target = mode === library ? tablist.querySelector('[aria-selected=true]') : input || choice || back;
       target.focus({preventScroll:true});
     }
-    function offerChoices() {
-      // On a phone this would obscure the result. Keep the inline action
-      // instead, including when the user is already interacting with a file.
-      if (!consoleView.tail.inert || small.matches || big || drag || consoleView.blocked()) return;
-      if (!open && stored(OPEN) === '0') return;
+    function offerChoices(requested=false) {
+      // A command typed here can open a picker before the first result exists.
+      // Unsolicited questions should never cover a phone or a live terminal.
+      if ((!requested && (!consoleView.tail.inert || small.matches)) || big || drag || consoleView.blocked()) return;
+      if (!requested && !open && stored(OPEN) === '0') return;
       if (open && (mode !== library || panel.contains(document.activeElement))) return;
       const input = workspace.querySelector('.con-input');
+      if (small.matches && input.value) return;
       // A number-key switch places the caret in an empty composer first.
       // Preserve an actual draft, including one restored for this session.
       start('choices', !input.value);
@@ -430,15 +491,28 @@
     // A registered worktree's linked documents belong to the current answer,
     // not the shared checkout index. Never crawl or persist the other tree.
     function answerFiles(files) {
-      const docs = Object.values(files || {}).filter(x => x.checkout && x.turn && !x.download);
-      if (!attachments.length && !docs.length) return;
+      const current = Object.values(files || {});
+      const docs = current.filter(x => x.checkout && x.turn && !x.download);
+      const stale = item => item?.turn && !current.some(x => x.id === item.id);
+      for (const job of downloads) if (stale(job.item)) job.abort();
+      if (!attachments.length && !docs.length && !stale(linked) && !stale(selected) && !stale(partner)) return;
       attachments = [...new Map(docs.map(x => [x.id, x])).values()];
-      if (linked?.checkout && !attachments.some(x => x.id === linked.id)) linked = null;
+      if (stale(linked)) linked = null;
+      if (stale(selected) || stale(partner)) {
+        clearPreview();
+        selected = partner = null;
+        comparing = false;
+        revision = '';
+        list.replaceChildren();
+        blank('자료를 선택하세요.');
+      }
       if (open && mode === 'artifacts') applyFilters();
       else signature = '';
     }
     function openFile(item, source) {
       if (!source.isConnected || !name) return;
+      const scroll = source.closest('.rd-scroll');
+      fileOrigin = scroll && {source, scroll, offset:source.getBoundingClientRect().top - scroll.getBoundingClientRect().top};
       if (open && mode === 'artifacts') focusPanel();
       else start('artifacts');
       if (!panel.contains(source)) opener = source;
@@ -535,7 +609,7 @@
     }
     toggle.onclick = () => togglePanel();
     dismiss.onclick = () => close();
-    expand.onclick = () => { big = !big; layout(); };
+    expand.onclick = toggleExpanded;
     find('[data-unlock]').onclick = () => { if (control.token()) { refresh(); reading.refresh(true); } };
     window.addEventListener('ctb-token-entered', () => {
       if (!name) return;
@@ -580,9 +654,24 @@
       throw Object.assign(new Error(err.detail || '결과를 불러오지 못했습니다.'), {status:res.status});
     }
 
+    function offerReload(box, item, err) {
+      if (!item?.turn || ![404, 409].includes(err.status)) return;
+      const retry = node('button', '답변 링크 새로고침');
+      retry.type = 'button';
+      retry.dataset.reloadAnswerFiles = '';
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try { await reading.reloadAnswerFiles(item, retry); }
+        catch (error) { box.replaceChildren(error.message, ' ', retry); }
+        finally { retry.disabled = false; }
+      };
+      box.append(' ', retry);
+    }
+
     async function download(item, source, version = '') {
       if (!name || !source.isConnected || source.hasAttribute('aria-busy')) return;
       const job = new AbortController();
+      job.item = item;
       downloads.add(job);
       source.setAttribute('aria-busy', 'true');
       if (source.nextElementSibling?.classList.contains('rd-download-error')) source.nextElementSibling.remove();
@@ -603,10 +692,14 @@
         setTimeout(() => URL.revokeObjectURL(save.href), 30000);
       } catch (err) {
         if (job.signal.aborted) return;
-        if (source === saveOriginal) note(err.message);
-        else {
+        if (source === saveOriginal) {
+          if (selected?.id !== item.id) return;
+          note(err.message);
+          offerReload(notice, item, err);
+        } else {
           const reason = node('span', err.message, 'rd-download-error');
           reason.setAttribute('role', 'alert');
+          offerReload(reason, item, err);
           source.after(reason);
         }
       } finally {
@@ -884,12 +977,19 @@
           if (painting !== job || !frame.isConnected) return;
           if (event.data === 'rendered') {
             clearTimeout(deadline);
+            if (!comparing) {
+              viewer = window.ctbDocumentView.html(box, frame, port1);
+              syncViewer();
+            }
             resolve(true);
             return;
           }
           if (!open || mode !== 'artifacts') return;
           if (event.data === 'release') return consoleView.hideHints();
+          if (inViewer() && event.data?.type === 'pages') return viewer.update(event.data);
           if (document.activeElement !== frame) return;
+          if (inViewer() && event.data === 'exit-viewer') return toggleExpanded();
+          if (inViewer() && event.data?.type === 'zoom') return viewer.zoom(event.data.key);
           if (event.data?.type === 'navigate') consoleView.sessionKey(event.data);
         };
         frame.addEventListener('load', () => {
@@ -897,7 +997,7 @@
           frame.contentWindow.postMessage(html, '*', [port2]);
         }, {once:true});
         // Older cached shells cannot acknowledge the document.
-        frame.src = control.api('/static/artifact-frame.html?v=2');
+        frame.src = control.api('/static/artifact-frame.html?v=3');
         box.appendChild(frame);
       });
     }
@@ -935,7 +1035,41 @@
       status.append(' ', retry);
     }
 
-    async function view(job, item, version, position) {
+    // One page at a time: the server renders two documents at once for everyone.
+    async function warmPages(item, query, page, total) {
+      const pages = pdfPages;
+      warming?.abort();
+      const turn = warming = new AbortController();
+      for (const key of pages.keys()) if (Math.abs(key - page) > 2) pages.delete(key);
+      for (const next of [page+1, page-1, page+2]) {
+        if (next < 1 || next > total) continue;
+        // A page already on its way keeps loading, even if the reader moves on.
+        if (!pages.has(next)) {
+          const params = new URLSearchParams(query);
+          if (next > 1) params.set('page', next);
+          else params.delete('page');
+          const job = new AbortController();
+          const deadline = setTimeout(() => job.abort(), 16000);
+          const loading = request('/' + item.id + (params.toString() ? '?' + params : ''), job)
+            .then(async r => ({blob:await r.blob(), headers:r.headers}))
+            // The page itself reports the failure when it is opened.
+            .catch(() => { if (pages.get(next) === loading) pages.delete(next); })
+            .finally(() => clearTimeout(deadline));
+          pages.set(next, loading);
+        }
+        await pages.get(next);
+        if (turn.signal.aborted) return;
+      }
+    }
+    async function heldPage(page, job) {
+      const loading = pdfPages.get(page);
+      const held = loading && await Promise.race([loading, new Promise((_, reject) => {
+        job.signal.addEventListener('abort', () => reject(job.signal.reason), {once:true});
+      })]);
+      return held && new Response(held.blob, {headers:held.headers});
+    }
+
+    async function view(job, item, version, position, turning = false) {
       const area = node('div', undefined, 'ar-view');
       if (comparing) {
         const text = partner ? item.title + ' · ' + date(item.modified, true) : version ? '이전 값' : '현재 파일';
@@ -946,7 +1080,7 @@
       const box = node('div', undefined, 'ar-scroll');
       box.tabIndex = 0;
       area.appendChild(box);
-      preview.appendChild(area);
+      if (!turning) preview.appendChild(area);
       const query = new URLSearchParams();
       if (item.turn) query.set('turn', item.turn);
       if (version) query.set('revision', version);
@@ -955,7 +1089,7 @@
       if (position.page > 1) query.set('page', position.page);
       let response;
       try {
-        response = await fetchView();
+        response = turning && await heldPage(position.page || 1, job) || await fetchView();
       } catch (err) {
         if (painting !== job || err.status !== 404 || !(position.sheet || position.page > 1)) throw err;
         query.delete('page');
@@ -1001,6 +1135,7 @@
       } else {
         const blob = await response.blob();
         if (painting !== job) return;
+        const total = Number(response.headers.get('X-CTB-Pages'));
         const image = node('img');
         image.alt = item.title;
         image.draggable = false;
@@ -1021,12 +1156,34 @@
           image.src = src;
         } else {
           image.src = URL.createObjectURL(blob);
+          if (turning) {
+            // Only a page turn within the same PDF may keep the old image
+            // visible. Switching files, sessions or tokens clears it at once.
+            try {
+              await image.decode();
+              if (job.signal.aborted || painting !== job) throw job.signal.reason;
+            } catch (_) {
+              URL.revokeObjectURL(image.src);
+              throw new Error('PDF 페이지를 읽지 못했습니다.');
+            }
+            releaseContent();
+            preview.appendChild(area);
+          }
           urls.push(image.src);
         }
-        window.ctbDocumentView.image(box, image, {
+        const controls = window.ctbDocumentView.image(box, image, {
           signal:job.signal, pin:() => track(false), navigate,
-          total:Number(response.headers.get('X-CTB-Pages')), page:position.page || 1,
+          total, position,
         });
+        if (!comparing && item.format === 'pdf') {
+          viewer = controls;
+          syncViewer();
+          if (total > 1) {
+            const page = position.page || 1;
+            pdfPages.set(page, Promise.resolve({blob, headers:response.headers}));
+            warmPages(item, query, page, total);
+          }
+        }
       }
       if (response.headers.get('X-CTB-Snapshot') === 'failed') {
         area.appendChild(node('div', '이 버전을 보관하지 못했습니다.', 'ar-note'));
@@ -1034,7 +1191,10 @@
     }
 
     async function draw(refocus) {
-      clearPreview();
+      const turning = !!refocus && !!viewer && !comparing && selected.format === 'pdf';
+      if (turning) painting.abort();
+      else clearPreview();
+      syncViewer();
       const downloadLabel = revision ? '선택한 버전 다운로드' : '원본 다운로드';
       saveOriginal.setAttribute('aria-label', downloadLabel);
       saveOriginal.title = downloadLabel + ' · ' + selected.path;
@@ -1045,21 +1205,27 @@
       const deadline = setTimeout(() => job.abort(), 16000);
       preview.setAttribute('aria-busy', 'true');
       const left = partner ? otherLocation : location;
-      const jobs = [view(job, partner || selected, revision, left)];
+      const jobs = [view(job, partner || selected, revision, left, turning)];
       if (comparing) jobs.push(view(job, selected, '', partner ? location : otherLocation));
       try {
         await Promise.all(jobs);
         if (painting === job && comparing && selected.kind === 'table') compareTables(preview, !!partner);
         if (painting === job && refocus && document.activeElement === document.body) {
           const area = preview.children[refocus.position === left ? 0 : 1];
-          const target = area.querySelector('[data-' + refocus.focus + ']:enabled') || area.querySelector('[data-page]');
+          const target = (viewer?.bar || area).querySelector('[data-' + refocus.focus + ']:enabled') ||
+            area.querySelector('.ar-scroll');
           if (target) target.focus({preventScroll:true});
+        } else if (painting === job && inViewer() && document.activeElement === expand) {
+          focusDocument();
         }
       } catch (e) {
         if (painting === job) {
+          dropPages();
+          releaseContent();
           const failure = node('div', job.signal.aborted
             ? '미리보기 응답이 늦습니다. 다시 시도하세요.' : e.message, 'ar-note');
           failure.dataset.error = '';
+          offerReload(failure, selected, e);
           preview.replaceChildren(failure);
         }
       } finally {
@@ -1073,11 +1239,27 @@
       if (tools.escape()) return true;
       if (!open) return reading.escape();
       if (mode === 'requests' && (covers() || panel.contains(document.activeElement)) && reading.clearSelection()) return true;
-      if (big) { big = false; layout(); }
+      if (big) toggleExpanded();
       else if (!covers() && mode !== library && panel.contains(document.activeElement)) goBack();
       else if (covers() || panel.contains(document.activeElement)) close();
       else return reading.escape();
       return true;
+    }
+    function beginPrompt(session, text) {
+      const command = text.trim();
+      const claudeModel = session.startsWith('claude_') && command === '/model';
+      if (!claudeModel && !(session.startsWith('codex_') && /^\/[a-z][\w-]*$/i.test(command))) {
+        return reading.beginPrompt(session, text);
+      }
+      // Native menus have no assistant receipt. Keep tracking a skill until
+      // its own delivery is followed by a real terminal menu.
+      const receipt = /^(?:\/model|\/permissions|\/usage)$/.test(command) ? null : reading.beginPrompt(session, text);
+      return (status, body) => {
+        receipt?.(status, body);
+        if (name === session && status === 200 && body?.submitted !== false && !body?.answer_field && !body?.queued) {
+          tools.watchMenu(command);
+        }
+      };
     }
     function ownsKeys(readerNavigation) {
       // The view toggle keeps focus so a second press can restore the view.
@@ -1086,10 +1268,10 @@
         (open && (panel.contains(document.activeElement) || grip === document.activeElement));
     }
     return { bind, ownsKeys, escape, togglePanel, toggleSection, toggleQuestions, visibleAnswer:reading.visibleAnswer,
-      findQuestions:reading.findQuestions,
+      findQuestions:reading.findQuestions, toggleReader:reading.toggleReader,
       listen:reading.listen, pauseSpeech:reading.pauseSpeech, questionPending:reading.questionPending,
-      choiceSubmitted:tools.choiceSubmitted, beginPrompt:reading.beginPrompt,
-      mapLines:reading.mapLines, previous:reading.previous, showLog:reading.showLog };
+      choiceSubmitted:tools.choiceSubmitted, choiceRefused:() => tools.refresh(true), beginPrompt,
+      mapLines:reading.mapLines, stepAnswer:reading.stepAnswer, showLog:reading.showLog };
   };
   window.ctbArtifacts.questionSession = () => {
     try {

@@ -92,9 +92,9 @@ _ANSWER_ROWS = 20
 
 
 def input_index(lines: list[str]) -> int | None:
-    """Index of the input box's first row: the last '›' line."""
+    """The composer starts with › or, with Ultra in Codex 0.178, »."""
     for i in range(len(lines) - 1, -1, -1):
-        if lines[i].startswith("›"):
+        if lines[i].startswith(("›", "»")):
             return i
     return None
 
@@ -191,13 +191,79 @@ def new_queued_prompt(before: str, after: str, text: str) -> bool:
     return bool(now and now > count(before))
 
 
-def command_approval(lines: list[str]) -> dict[str, str] | None:
-    """A live Codex command permission prompt, separate from its question queue.
+@dataclass(frozen=True)
+class CommandApproval:
+    command: str = ""
+    reason: str = ""
+    # Only complete, recognized dialogs can receive a native shortcut.
+    dialog: str = ""
+    kind: str = "shell"
+    shortened: bool = False
 
-    This preview is for the authenticated controls only. Decisions stay in
-    the native terminal. Do not promote any of the options to answer buttons.
-    """
-    rows = [line.strip() for line in lines if line.strip()]
+
+def field_footer(rows: list[str]) -> int | None:
+    """Index of the last Codex form hint, including a wrapped hint."""
+    for i in range(len(rows)-1, max(-1, len(rows)-4), -1):
+        if " ".join(row.strip() for row in rows[i:]) == "enter to submit | esc to cancel":
+            return i
+    return None
+
+
+def dialog_hint(rows: list[str]) -> bool:
+    """Unknown live forms can be announced without assuming what Enter does."""
+    return bool(rows and (_KEY_HINT_RE.match(rows[-1]) or field_footer(rows) is not None))
+
+
+def _mcp_approval(lines, visible, rows, end):
+    # This form uses Enter on the highlighted row, not the shell's 'y'.
+    # Require a single field and exactly the native Allow/Cancel pair.
+    start = next((i for i in range(end-1, max(-1, end-40), -1)
+                  if re.fullmatch(r"Field \d+/\d+", rows[i])), None)
+    if start is None or start + 3 >= end:
+        return None
+    for header_end in range(start+2, min(start+6, end-1)):
+        header = " ".join(rows[start+1:header_end])
+        tool = re.fullmatch(r'Allow the ([\w.-]{1,128}) MCP server to run tool "([\w.-]{1,128})"\?', header)
+        if tool:
+            break
+    else:
+        return None
+    args = rows[header_end:end-2]
+    shortened = any(s.endswith(("...", "…")) for s in args)
+    dialog = "\n".join(lines[visible[start]:visible[-1]+1])
+    if (rows[start] != "Field 1/1"
+            or not re.fullmatch(r"› 1\. Allow +Run the tool and continue", rows[end-2])
+            or not re.fullmatch(r"2\. Cancel +Cancel this tool call", rows[end-1])
+            or not all(re.match(r"^[\w.-]+: ", row) for row in args)
+            or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", dialog)):
+        dialog = ""
+    return CommandApproval("\n".join(args) or "표시된 인수 없음", f"{tool[1]} · {tool[2]}",
+                           dialog, "mcp", shortened)
+
+
+def _approval_options(rows):
+    if sum(row.startswith("›") for row in rows) != 1:
+        return False
+    options = [row.removeprefix("›").strip() for row in rows]
+    extra = " ".join(options[1:])
+    deny = "No, and tell Codex what to do differently (esc)"
+    if extra == "2. " + deny:
+        return True
+    # The optional rule can wrap across many terminal rows. Never send
+    # Enter (which could select it), even if the cursor is on that row.
+    if not extra.startswith("2. Yes, and don't ask again for commands that start with `"):
+        return False
+    # At 80x24 only the rule explanation can scroll off the bottom.
+    # Both 'y' and the cancel hint are still visible in this layout.
+    return extra.endswith("` (p) 3. " + deny) or (rows[0].startswith("›") and rows[-1] == "↓")
+
+
+def command_approval(lines: list[str]) -> CommandApproval | None:
+    """Recognize a live permission prompt even if it is only safe to preview."""
+    visible = [i for i, line in enumerate(lines) if line.strip()]
+    rows = [lines[i].strip() for i in visible]
+    if (end := field_footer(rows)) is not None:
+        return _mcp_approval(lines, visible, rows, end)
     if not rows or rows[-1] != "Press enter to confirm or esc to cancel":
         return None
     option = next((i for i in reversed(range(len(rows)))
@@ -206,19 +272,27 @@ def command_approval(lines: list[str]) -> dict[str, str] | None:
         return None
     # A short pane may only show the options. Never borrow a command from
     # scrollback when the heading or the command itself has scrolled away.
-    preview = {"command": "", "reason": ""}
     start = next((i for i in reversed(range(option))
                   if rows[i] == "Would you like to run the following command?"), None)
     if start is None:
-        return preview
+        return CommandApproval()
     body = rows[start+1:option]
     cmd = next((i for i, line in enumerate(body) if line.startswith("$ ")), None)
-    if cmd is not None:
-        preview["command"] = "\n".join(body[cmd:])[2:]
-        reason = next((i for i, line in enumerate(body[:cmd]) if line.startswith("Reason: ")), None)
-        if reason is not None:
-            preview["reason"] = "\n".join(body[reason:cmd])[8:]
-    return preview
+    if cmd is None:
+        return CommandApproval()
+    # Keep blank lines and command indentation, removing only Codex's gutter.
+    first = visible[start+1+cmd]
+    command = "\n".join([lines[first].lstrip()[2:],
+                         *(line.removeprefix("  ") for line in lines[first+1:visible[option]])]).rstrip()
+    reason = next((i for i, line in enumerate(body[:cmd]) if line.startswith("Reason: ")), None)
+    why = "\n".join(body[reason:cmd])[8:] if reason is not None else ""
+    dialog = "\n".join(lines[visible[start]:visible[-1]+1])
+    if (body[:1] != ["Environment: local"] or (cmd != 1 and reason != 1)
+            or not command.strip() or any(row.startswith("$ ") for row in body[cmd+1:])
+            or re.search(r"\[…|\^a view all|[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", dialog)
+            or not _approval_options(rows[option:-1])):
+        dialog = ""
+    return CommandApproval(command, why, dialog)
 
 
 def answer_footer_start(lines: list[str]) -> int | None:
@@ -230,6 +304,35 @@ def answer_footer_start(lines: list[str]) -> int | None:
         if _ANSWER_FOOTER_RE.fullmatch(" ".join(lines[i:end])):
             return i
     return None
+
+
+def menu_footer(lines: list[str]) -> tuple[int, str] | None:
+    """The live picker hint can wrap in a narrow pane. Only 's' is session-only."""
+    for i in range(len(lines)-1, max(-1, len(lines)-4), -1):
+        hint = " ".join(row.strip() for row in lines[i:])
+        if hint == "enter select · esc back":
+            return i, "select"
+        if hint in ("enter default · s session · esc back", "enter apply · s session · esc back"):
+            return i, "session"
+        # A new verb is evidence of a menu, not permission to send a key.
+        if re.fullmatch(r"enter [a-z]+ · esc back", hint):
+            return i, "open" if hint.startswith("enter open ") else "other"
+    return None
+
+
+def usage_report(lines: list[str]) -> bool:
+    """Codex /usage occupies the entire alternate screen, without scrollback."""
+    if len(lines) < 6 or not re.fullmatch(r" Usage(?: · [^\n]+)?", lines[0]):
+        return False
+    if not _RULE_RE.fullmatch(lines[2].strip()) or not re.fullmatch(
+            r"(?:(?:pgup/pgdn scroll|←/→ day) · )?esc back", lines[-2].strip()):
+        return False
+    if lines[-1].strip() == "R retry":
+        return not lines[1].strip() and lines[0].rstrip() == " Usage"
+    return bool(re.fullmatch(r"tab(?:/1[–-]5)? report · (?:z dashboard · \? help|z all · \?) · R refresh",
+                             lines[-1].strip()) and re.fullmatch(
+        r"[‹ ]*(?:(?:\d )?(?:Overview|Credits|Tokens|Plugins|Skills) +)*(?:\d )?"
+        r"(?:Overview|Credits|Tokens|Plugins|Skills)[ ›]*", lines[1]))
 
 
 def answering_questions(lines: list[str]) -> tuple[int, int] | None:
@@ -277,7 +380,7 @@ def detect_codex_state(screen: str) -> SessionState:
         return SessionState.IDLE
     # A dialog owns the foot: its footer is the last line, nothing is drawn
     # below it.
-    if _KEY_HINT_RE.match(nonblank[-1]):
+    if dialog_hint(nonblank) or menu_footer(nonblank) or usage_report(lines):
         return SessionState.WAITING_INPUT
     # The answer view replaces the box, so no live layout is found below.
     if answering_questions(lines) is not None:

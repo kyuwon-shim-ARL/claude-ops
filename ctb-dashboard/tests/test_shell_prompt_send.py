@@ -55,7 +55,8 @@ def test_shell_text_is_sent_when_bash_is_foreground(client, sent, monkeypatch):
 
 
 @pytest.mark.parametrize("cmd", ["sudo", "su", "ssh", "passwd", "gpg", "mysql",
-                                 "psql", "sqlite3", "python", "python3",
+                                 "psql", "sqlite3", "python", "python3", "python3.9",
+                                 "python3.12", "python3.14",
                                  "bash", "zsh"])
 def test_every_allow_listed_command_is_allowed(client, sent, monkeypatch, cmd):
     monkeypatch.setattr(_srv, "pane_command", lambda name: cmd)
@@ -66,7 +67,9 @@ def test_every_allow_listed_command_is_allowed(client, sent, monkeypatch, cmd):
     assert sent == [("claude_demo_sh", "secret")]
 
 
-@pytest.mark.parametrize("cmd", ["vim", "less", "tmux", "node", "ruby"])
+@pytest.mark.parametrize("cmd", ["vim", "less", "tmux", "node", "ruby", "python3.",
+                                 "python3x12", "python3.12-config", "python3.12-helper",
+                                 "python2.7", "ipython3.12", "codex"])
 def test_a_command_off_the_allow_list_is_refused_by_name(client, sent, monkeypatch, cmd):
     """Switched from a deny-list to an allow-list on purpose: naming risk
     tools (vim, tmux, ...) guards against the wrong thing and lets anything
@@ -80,6 +83,19 @@ def test_a_command_off_the_allow_list_is_refused_by_name(client, sent, monkeypat
     body = r.json()
     assert body["reason"] == "command_not_allowed"
     assert cmd in body["message"]
+    assert "Claude" not in body["message"]
+    assert sent == []
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_python_foreground_does_not_bypass_agent_check(client, sent, monkeypatch, agent):
+    monkeypatch.setattr(_srv, "pane_command", lambda name: "python3.12")
+    monkeypatch.setattr(_srv, "pane_has_claude", lambda name: agent == "claude")
+    monkeypatch.setattr(_srv, "pane_has_codex", lambda name: agent == "codex")
+    response = client.post("/api/sessions/claude_demo_sh/prompt",
+                           json={"text": "private", "shell": True}, headers=AUTH)
+    assert response.status_code == 409
+    assert response.json()["reason"] == "claude_running"
     assert sent == []
 
 

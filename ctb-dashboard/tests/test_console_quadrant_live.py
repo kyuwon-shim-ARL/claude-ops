@@ -1,9 +1,8 @@
-"""Setting importance and notifications from inside the console.
+"""Setting importance from inside the console.
 
-A session's quadrant is set by dragging its card, and a completion push only
-goes out for a pinned session -- both of which live on the board, underneath
-the full-bleed console sheet. The header carries a control for them now, so
-the decision can be made where the session is being watched.
+A session's quadrant is set by dragging its card on the board, underneath the
+full-bleed console sheet. The header carries a control for it, so the decision
+can be made where the session is being watched. Alerts don't depend on it.
 
 Driven against the shipped page in a real browser; the pin write is asserted
 by what the page actually POSTs.
@@ -49,10 +48,10 @@ def test_button_reports_the_current_quadrant(board):
     assert "긴급+중요" in title
 
 
-def test_button_reports_an_unpinned_session_as_silent(board):
+def test_button_reports_an_unpinned_session_without_claiming_it_is_silent(board):
     open_console(board, "claude_gamma")  # in no quadrant
     title = board.get_attribute("#ctb-console button[aria-haspopup='menu']", "title")
-    assert "알림 없음" in title
+    assert "핀 없음" in title and "알림" not in title
 
 
 def test_menu_offers_four_quadrants_and_an_off_switch(board):
@@ -73,7 +72,7 @@ def test_choosing_a_quadrant_writes_it(board):
     assert "claude_alpha" not in posted["Q1"]
 
 
-def test_turning_notifications_off_unpins(board):
+def test_the_off_switch_unpins(board):
     open_console(board)
     board.click("#ctb-console button[aria-haspopup='menu']")
     board.click("[data-quad-menu] [data-quad-set='none']")
@@ -112,20 +111,6 @@ def test_a_refused_write_is_not_reported_as_success(board):
     board.wait_for_function(
         "() => document.querySelector('#ctb-console [role=status]')"
         ".textContent.includes('바꾸지 못했습니다')")
-
-
-def test_pinning_clears_the_silent_badge(board):
-    """Pinning is what turns completion alerts on; the badge must follow."""
-    open_console(board, "claude_gamma")   # unpinned: the badge is showing
-    board.wait_for_selector("#ctb-console [aria-label*='알림 없음']", state="visible")
-    board.click("#ctb-console button[aria-haspopup='menu']")
-    board.click("[data-quad-menu] [data-quad-set='Q4']")
-    last_write(board)
-    # Short deadline on purpose: the console's own poll repaints the strip
-    # every couple of seconds, so a generous wait would pass even if the
-    # change itself repainted nothing.
-    board.wait_for_selector("#ctb-console [aria-label*='알림 없음']",
-                            state="hidden", timeout=1000)
 
 
 def test_clicking_the_icon_closes_the_menu(board):

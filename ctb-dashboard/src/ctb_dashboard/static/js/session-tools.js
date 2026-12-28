@@ -23,8 +23,29 @@
   function limits(usage) {
     return (usage.limits || []).map(w => windowLabel(w.minutes)+' '+w.remaining+'%').join(' · ');
   }
+  function resetLabel(seconds) {
+    if (seconds < 60) return '1분 내 갱신';
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const parts = hours >= 24
+      ? [Math.floor(hours / 24) + '일', hours % 24 && hours % 24 + '시간']
+      : [hours && hours + '시간', minutes % 60 && minutes % 60 + '분'];
+    return parts.filter(Boolean).join(' ') + ' 후 갱신';
+  }
 
-  function meter(usage, historical, partial) {
+  function liveLimits(windows) {
+    const now = Date.now() / 1000;
+    return windows.map(w => {
+      const multiple = windows.length > 1;
+      const label = w.minutes === 10080 ? '주간' : windowLabel(w.minutes);
+      const known = Number.isFinite(w.reset) && w.reset > 0;
+      if (known && w.reset <= now) return (multiple ? label + ' ' : '') + '갱신 확인 중';
+      const reset = known ? resetLabel(w.reset - now) : '갱신 시각 미확인';
+      return (multiple ? label : '잔여') + ' ' + w.remaining + '% · ' + reset;
+    }).join('\n');
+  }
+
+  function meter(usage, historical, partial, compact=false) {
     const view = node(historical ? 'details' : 'div', undefined, 'su-usage');
     const known = Number.isFinite(usage.total);
     const windows = usage.limits || [];
@@ -38,9 +59,15 @@
     if (windows.length || !historical) {
       const top = node('div', undefined, 'su-sub');
       top.append(node('b', historical ? '응답 당시 잔여 한도' : '잔여 한도'));
-      if (usage.as_of && windows.length) top.append(node('small', stamp(usage.as_of) + ' 기준'));
+      if (usage.as_of && windows.length) top.append(node('small',
+        (usage.quota_source === 'terminal' ? '터미널 표시 · ' : '') + stamp(usage.as_of) + ' 기준'));
       view.append(top);
-      if (!windows.length) view.append(node('p','현재 유효한 한도 기록이 없습니다.'));
+      if (!historical && usage.account_slot) view.append(node('p', '로컬 계정 · ' + usage.account_slot));
+      if (!windows.length) view.append(node('p', usage.quota_source === 'restart'
+        ? '이 세션은 계정 전환 전에 시작했습니다. 작업을 마친 뒤 재시작해 주세요.'
+        : usage.quota_source === 'login' ? '로그인 정보가 갱신되어 새 한도를 기다리고 있습니다. /usage에서 세션 계정을 확인하세요.'
+        : usage.quota_source === 'waiting' ? '계정 전환 후 새 한도 기록을 기다리고 있습니다.'
+        : '현재 유효한 한도 기록이 없습니다.'));
       windows.forEach(w => {
         const line = node('div', undefined, 'su-window');
         const bar = node('progress');
@@ -53,6 +80,7 @@
         view.append(line);
       });
     }
+    if (compact) return view;
     if (known) {
       const top = node('div', undefined, 'su-sub');
       top.append(node('b', historical ? '이 답변의 사용량' : partial ? '읽은 구간 사용량' : '이 세션의 사용량'),
@@ -89,16 +117,27 @@
     const apply = get('[data-model-apply]'), send = get('[data-choice-send]');
     const list = get('[data-choice-list]'), restore = get('[data-choice-restore]');
     const approval = get('[data-choice-approval]');
+    const decisions = get('[data-approval-actions]');
+    let submittedApproval, submittedPrompt;
     get('[data-review-command]').onclick = () => {
-      if (data?.command_approval) sidebar.reviewCommand();
+      if (data?.command_approval) sidebar.visitTerminal();
     };
+    get('[data-review-choice]').onclick = () => {
+      if (data?.choice_notice || waitingText() || data?.prompt) sidebar.visitTerminal();
+    };
+    const menuPanel = get('[data-choice-menu]'), menuOptions = get('[data-menu-options]');
+    const menuPick = get('[data-menu-pick]'), menuBack = get('[data-menu-back]');
+    const usagePanel = get('[data-usage-panel]'), usageOpen = get('[data-usage-open]');
+    const usageReport = get('[data-usage-report]'), usageTabs = get('[data-usage-tabs]');
+    const usageRefresh = get('[data-usage-refresh]');
+    get('[data-review-menu]').onclick = () => { if (data?.menu || data?.pending) sidebar.visitTerminal(); };
     const choiceMessage = get('[data-choice-message]'), modelMessage = get('[data-model-message]');
     const root = workspace.parentNode;
     root.querySelector('.con-agents').after(opener);
     root.append(dialog);
     let name, status, queued, data, timer, loading, sending, version = 0;
-    let modelKey = '', choiceKey = '';
-    let checking;
+    let modelKey = '', choiceKey = '', menuKey = '';
+    let checking, watching, reportStarted;
     const unconfirmed = '반영 여부를 확인하지 못했습니다. 다시 보내기 전에 터미널을 확인하세요.';
     const hidden = new Set();
     const sent = new Set();
@@ -115,13 +154,16 @@
     }
     function header() {
       opener.hidden = !name;
-      const text = data?.current ? currentLabel(data.current) : '모델';
+      const text = data?.current ? data.current_label || currentLabel(data.current) : '모델';
       const level = data?.effort ? ' · ' + data.effort : '';
-      const caption = data?.pending ? '변경 확인 필요' : data?.usage?.limits?.length
-        ? '잔여 ' + limits(data.usage).replaceAll('시간', 'h').replaceAll('일', 'd') : '사용량 보기';
+      const caption = data?.pending ? '변경 확인 필요' : data?.usage?.quota_source === 'restart' ? '계정 전환 · 재시작 필요'
+        : data?.usage?.quota_source === 'login' ? '로그인 갱신 · 한도 확인 중'
+        : data?.usage?.quota_source === 'waiting' ? '전환 후 한도 확인 중' : data?.usage?.limits?.length
+        ? liveLimits(data.usage.limits) : '사용량 보기';
       opener.querySelector('b').replaceChildren(text, node('i',level));
       opener.querySelector('small').textContent = caption;
-      opener.title = text + level + ' · ' + caption + ' · 이 세션의 모델과 사용량';
+      opener.classList.toggle('su-multiple', caption.includes('\n'));
+      opener.title = text + level + ' · ' + caption.replaceAll('\n', ' · ') + ' · 이 세션의 모델과 사용량';
       opener.setAttribute('aria-label', opener.title);
       get('[data-model-session]').textContent = name || '';
       get('[data-choice-session]').textContent = name || '';
@@ -146,7 +188,7 @@
         else if (wait) note = '작업 또는 선택·승인이 끝나면 변경할 수 있습니다.';
         else if (!data.empty) note = '터미널의 입력칸을 비우고 기본 화면으로 돌아오세요.';
         else note = '다른 세션과 새 세션의 기본값은 유지됩니다.';
-        if (data.source === 'record' && data.current) note = '마지막 기록 · '+currentLabel(data.current)+' · '+note;
+        if (data.source === 'record' && data.current) note = '마지막 기록 · '+(data.current_label || currentLabel(data.current))+' · '+note;
       }
       get('[data-model-hint]').textContent = note;
       const same = model.value === data?.current && (!effort.value || effort.value === data?.effort);
@@ -167,6 +209,8 @@
         efforts();
       }
       get('[data-model-usage]').replaceChildren(...(data ? [meter(data.usage || {}, false, data.partial)] : []));
+      get('[data-usage-meter]').replaceChildren(...(data?.menu?.kind?.startsWith('usage')
+        ? [meter(data.usage || {}, false, false, true)] : []));
       modelState();
     }
     model.onchange = () => { efforts(); modelState(); message(modelMessage,''); };
@@ -184,19 +228,22 @@
       if (e.clientX < r.left || e.clientY < r.top || e.clientX > r.right || e.clientY > r.bottom) dialog.close();
     };
     get('[data-model-refresh]').onclick = () => retry();
-    function change(resolve) {
+    function change(resolve, where=modelMessage) {
       if (!data || sending) return;
       const body = {model:resolve ? data.pending : model.value};
       if (resolve) body.resolve = resolve;
       else if (effort.value) body.effort = effort.value;
-      action('model', body, modelMessage);
+      action('model', body, where);
     }
     apply.onclick = () => change();
     get('[data-model-confirm]').onclick = () => change('confirm');
     get('[data-model-cancel]').onclick = () => change('cancel');
+    get('[data-menu-confirm]').onclick = () => change('confirm', choiceMessage);
+    get('[data-menu-cancel]').onclick = () => change('cancel', choiceMessage);
 
     function questionText(q) {
       const body = node('span', undefined, 'su-prompt');
+      if (q.header) body.append(node('small', q.header));
       // Keep markup in text nodes, even inside code examples.
       for (const part of q.title_parts || [{text:q.title}]) {
         if (!part.code) { body.append(part.text); continue; }
@@ -234,50 +281,207 @@
       }
       return {answers,incomplete};
     }
+    function pickMenu(pick) {
+      if (data?.menu?.id) action('model-menu', {menu:data.menu.id, pick}, choiceMessage);
+    }
+    menuBack.onclick = () => pickMenu('back');
+    usageOpen.onclick = () => pickMenu(0);
+    usageRefresh.onclick = () => pickMenu('refresh');
+    get('[data-menu-previous]').onclick = () => pickMenu('previous');
+    get('[data-menu-next]').onclick = () => pickMenu('next');
+    menuPick.onclick = () => {
+      const selected = menuOptions.querySelector(':checked');
+      if (selected) pickMenu(Number(selected.value));
+    };
+    function drawMenu() {
+      const confirm = data?.pending;
+      const menu = confirm ? null : data?.menu;
+      const key = confirm ? data.target + confirm : menu ? data.target + (menu.id || menu.kind) : '';
+      const heading = get('#ctb-menu-title');
+      if (key === menuKey) return heading.textContent;
+      menuKey = key;
+      menuPanel.hidden = !menu && !confirm;
+      get('[data-menu-confirmation]').hidden = !confirm;
+      const usage = menu?.kind === 'usage', report = menu?.kind === 'usage_report';
+      menuPick.parentNode.hidden = !menu?.id;
+      menuPick.hidden = menuOptions.hidden = !menu?.options;
+      menuOptions.replaceChildren();
+      usagePanel.hidden = !usage && !report;
+      usageOpen.hidden = get('[data-usage-reset]').hidden = !usage;
+      usageRefresh.hidden = !report || menu.loading;
+      usageRefresh.textContent = menu?.retry ? '다시 시도' : '내역 새로고침';
+      get('[data-usage-heading]').textContent = menu?.heading || '';
+      usageReport.hidden = !report;
+      usageReport.textContent = menu?.loading ? '사용 내역을 불러오는 중…' : menu?.report || '';
+      usageReport.scrollLeft = 0;
+      usageTabs.replaceChildren();
+      if (report && !menu.retry && !menu.loading) {
+        const tabs = menu.numbered ? ['개요', '크레딧', '토큰', '플러그인', '스킬'] : ['다음 보고서'];
+        tabs.forEach((title,i) => {
+          const button = node('button', title);
+          button.type = 'button';
+          button.onclick = () => {
+            if (button.isConnected && data?.menu?.id === menu.id) pickMenu(menu.numbered ? i : 'tab');
+          };
+          usageTabs.append(button);
+        });
+      }
+      heading.textContent = confirm ? '모델 변경 확인 · ' + currentLabel(confirm)
+        : !menu ? '' : menu.kind === 'model' ? '모델 선택'
+        : menu.kind === 'effort' ? menu.model + ' · 추론 강도 선택'
+        : usage ? 'Codex 사용량' : report ? 'Codex 사용 내역'
+        : menu.kind === 'advanced' ? '고급 추론 강도 선택' : 'Codex 선택 대기';
+      get('[data-menu-warning]').hidden = menu?.kind !== 'advanced';
+      get('[data-review-menu]').textContent = report || confirm ? '전체 보기' : '전체 보기에서 선택';
+      const previous = get('[data-menu-previous]'), next = get('[data-menu-next]');
+      previous.hidden = report ? !menu.move || menu.retry : !menu?.previous;
+      next.hidden = report ? previous.hidden : !menu?.next;
+      previous.textContent = !report ? '이전 목록' : menu.move === '←/→ day' ? '이전 날' : '위로';
+      next.textContent = !report ? '다음 목록' : menu.move === '←/→ day' ? '다음 날' : '아래로';
+      menuBack.textContent = usage || report ? '사용량 닫기' : menu?.kind === 'model' ? '선택창 닫기' : '뒤로';
+      if (menu?.options) {
+        menu.options.forEach((option, i) => {
+          const label = node('label'), input = node('input');
+          input.type = 'radio';
+          input.name = 'session-menu';
+          input.value = i;
+          const text = node('span', option.label.replace(' (current)', ' (현재)').replace(' (default)', ' (기본값)')
+            .replace('Default (recommended)', '기본 모델 (권장)'));
+          if (option.description) text.append(node('small', option.description));
+          label.append(input, text);
+          menuOptions.append(label);
+        });
+      }
+      if ((menu || confirm) && !list.contains(document.activeElement)) menuPanel.parentNode.scrollTop = 0;
+      return heading.textContent;
+    }
+    menuOptions.onchange = () => { message(choiceMessage, ''); drawButtons(); };
     function drawButtons() {
+      get('[data-menu-confirm]').disabled = get('[data-menu-cancel]').disabled = !!sending || !data?.pending;
+      for (const button of decisions.children) {
+        button.disabled = !!sending || submittedApproval === data?.command_approval?.id;
+      }
+      for (const button of promptOptions.children) {
+        button.disabled = !!sending || submittedPrompt === data?.prompt?.id;
+      }
+      if (data?.menu?.id) {
+        const selected = menuOptions.querySelector(':checked');
+        menuPick.textContent = data.menu.kind === 'model' && data.provider === 'codex' ? '추론 강도 선택'
+          : selected && data.menu.options[selected.value].more ? '고급 강도 보기' : '이 세션에 적용';
+        menuPick.disabled = !!sending || !selected;
+        for (const input of menuPanel.querySelectorAll('input, [data-usage-tabs] button')) input.disabled = !!sending;
+        usageRefresh.disabled = usageOpen.disabled = !!sending;
+        menuBack.disabled = !!sending;
+        get('[data-menu-previous]').disabled = get('[data-menu-next]').disabled = !!sending;
+      }
       const {answers,incomplete} = selection();
       const n = answers.length;
       const all = data?.provider === 'claude';
-      send.disabled = !n || !data || !!data.command_approval || !!sending || incomplete || !!checking || (all && n !== available.length);
-      send.textContent = data?.command_approval ? '실행 승인 처리 후 전송 가능'
+      send.disabled = !n || !data || !!data.command_approval || !!data.prompt || !!data.menu || !!data.pending || !!sending || incomplete || !!checking || (all && n !== available.length);
+      send.textContent = data?.command_approval || data?.prompt ? '실행 승인 처리 후 전송 가능'
+        : data?.menu || data?.pending ? '선택창을 닫은 후 전송 가능'
         : checking ? '제출 확인 중…' : incomplete ? '직접 답변을 입력하세요'
         : n ? (all ? n+' / '+available.length+'개 답변 보내기' : '선택한 '+n+'개 보내기') : '답변 보내기';
       const clear = get('[data-choice-clear]');
       clear.disabled = !n || !!sending;
-      get('.su-foot').hidden = !available.length && choiceMessage.hidden;
+      get('.su-foot').hidden = !available.length && !data?.menu?.id && choiceMessage.hidden;
       send.parentNode.hidden = !available.length;
       for (const field of list.children) {
         if (field.disabled !== !!sending) field.disabled = !!sending;
       }
     }
-    function drawChoices() {
-      const batch = (data?.choices || []).filter(q => !sent.has(q.id));
-      available = batch.filter(q => !hidden.has(q.id));
+    function drawApproval() {
       const pending = data?.command_approval;
+      const mcp = pending?.kind === 'mcp';
       approval.hidden = !pending;
+      get('#ctb-approval-title').textContent = mcp ? 'MCP 도구 실행 승인 대기' : '명령 실행 승인 대기';
+      get('[data-approval-shortened]').hidden = !pending?.shortened;
       for (const key of ['command', 'reason']) {
         const field = get('[data-approval-'+key+']');
         const text = pending?.[key] || '';
         if (field.textContent !== text) field.textContent = text;
         field.hidden = !text;
       }
-      const total = available.length + (pending ? 1 : 0);
+      const id = pending?.command ? pending.id || '' : '';
+      get('[data-approval-manual]').hidden = !!id;
+      if (decisions.dataset.id === id) return;
+      // Replace the actual buttons when a new prompt appears. A click that
+      // started on the previous command must never confirm its successor.
+      decisions.dataset.id = id;
+      decisions.replaceChildren();
+      if (!id) return;
+      const target = data.target;
+      for (const [decision, label] of [['approve_once',mcp ? '이번만 허용' : '이번만 승인'], ['deny','거절']]) {
+        const button = node('button', label);
+        button.type = 'button';
+        button.dataset.decision = decision;
+        button.onclick = () => {
+          if (button.disabled || !button.isConnected || sending ||
+              data?.target !== target || data.command_approval?.id !== id) return;
+          submittedApproval = id;
+          action('command-approval', {approval:id, decision}, choiceMessage);
+        };
+        decisions.append(button);
+      }
+      if (!list.contains(document.activeElement)) approval.parentNode.scrollTop = 0;
+    }
+    // A prompt no other part of this panel can describe.
+    const waitingText = () => typeof data?.waiting === 'string';
+    const promptOptions = get('[data-prompt-options]');
+    function drawPrompt() {
+      const prompt = data?.prompt, id = prompt?.id || '';
+      const preview = get('[data-choice-waiting]');
+      const text = prompt?.text || data?.waiting || '';
+      preview.hidden = !text;
+      if (preview.textContent !== text) preview.textContent = text;
+      get('[data-prompt-partial]').hidden = !prompt?.partial;
+      promptOptions.hidden = !id;
+      if (promptOptions.dataset.id === id) return;
+      // New buttons for a new prompt, so a late click cannot answer its successor.
+      promptOptions.dataset.id = id;
+      promptOptions.replaceChildren();
+      if (!id) return;
+      const target = data.target;
+      for (const option of prompt.options) {
+        const button = node('button', option.number + '. ' + option.label);
+        button.type = 'button';
+        button.onclick = () => {
+          if (button.disabled || !button.isConnected || sending ||
+              data?.target !== target || data.prompt?.id !== id) return;
+          submittedPrompt = id;
+          action('terminal-choice', {prompt:id, pick:option.number}, choiceMessage);
+        };
+        promptOptions.append(button);
+      }
+    }
+    function drawChoices() {
+      const batch = (data?.choices || []).filter(q => !sent.has(q.id));
+      available = batch.filter(q => !hidden.has(q.id));
+      drawApproval();
+      const dialogTitle = drawMenu() || (data?.command_approval ? get('#ctb-approval-title').textContent : '')
+        || (data?.choice_notice ? 'Claude 질문 확인' : data?.prompt ? data.prompt.title || '터미널 선택 대기'
+        : waitingText() ? '터미널 입력 대기' : '');
+      const total = available.length + (dialogTitle ? 1 : 0);
       badge.hidden = !total;
       badge.textContent = total || '';
       const count = batch.length - available.length;
       restore.hidden = !count;
       restore.textContent = '숨긴 질문 '+count+'개 다시 표시';
       const blank = get('[data-choice-empty]');
-      blank.hidden = !!total;
+      blank.hidden = !!total && !data?.choice_notice && !waitingText() && !data?.prompt;
+      get('[data-review-choice]').hidden = !data?.choice_notice && !waitingText() && !data?.prompt;
+      drawPrompt();
       blank.textContent = !control.token({silent:true}) ? '인증 후 질문을 볼 수 있습니다.'
         : !data ? '질문을 확인하고 있습니다.' : count ? '표시 중인 질문이 없습니다.'
-        : (data.terminal_questions ?? queued) ? 'Codex에 대기 중인 질문이 있습니다. 전체 보기에서 확인하세요.'
-        : status === 'waiting' ? '터미널에서 입력을 기다립니다. 전체 보기에서 내용을 확인하세요.'
+        : data.choice_notice ? data.choice_notice
+        : data.provider === 'codex' && (data.terminal_questions ?? queued) ? 'Codex에 대기 중인 질문이 있습니다. 전체 보기에서 확인하세요.'
+        : data.prompt ? (data.prompt.id ? '진행할 항목을 선택하세요.' : '이미 선택을 보냈습니다. 반영되지 않으면 전체 보기에서 확인하세요.')
+        : waitingText() || status === 'waiting' ? '터미널에서 입력을 기다립니다. 전체 보기에서 내용을 확인하세요.'
         : '지금 답할 질문이 없습니다.';
-      const key = JSON.stringify([!!pending, ...available.map(q => q.id)]);
+      const key = JSON.stringify([dialogTitle, ...available.map(q => q.id)]);
       if (key !== choiceKey) {
         choiceKey = key;
-        sidebar.choicesChanged(available, !!pending);
+        sidebar.choicesChanged(available, dialogTitle);
         // Keep live controls (including the IME and text selection) on a
         // partial acknowledgement. The question id also covers its options.
         const kept = new Map([...list.children].map(field => [field.dataset.id, field]));
@@ -397,7 +601,8 @@
       timer = loading = sending = data = null;
       sidebar.mainModel(name, null, !!name);
       version++;
-      checking = null;
+      checking = watching = reportStarted = null;
+      submittedApproval = submittedPrompt = null;
       list.replaceChildren();
       hidden.clear();
       sent.clear();
@@ -437,16 +642,24 @@
           control.clear();
           sidebar.lock();
         }
-        throw new Error(typeof result.detail === 'string' ? result.detail : '세션을 확인하지 못했습니다.');
+        const error = new Error(typeof result.detail === 'string' ? result.detail : '세션을 확인하지 못했습니다.');
+        error.status = r.status;
+        throw error;
       } finally { clearTimeout(timeout); }
     }
     function schedule() {
       clearTimeout(timer);
       if (name && !document.hidden && control.token({silent:true})) {
-        timer = setTimeout(refresh, checking ? 250 : !data ? 12000 : !choices.hidden || dialog.open ? 4500 : 8000);
+        const fast = checking || watching?.until > Date.now() || (reportStarted && Date.now()-reportStarted < 5000);
+        timer = setTimeout(refresh, fast ? 300 : !data ? 12000 : !choices.hidden || dialog.open ? 4500 : 8000);
       }
     }
-    async function refresh() {
+    function watchMenu(command) {
+      watching = {command, until:Date.now()+3500};
+      refresh(true);
+    }
+    async function refresh(force=false) {
+      if (force && loading) { loading.abort(); loading = null; }
       if (!name || sending || loading || document.hidden) return;
       if (!control.token({silent:true})) return lock();
       clearTimeout(timer);
@@ -457,7 +670,7 @@
         if (!Array.isArray(result.models) || !Array.isArray(result.choices) || !result.target ||
             !name.startsWith(result.provider+'_')) throw new Error('세션을 확인하지 못했습니다.');
         if (data && data.target !== result.target) {
-          checking = null;
+          checking = watching = null;
           list.replaceChildren(); hidden.clear(); sent.clear();
           announced.clear();
           choiceKey = '';
@@ -482,7 +695,25 @@
             checking = null;
           }
         }
-        const newApproval = result.command_approval && !data?.command_approval;
+        const pending = result.command_approval;
+        const newApproval = pending && (!data?.command_approval || (pending.id && pending.id !== data.command_approval.id));
+        if (newApproval && submittedApproval && pending.id !== submittedApproval) {
+          submittedApproval = null;
+          if (!choiceMessage.classList.contains('su-error')) message(choiceMessage, '');
+        }
+        const newPrompt = result.prompt && result.prompt.id !== data?.prompt?.id;
+        if (newPrompt && result.prompt.id && submittedPrompt) {
+          submittedPrompt = null;
+          if (!choiceMessage.classList.contains('su-error')) message(choiceMessage, '');
+        }
+        const requested = result.menu && watching?.until > Date.now() && watching.command;
+        if (requested) sidebar.menuReceived(requested);
+        if (result.menu || watching?.until <= Date.now()) watching = null;
+        const newDialog = newApproval || (newPrompt && (!data?.prompt || result.prompt.id)) || (result.menu && (!data?.menu || requested))
+          || (result.choice_notice && !data?.choice_notice)
+          || (typeof result.waiting === 'string' && !waitingText())
+          || (result.pending && result.pending !== data?.pending);
+        reportStarted = result.menu?.loading ? reportStarted || Date.now() : null;
         data = result;
         sidebar.mainModel(name, data);
         header();
@@ -490,14 +721,25 @@
         drawChoices();
         // The transcript can outlive the terminal prompt. Only a live wait
         // should interrupt the default results view, once per new question.
-        if (status === 'waiting' || queued || newApproval) {
-          const fresh = newApproval || available.some(q => !announced.has(q.id));
+        const liveAsk = result.provider === 'claude' && result.terminal_questions;
+        if (status === 'waiting' || queued || liveAsk || newDialog) {
+          const fresh = newDialog || available.some(q => !announced.has(q.id));
           announced = new Set(result.choices.map(q => q.id));
-          if (fresh && choices.hidden) sidebar.offerChoices();
+          if (fresh && choices.hidden) sidebar.offerChoices(
+            (requested === '/usage' && result.menu.kind === 'usage') ||
+            (requested === '/model' && result.provider === 'claude' && result.menu.kind === 'model'));
         }
       } catch (err) {
         if (loading !== job) return;
         if (!data) sidebar.mainModel(name, null);
+        if (data) {
+          // Do not keep a prior login or percentage on screen during a restart.
+          reportStarted = null;
+          data = {...data, usage:{}, menu:null, pending:'', command_approval:null, prompt:null, waiting:undefined};
+          header();
+          drawModel();
+          drawChoices();
+        }
         checking = null;
         // A failed poll has no authority to discard text being composed.
         error(job.signal.aborted ? '응답이 지연되고 있습니다.' : err.message);
@@ -513,13 +755,22 @@
       loading = null;
       clearTimeout(timer);
       modelState();
+      message(where, body.approval ? '승인 요청 처리 중…' : body.prompt ? '선택 보내는 중…' : body.answers ? '답변 보내는 중…'
+        : body.menu ? '선택 확인 중…' : '모델 변경 확인 중…');
       drawButtons();
-      message(where, body.answers ? '답변 보내는 중…' : '모델 변경 확인 중…');
       try {
         const result = await api(session, endpoint, job, {...body, target:data.target});
         if (ticket !== version) return;
         let text;
-        if (result.status === 'sent') {
+        if (body.approval) {
+          const mcp = data.command_approval?.kind === 'mcp';
+          if (result.status === 'approved') text = mcp ? '이번 도구 실행만 허용했습니다.' : '이번 명령만 승인했습니다.';
+          else if (result.status === 'denied') text = mcp ? '도구 실행을 거절했습니다.' : '명령 실행을 거절했습니다.';
+          else return message(where, unconfirmed, true);
+        } else if (result.status === 'chosen') {
+          text = '선택을 보냈습니다.';
+          data.prompt = null;
+        } else if (result.status === 'sent') {
           body.answers.forEach(q => sent.add(q.id));
           text = '답변 '+body.answers.length+'개를 '+session+'에 보냈습니다.';
           sidebar.afterAnswer();
@@ -528,6 +779,13 @@
           // Only poll the original ids. Never retry the answer or the key.
           checking = {ids:body.answers.map(q => q.id), until:Date.now()+1600, sidebar:true};
           text = '보낸 답변을 확인하고 있습니다.';
+        } else if (result.status === 'navigated') {
+          text = '';
+          if (body.pick === 'back' && data.menu?.kind?.startsWith('usage') && !available.length) {
+            sidebar.finishUsage();
+          }
+        } else if (result.status === 'unchanged' && body.menu) {
+          text = '표시된 사용 내역에 변화가 없습니다.';
         } else if (result.status === 'confirm') {
           data.pending = result.pending;
           text = '';
@@ -543,7 +801,12 @@
         }
         message(where, text);
       } catch (err) {
-        if (ticket === version) message(where, job.signal.aborted
+        if (ticket !== version) return;
+        // A busy or stale request was refused. A timeout or lost receipt
+        // can follow a delivered key, so leave those buttons disabled.
+        if (body.approval && [409, 429].includes(err.status)) submittedApproval = null;
+        if (body.prompt && [409, 429].includes(err.status)) submittedPrompt = null;
+        message(where, job.signal.aborted
           ? '응답이 지연되고 있습니다. 다시 보내기 전에 터미널을 확인하세요.' : err.message, true);
       } finally {
         if (ticket === version) {
@@ -556,9 +819,7 @@
     }
     function retry() {
       if (sending || !control.token()) return;
-      if (loading) loading.abort();
-      loading = null;
-      refresh();
+      refresh(true);
     }
     function choiceSubmitted() {
       if (sending || !name || !control.token({silent:true})) return;
@@ -568,9 +829,7 @@
         checking = {ids:available.map(q => q.id), until:Date.now()+1600};
         drawButtons();
       }
-      if (loading) loading.abort();
-      loading = null;
-      refresh();
+      refresh(true);
     }
     function bind(next, item) {
       const count = item?.questions || 0;
@@ -601,7 +860,7 @@
       dialog.close();
       return true;
     }
-    return {bind, view, lock, escape, refresh, choiceSubmitted,
+    return {bind, view, lock, escape, refresh, watchMenu, choiceSubmitted,
       ownsKeys:() => dialog.open};
   };
 })();

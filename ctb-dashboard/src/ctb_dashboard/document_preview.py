@@ -1,4 +1,4 @@
-"""Bounded PDF and spreadsheet rendering from already authorised file bytes.
+"""Bounded PDF and spreadsheet rendering from already authorised files.
 
 The same file runs as an isolated worker. A malformed native document cannot
 crash the dashboard process. Only PNG pixels or a JSON table cross back.
@@ -30,7 +30,10 @@ def render(data, fmt, page, sheet):
         # No project paths, API credentials or user-supplied command line.
         args = [sys.executable, "-I", os.path.abspath(__file__), fmt, str(page),
                 str(MAX_ROWS), str(MAX_COLS), str(MAX_CELL), str(MAX_TEXT)]
-        result = _run(args, input=data, capture_output=True, timeout=8, cwd="/",
+        # The checked descriptor lets PDFium seek to a page without copying
+        # a large PDF through the web process and a pipe on every click.
+        source = {"stdin": data} if fmt == "pdf" and not isinstance(data, bytes) else {"input": data}
+        result = _run(args, **source, capture_output=True, timeout=8, cwd="/",
                       env={"LANG": "C.UTF-8", "CTB_PREVIEW_SHEET": sheet})
     except subprocess.TimeoutExpired:
         raise AnswerError(422, "문서 처리 시간이 길어 미리보기를 중단했습니다.")
@@ -121,11 +124,11 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CPU, (5, 6))
     resource.setrlimit(resource.RLIMIT_AS, (512 << 20, 512 << 20))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    payload = sys.stdin.buffer.read()
+    source = sys.stdin.buffer
     try:
         if sys.argv[1] == "pdf":
-            _page(payload, int(sys.argv[2]))
+            _page(source if source.seekable() else source.read(), int(sys.argv[2]))
         else:
-            _sheet(payload, os.environ.get("CTB_PREVIEW_SHEET"), *map(int, sys.argv[3:]))
+            _sheet(source.read(), os.environ.get("CTB_PREVIEW_SHEET"), *map(int, sys.argv[3:]))
     except Exception:
         raise SystemExit(2)

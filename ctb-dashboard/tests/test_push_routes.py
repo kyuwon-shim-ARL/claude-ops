@@ -90,38 +90,22 @@ def _completion(name, when=None):
     return {"name": name, "state": "idle", "completed_at": when or time.time()}
 
 
-def test_a_pinned_session_completing_is_pushed(client):
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify", return_value=1) as notify:
+def test_a_session_completing_is_pushed(client):
+    with patch.object(push_mod, "notify", return_value=1) as notify:
         server._push_completions([_completion("claude_a")])
     notify.assert_called_once()
     assert notify.call_args.args[0] == "claude_a"
 
 
-def test_nothing_is_pushed_when_nothing_is_pinned(client):
-    with patch.object(server, "pinned_session_names", return_value=set()), \
-         patch.object(push_mod, "notify") as notify:
-        server._push_completions([_completion("claude_b")])
-    notify.assert_not_called()
-
-
-def test_only_the_pinned_session_is_pushed(client):
-    """The case that matters: some sessions are pinned, this one is not.
-
-    Testing only against an empty pin set proves nothing -- the code returns
-    early on that, so dropping the per-session check still passes.
-    """
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
+def test_every_finished_session_is_pushed_pinned_or_not(client):
+    with patch.object(server, "_pinned_state", {"Q1": ["claude_a"], "queue": ["claude_b"]}), \
          patch.object(push_mod, "notify", return_value=1) as notify:
-        server._push_completions([_completion("claude_a"), _completion("claude_b")])
-    assert [c.args[0] for c in notify.call_args_list] == ["claude_a"], (
-        "an unpinned session was pushed; with 71 sessions that is the lock screen"
-    )
+        server._push_completions([_completion(n) for n in ("claude_a", "claude_b", "claude_c")])
+    assert [c.args[0] for c in notify.call_args_list] == ["claude_a", "claude_b", "claude_c"]
 
 
 def test_the_same_completion_is_pushed_once(client):
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify", return_value=1) as notify:
+    with patch.object(push_mod, "notify", return_value=1) as notify:
         entry = _completion("claude_a")
         server._push_completions([entry])
         server._push_completions([entry])       # the next poll sees it again
@@ -129,16 +113,14 @@ def test_the_same_completion_is_pushed_once(client):
 
 
 def test_a_later_completion_of_the_same_session_is_pushed_again(client):
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify", return_value=1) as notify:
+    with patch.object(push_mod, "notify", return_value=1) as notify:
         server._push_completions([_completion("claude_a", time.time() - 600)])
         server._push_completions([_completion("claude_a", time.time())])
     assert notify.call_count == 2
 
 
 def test_a_session_with_no_completion_is_not_pushed(client):
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify") as notify:
+    with patch.object(push_mod, "notify") as notify:
         server._push_completions([{"name": "claude_a", "state": "working",
                                    "completed_at": None}])
     notify.assert_not_called()
@@ -146,8 +128,7 @@ def test_a_session_with_no_completion_is_not_pushed(client):
 
 def test_a_push_failure_does_not_break_the_poll(client):
     """Polling drives the whole UI; a dead push service must not take it down."""
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify", side_effect=RuntimeError("boom")):
+    with patch.object(push_mod, "notify", side_effect=RuntimeError("boom")):
         server._push_completions([_completion("claude_a")])   # must not raise
 
 
@@ -390,8 +371,7 @@ def test_the_body_stays_short_enough_for_a_lock_screen():
 
 
 def test_the_completion_push_uses_it():
-    with patch.object(server, "pinned_session_names", return_value={"claude_a"}), \
-         patch.object(push_mod, "notify", return_value=1) as notify:
+    with patch.object(push_mod, "notify", return_value=1) as notify:
         server._push_completions([{"name": "claude_a", "state": "idle",
                                    "completed_at": 1.0, "last_reply": "빌드 성공"}])
     assert "빌드 성공" in notify.call_args.args[1]

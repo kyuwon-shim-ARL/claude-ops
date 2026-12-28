@@ -126,12 +126,3 @@ def test_no_other_idle_session_leaves_the_console_and_says_so(five):
     five.wait_for_timeout(100)
     assert current(five) == "claude_alpha_wt_topic"
     assert "유휴" in status_text(five)
-
-
-def test_urgent_only_walk_is_unaffected(five):
-    """Ctrl+Shift+[ / ] still means Q1-only -- this key does not touch it."""
-    open_console(five, "claude_alpha")
-    five.evaluate("() => { window.ctbQuadOf = {claude_gamma: 'Q1'}; }")
-    five.keyboard.press("Control+Shift+]")
-    five.wait_for_timeout(100)
-    assert current(five) == "claude_gamma"

@@ -103,6 +103,7 @@
 #ctb-artifacts .ar-document-tools :is([data-zoom-in],[data-zoom-out],.ar-pager button) { font-size:19px; }
 #ctb-artifacts .ar-document-tools button[aria-pressed=true] { color:var(--con-info); background:var(--con-accent-soft); }
 #ctb-artifacts .ar-document-tools button:disabled { opacity:.38; cursor:default; }
+#ctb-artifacts:has([data-preview][aria-busy=true] img) .ar-pager { opacity:.55; cursor:progress; }
 #ctb-artifacts .ar-magnify { margin-left:auto; }
 #ctb-artifacts .ar-magnify span { min-width:43px; text-align:center; }
 #ctb-artifacts .ar-document-tools :is([data-sheet],[data-page]) {
@@ -202,4 +203,44 @@
   #ctb-artifacts .ar-revisions { margin:0 0 4px; }
   #ctb-artifacts [data-origin] { display:none; }
   #ctb-artifacts .ar-library { min-height:110px; flex-basis:30%; }
+}
+
+/* Expanded, single documents use one toolbar. Keep the library controls
+   and version details in place for the return to the split view. */
+#ctb-artifacts:not(.ar-viewer) :is([data-viewer-title],.ar-viewer-keys,.ar-viewer-back),
+#ctb-artifacts.ar-viewer :is(.ar-tabs,.rd-panel-actions,.ar-name,.ar-revisions,[data-origin],
+    [data-workspace],[data-follow],[data-refresh],[data-expand] path:first-child) { display:none; }
+#ctb-artifacts.ar-viewer [data-detail] { padding:0; }
+#ctb-artifacts.ar-viewer .ar-scroll { border:0; border-radius:0; }
+#ctb-artifacts.ar-viewer .ar-html { overflow:clip; }
+#ctb-artifacts.ar-viewer .ar-html iframe { transform-origin:top left; }
+#ctb-artifacts.ar-viewer .ar-html-tools [data-zoom-fit] { min-width:52px; font-variant-numeric:tabular-nums; }
+#ctb-artifacts.ar-viewer .ar-head {
+  padding:5px max(10px,env(safe-area-inset-right)) 5px max(10px,env(safe-area-inset-left));
+  gap:8px; border-bottom:1px solid var(--ar-border);
+}
+#ctb-artifacts.ar-viewer [data-expand] { order:-1; }
+#ctb-artifacts.ar-viewer [data-viewer-title] {
+  flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  font-size:14px; font-weight:600;
+}
+#ctb-artifacts.ar-viewer .ar-viewer-keys { font-size:12px; color:var(--con-muted); margin-right:14px; }
+#ctb-artifacts.ar-viewer .ar-document-tools { padding:0; gap:18px; flex-wrap:nowrap; }
+#ctb-artifacts.ar-viewer .ar-magnify { margin:0; }
+#ctb-artifacts.ar-viewer .ar-document-tools button { min-width:34px; min-height:34px; }
+#ctb-artifacts.ar-viewer .ar-image { background:color-mix(in srgb, var(--con-text) 14%, var(--con-well)); }
+@media (max-width:930px) {
+  #ctb-artifacts.ar-viewer .ar-viewer-keys { display:none; }
+}
+@media (max-width:600px) {
+  #ctb-artifacts.ar-viewer .ar-head { flex-wrap:wrap; gap:0 4px; padding:2px 6px 4px; }
+  #ctb-artifacts.ar-viewer .ar-document-tools { order:1; flex-basis:100%; justify-content:space-between; gap:2px; }
+  #ctb-artifacts.ar-viewer .ar-document-tools button { min-height:40px; padding-inline:5px; }
+}
+@media (max-width:420px) {
+  #ctb-artifacts.ar-viewer [data-zoom-actual] { display:none; }
+}
+@media (max-width:365px) {
+  #ctb-artifacts.ar-viewer .ar-magnify span { display:none; }
+  #ctb-artifacts.ar-viewer .ar-document-tools button { min-width:32px; padding-inline:4px; }
 }
