@@ -234,13 +234,25 @@ def _comm(pid: int, proc_root: str) -> str:
         return ""
 
 
-def descendants(root_pid: int, proc_root: str = "/proc") -> List[int]:
-    """root_pid and everything below it, oldest first."""
+def _children(pid: int, proc_root: str) -> Optional[List[int]]:
+    """Child pids as the kernel lists them, or None where it does not."""
+    out: List[int] = []
+    try:
+        for tid in os.listdir(f"{proc_root}/{pid}/task"):
+            with open(f"{proc_root}/{pid}/task/{tid}/children") as f:
+                out.extend(map(int, f.read().split()))
+    except (OSError, ValueError):
+        return None
+    return out
+
+
+def _process_table(proc_root: str) -> dict:
+    """{ppid: [pid]} from every process on the host: thousands of reads."""
     children: dict = {}
     try:
         names = os.listdir(proc_root)
     except OSError:
-        return [root_pid]
+        return children
     for n in names:
         if not n.isdigit():
             continue
@@ -251,11 +263,23 @@ def descendants(root_pid: int, proc_root: str = "/proc") -> List[int]:
             children.setdefault(int(f[1]), []).append(int(n))
         except (ValueError, IndexError):
             continue
+    return children
+
+
+def descendants(root_pid: int, proc_root: str = "/proc") -> List[int]:
+    """root_pid and everything below it, oldest first.
+
+    Every console read starts here, so walk only this pane's processes. A
+    kernel without the children files falls back to scanning the whole host.
+    """
+    table = None if _children(root_pid, proc_root) is not None else _process_table(proc_root)
     out, todo = [], [root_pid]
     while todo:
         pid = todo.pop()
         out.append(pid)
-        todo.extend(children.get(pid, ()))
+        # A process (or one of its threads) can exit mid-walk: it has no
+        # children left to report, and the rest of the tree still counts.
+        todo.extend((_children(pid, proc_root) or ()) if table is None else table.get(pid, ()))
 
     def started(pid: int) -> int:
         f = _stat_fields(pid, proc_root)

@@ -437,7 +437,7 @@ def test_empty_session_follows_its_first_request_when_it_arrives(board):
 def test_slow_history_does_not_flash_the_log_or_override_a_manual_choice(board):
     p = board
     held = []
-    p.route('**/codex_alpha/turns', lambda r: held.append(r))
+    p.route('**/codex_alpha/turns*', lambda r: held.append(r))
     p.evaluate("window.ctbConsole.open('codex_alpha')")
     p.wait_for_selector('.con-well [data-line]', state='attached')
     assert not p.is_visible('.con-well')
@@ -1159,3 +1159,157 @@ def test_question_jump_updates_with_wrapping_and_when_a_pending_answer_arrives(b
     down.click()
     assert p.locator("[data-jump-question]").is_visible()
     assert not p.ctb_keys
+
+
+ANSWER = READER + ' .rd-prose'
+
+
+def serve(p, sessions):
+    """Answer list and detail reads the way the server does, latest included."""
+    p.calls, p.stall, p.status = [], [], {}
+
+    def row(name, uid):
+        t = next(t for t in sessions[name]['turns'] if t['id'] == uid)
+        text = sessions[name]['answers'].get(uid, '')
+        return {**t, 'answer': text, 'html': '<p>' + text + '</p>', 'question_session': 'q' + name,
+                'files': sessions[name].get('files', {}), 'context': {'request': '', 'answer': text}}
+
+    def route(r):
+        url = urlsplit(r.request.url)
+        name, uid = url.path.split('/')[3], url.path.split('/turns')[1].strip('/')
+        p.calls.append((name, uid, url.query))
+        if name in p.stall:
+            return
+        if name in p.status:
+            return r.fulfill(status=p.status[name], json={'detail': '오류'})
+        if uid:
+            return r.fulfill(json=row(name, uid))
+        s = sessions[name]
+        extra = {}
+        if 'latest=1' in url.query and s['turns']:
+            done = [t for t in s['turns'] if t['status'] == 'answered'] or s['turns']
+            extra = {'latest': row(name, done[-1]['id'])}
+        if 'since=' + s['revision'] in url.query.split('&'):
+            return r.fulfill(json={'unchanged': True, **extra})
+        r.fulfill(json={'turns': s['turns'], 'revision': s['revision'], 'question_session': 'q' + name, **extra})
+
+    p.unroute('**/api/sessions/*/turns**')
+    p.route('**/api/sessions/*/turns**', route)
+
+
+@pytest.fixture
+def cached(board):
+    sessions = {n: {'turns': [turn(n + '1', '이전 요청'), turn(n + '2', '요청 ' + n)], 'revision': 'r1',
+                    'answers': {n + '1': '이전 답 ' + n, n + '2': '답 ' + n}}
+                for n in ('codex_alpha', 'claude_alpha', 'claude_beta')}
+    serve(board, sessions)
+    board.sessions = sessions
+    return board
+
+
+def visit(p, name, text=None):
+    show(p, name=name)
+    p.wait_for_function("([s, t]) => document.querySelector(s)?.innerText.includes(t)", arg=[ANSWER, text or '답 ' + name])
+    p.wait_for_function("!document.querySelector('[data-position]').innerText.includes('갱신')")
+
+
+def test_opening_a_session_needs_one_read_for_its_list_and_answer(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    assert p.calls == [('codex_alpha', '', 'latest=1')]
+
+
+def test_revisit_shows_the_saved_answer_before_the_server_replies(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    p.stall.append('codex_alpha')
+    p.calls.clear()
+    # Synchronous: painted in the same task that opens the session.
+    text = p.evaluate("""s => { window.ctbConsole.open('codex_alpha');
+        return [document.querySelector(s).innerText, document.querySelector('[data-position]').innerText]; }""", ANSWER)
+    assert text == ['답 codex_alpha', '2 / 2 · 갱신 중']
+    p.wait_for_timeout(150)
+    assert p.calls == [('codex_alpha', '', 'since=r1&latest=1')]
+
+
+def test_revisit_replaces_the_saved_answer_with_a_newer_one(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    s = p.sessions['codex_alpha']
+    s['turns'] = [*s['turns'], turn('new', '새 요청')]
+    s['answers']['new'], s['revision'] = '새 답변', 'r2'
+    visit(p, 'codex_alpha', '새 답변')
+    assert p.inner_text('[data-position]') == '3 / 3' and '새 요청' in p.inner_text(READER)
+
+
+def test_unchanged_revisit_keeps_the_page_but_updates_its_links(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    p.evaluate("window.ctbConsole.open('codex_alpha')")
+    p.evaluate("s => { document.querySelector(s).dataset.kept = 1; }", ANSWER)
+    p.wait_for_function("document.querySelector('[data-position]').innerText === '2 / 2'")
+    assert p.get_attribute(ANSWER, 'data-kept') == '1'
+    visit(p, 'claude_alpha')
+    p.sessions['codex_alpha']['answers']['codex_alpha2'] = '답 codex_alpha 링크 갱신'
+    visit(p, 'codex_alpha', '링크 갱신')
+
+
+def test_no_answer_ever_shows_under_another_session(cached):
+    p = cached
+    names = list(p.sessions)
+    for name in names:
+        visit(p, name)
+    for step in range(12):
+        name = names[(step * 2 + step // 3) % 3]
+        seen = p.evaluate("""([n, s]) => { window.ctbConsole.open(n); return document.querySelector(s)?.innerText; }""",
+                          [name, ANSWER])
+        assert seen == '답 ' + name
+    p.wait_for_timeout(200)
+    assert p.inner_text(ANSWER) == '답 ' + name
+
+
+def test_lock_and_lost_conversation_forget_saved_answers(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    p.status['codex_alpha'] = 404
+    p.evaluate("window.ctbConsole.open('codex_alpha')")
+    p.wait_for_function("!document.querySelector('#ctb-reader').innerText.includes('답 codex_alpha')")
+    p.status = {'claude_beta': 403}
+    p.evaluate("window.ctbConsole.open('claude_beta')")
+    p.wait_for_function("!localStorage.getItem('ctb.controlToken')")
+    p.evaluate("localStorage.setItem('ctb.controlToken', 'again')")
+    p.stall += ['claude_alpha', 'codex_alpha']
+    for name in ('claude_alpha', 'codex_alpha'):
+        p.evaluate('n => window.ctbConsole.open(n)', name)
+        assert '답 ' + name not in p.inner_text(READER)
+    assert '답 ' not in p.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
+
+
+def test_rate_limit_keeps_the_answer_and_retries_soon(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    p.status['codex_alpha'] = 429
+    p.evaluate("window.ctbConsole.open('codex_alpha')")
+    p.wait_for_timeout(300)
+    assert p.inner_text(ANSWER) == '답 codex_alpha'
+    p.status.clear()
+    p.wait_for_function("document.querySelector('[data-position]').innerText === '2 / 2'", timeout=2500)
+
+
+def test_updating_label_fits_a_phone(cached):
+    p = cached
+    visit(p, 'codex_alpha')
+    visit(p, 'claude_alpha')
+    p.stall.append('codex_alpha')
+    p.set_viewport_size({'width': 390, 'height': 844})
+    before = p.locator('[data-position]').evaluate('e => e.parentElement.getBoundingClientRect().height')
+    p.evaluate("window.ctbConsole.open('codex_alpha')")
+    label = p.locator('[data-position]')
+    assert '갱신 중' in label.inner_text()
+    assert label.evaluate('e => e.parentElement.getBoundingClientRect().height') == before
+    assert label.evaluate('e => e.getBoundingClientRect().right <= innerWidth')

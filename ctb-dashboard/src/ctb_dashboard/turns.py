@@ -397,7 +397,9 @@ class _Index:
                 self.boundary = src.read(sample)
 
 
-@lru_cache(maxsize=8)
+# One per open session: with fewer, switching round the board re-reads whole
+# transcripts. MAX_CHARS bounds each one.
+@lru_cache(maxsize=128)
 def _index(path):
     return _Index()
 
@@ -436,7 +438,19 @@ def _source(name):
     return next(iter(main)), True
 
 
-def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, source=False):
+def _detail(index, i, running, name, claude_path):
+    turn = index.turns[i]
+    data = {**turn.summary(running), "answer": turn.answer, "question_session": _hash(name, index.identity)}
+    # Keep the last public update on the opened request only.
+    # It is neither a final answer nor live progress.
+    if data["status"] in ("stopped", "incomplete") and turn.progress:
+        data["last_progress"] = turn.progress.copy()
+    following = index.turns[i+1].requests[0]["time"] if i+1 < len(index.turns) else None
+    data["usage"] = index.meter.historical(turn, claude_path, following)
+    return data
+
+
+def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, source=False, latest=False):
     try:
         path, running = _source(name)
         index = _index(path)
@@ -450,6 +464,8 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
                 if index.last_call:
                     info["_tool_version"] = _hash(index.last_call)
                 info["choices"] = index.queue.delivered.copy()
+                if index.commands:
+                    info["_commands"] = list(index.commands.values())
                 return info
             if selection is not None:
                 # Resolve the pane once and read all selected pairs from the
@@ -463,25 +479,22 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
             if uid is not None:
                 for i, turn in enumerate(index.turns):
                     if turn.id == uid:
-                        data = {**turn.summary(running), "answer": turn.answer}
-                if index.commands:
-                    info["_commands"] = list(index.commands.values())
                         if source:
-                            return {**data, "thread": _hash(index.identity), "truncated": index.truncated}
-                        data["question_session"] = _hash(name, index.identity)
-                        # Keep the last public update on the opened request only.
-                        # It is neither a final answer nor live progress.
-                        if data["status"] in ("stopped", "incomplete") and turn.progress:
-                            data["last_progress"] = turn.progress.copy()
-                        following = (index.turns[i+1].requests[0]["time"] if i+1 < len(index.turns) else None)
-                        data["usage"] = index.meter.historical(turn, claude_path, following)
-                        return data
+                            return {**turn.summary(running), "answer": turn.answer,
+                                    "thread": _hash(index.identity), "truncated": index.truncated}
+                        return _detail(index, i, running, name, claude_path)
                 raise AnswerError(404, "이 요청은 현재 대화 기록에 없습니다. 요청 목록을 새로고침하세요.")
             listing = {"turns": [t.summary(running, live=live) for t in index.turns], "truncated": index.truncated}
             if live:
                 # Stable across CLI restarts, distinct when a session name is
                 # reused for another transcript. Do not expose the log path.
                 listing["question_session"] = _hash(name, index.identity)
+            if latest and index.turns:
+                # The reader opens on the last answer. Same lock, so it always
+                # belongs to the list beside it.
+                answered = [i for i, t in enumerate(index.turns) if t.status == "answered"]
+                listing["latest"] = _detail(index, (answered or [len(index.turns)-1])[-1],
+                                            running, name, claude_path)
             return listing
     except OSError as exc:
         raise AnswerError(404, "세션 기록을 읽을 수 없습니다.") from exc
@@ -500,14 +513,16 @@ def selected_answers(name, copy):
     return _load(name, selection=set(ids))
 
 
-def listing(name, since="", *, annotate=None, live=False):
-    data = _load(name, live=live)
+def listing(name, since="", *, annotate=None, live=False, latest=False):
+    data = _load(name, live=live, latest=latest)
+    # Outside the revision: usage can be filled in after the answer.
+    extra = {"latest": _rendered(data.pop("latest"))} if "latest" in data else {}
     if annotate:
         annotate(data["turns"])
     revision = _hash(data)
     if since == revision:
-        return {"unchanged": True}
-    return {"revision": revision, **data}
+        return {"unchanged": True, **extra}
+    return {"revision": revision, **data, **extra}
 
 
 def require_turn(name, uid):
@@ -516,7 +531,10 @@ def require_turn(name, uid):
 
 
 def detail(name, uid):
-    turn = _load(name, uid)
+    return _rendered(_load(name, uid))
+
+
+def _rendered(turn):
     return {**turn, "html": render(turn["answer"]) if turn["answer"] else "",
             "context": _context(turn)}
 

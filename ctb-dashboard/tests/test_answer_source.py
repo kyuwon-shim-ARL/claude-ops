@@ -293,3 +293,18 @@ def test_route_rejects_bad_name_and_shell_sessions():
     c, _ = _client()
     assert c.get("/api/sessions/bad name!/answer").status_code in (404, 422)
     assert c.get("/api/sessions/zsh_1/answer").status_code == 409
+
+
+def test_descendants_reads_only_the_panes_own_processes(tmp_path, monkeypatch):
+    proc = tmp_path / "proc"
+    _fake_proc(proc, {100: ("bash", 1, 1), 101: ("claude", 100, 9), 102: ("node", 101, 5),
+                      103: ("sh", 101, 7), 900: ("other", 1, 2)})
+    want = [100, 102, 103, 101]
+    assert a.descendants(100, str(proc)) == want      # no children files: full scan
+    for pid, tids in {100: {100: "101"}, 101: {101: "102", 201: "103 "}, 102: {102: ""}}.items():
+        for tid, kids in tids.items():
+            (proc / str(pid) / "task" / str(tid)).mkdir(parents=True)
+            (proc / str(pid) / "task" / str(tid) / "children").write_text(kids)
+    # 103 exited before it was visited (no task directory). The rest remains.
+    monkeypatch.setattr(a, "_process_table", lambda root: pytest.fail("scanned the host"))
+    assert a.descendants(100, str(proc)) == want

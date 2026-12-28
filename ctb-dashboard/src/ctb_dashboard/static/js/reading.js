@@ -197,6 +197,32 @@
     // Only the latest in-flight prompt per session. Do not put an outgoing
     // message in browser storage, the result history or a side-chat context.
     const deliveries = new Map(), tracking = new Map();
+    // The last list and answers of the sessions already visited. Going back
+    // to one paints these at once and then checks them. In memory only: a
+    // private answer must not outlive the page, or the token (see lock).
+    const KEPT_SESSIONS = 40, KEPT_ANSWERS = 5;
+    const kept = new Map();
+    // '' once the server has confirmed what is on screen.
+    let unchecked = '', arrived = null;
+    const answerKey = t => t.id + '/' + t.version;
+    function keep(session, data) {
+      const entry = kept.get(session) || {answers:new Map()};
+      if (data) {
+        // A restarted conversation under the same name owns none of these.
+        if (entry.data && entry.data.question_session !== data.question_session) entry.answers.clear();
+        entry.data = data;
+      }
+      kept.delete(session);
+      kept.set(session, entry);
+      if (kept.size > KEPT_SESSIONS) kept.delete(kept.keys().next().value);
+      return entry;
+    }
+    function keepAnswer(data) {
+      const {answers:saved} = keep(name);
+      saved.delete(answerKey(data));
+      saved.set(answerKey(data), data);
+      if (saved.size > KEPT_ANSWERS) saved.delete(saved.keys().next().value);
+    }
     const normalize = text => text.trim().replace(/\r\n?/g, '\n').normalize('NFC');
     function foreground() {
       const send = deliveries.get(name);
@@ -638,7 +664,10 @@
         updated.scrollIntoView({block:'nearest'});
       }
     }
+    let jumpFrame = 0;
     function updateJumps() {
+      cancelAnimationFrame(jumpFrame);
+      jumpFrame = 0;
       // Exclude the header so showing a button cannot change the threshold.
       const height = scroll.clientHeight;
       const long = visibleAnswer() && !original.hidden && height && original.firstElementChild &&
@@ -661,7 +690,8 @@
     function paintActions() {
       const answer = visibleAnswer();
       const ready = !!answer;
-      updateJumps();
+      // Measuring here would lay the page out several times per switch.
+      jumpFrame ||= requestAnimationFrame(updateJumps);
       speech?.sync(name, answer);
       get('[data-copy-result]').disabled = !ready;
       answerBtn.disabled = !reader.hidden && !ready;
@@ -717,6 +747,9 @@
       if (when) line.appendChild(el('time', date(when)));
       return line;
     }
+    function paintPosition() {
+      if (selected) write(positionLabel, (turns.indexOf(selected) + 1) + ' / ' + turns.length + (unchecked && ' · ' + unchecked));
+    }
     function paintReader() {
       if (!selected) return;
       const turn = selected;
@@ -733,11 +766,11 @@
       next.disabled = index < 0 || index === turns.length - 1;
       latest.disabled = follow && turn === recentAnswer();
       positionLabel.title = labels[turn.status];
-      write(positionLabel, (index + 1) + ' / ' + turns.length);
+      paintPosition();
       paintActions();
       paintStatus();
       if (mode === 'questions') questions.paint(name, models, turns, turn, detail);
-      const key = turn.id + '/' + turn.version;
+      const key = answerKey(turn);
       if (same || (loading && loading.key === key)) return;
       if (loading) loading.abort();
       answerHeading.hidden = true;
@@ -757,7 +790,49 @@
         stopped:'작업이 중단되었습니다.', incomplete:'이 요청의 최종 답변을 확인하지 못했습니다.'};
       answers.replaceChildren(el('div', note[turn.status] || '답변을 불러오는 중…', 'rd-note'));
       get('.rd-scroll').scrollTop = 0;
-      loadDetail(turn, key);
+      // Coming back to a question restores its place after the load, below.
+      const saved = !returning && kept.get(name)?.answers.get(key);
+      if (saved) {
+        showDetail(saved);
+        if (mode === 'questions') questions.paint(name, models, turns, turn, detail);
+      }
+      // The list request in flight brings the latest answer along with it.
+      if (saved !== arrived && !(saved && unchecked)) loadDetail(turn, key);
+    }
+    function showDetail(data) {
+      detail = data;
+      sidebar.answerFiles(data.files);
+      if (data.status === 'answered') {
+        answerHeading.querySelector('time').textContent = date(data.finished);
+        answerHeading.hidden = false;
+        answers.replaceChildren(prose(data));
+        window.ctbAnswerUsage(answers, data.usage);
+        paintActions();
+      } else if (data.last_progress) {
+        const {text, step, time} = data.last_progress;
+        const update = el('section', '', 'rd-last-progress');
+        update.append(label('마지막 진행 상황', time));
+        if (step) update.append(el('strong', step));
+        if (text) update.append(el('p', text));
+        answers.append(update);
+      }
+    }
+    // The answer on screen came from memory. Its text is fixed by the version,
+    // but linked files and usage can have changed since.
+    function confirmDetail(data) {
+      if (!detail || answerKey(detail) !== answerKey(data) || detail === data) return;
+      if (JSON.stringify(detail) === JSON.stringify(data)) return;
+      const top = scroll.scrollTop;
+      answers.querySelector('.rd-last-progress')?.remove();
+      showDetail(data);
+      scroll.scrollTop = top;
+    }
+    function settle(data) {
+      unchecked = '';
+      paintPosition();
+      if (!detail || !selected || answerKey(detail) !== answerKey(selected)) return;
+      if (data.latest && answerKey(data.latest) === answerKey(detail)) confirmDetail(data.latest);
+      else if (!loading) loadDetail(selected, answerKey(selected));
     }
     async function loadDetail(turn, key) {
       const job = loading = new AbortController();
@@ -769,22 +844,9 @@
           refresh(true);
           return;
         }
-        detail = data;
-        sidebar.answerFiles(data.files);
-        if (data.status === 'answered') {
-          answerHeading.querySelector('time').textContent = date(data.finished);
-          answerHeading.hidden = false;
-          answers.replaceChildren(prose(data));
-          window.ctbAnswerUsage(answers, data.usage);
-          paintActions();
-        } else if (data.last_progress) {
-          const {text, step, time} = data.last_progress;
-          const update = el('section', '', 'rd-last-progress');
-          update.append(label('마지막 진행 상황', time));
-          if (step) update.append(el('strong', step));
-          if (text) update.append(el('p', text));
-          answers.append(update);
-        }
+        keepAnswer(data);
+        if (detail) confirmDetail(data);
+        else showDetail(data);
         if (mode === 'questions') questions.paint(name, models, turns, selected, data);
         if (returning?.id === data.id) {
           if (returning.version === data.version) get('.rd-scroll').scrollTop = returning.top;
@@ -793,6 +855,11 @@
         }
       } catch (e) {
         if (job !== loading) return;
+        if (e.status === 429) {
+          setTimeout(() => { if (selected === turn && !detail && !loading) loadDetail(turn, key); }, 1500);
+          return;
+        }
+        if (detail) return;  // Already readable. The next poll reports a lost session.
         const retry = el('button','다시 불러오기');
         retry.onclick = () => refresh(true);
         answers.replaceChildren(el('p', e.message, 'rd-note'),retry);
@@ -913,7 +980,7 @@
     get('[data-history-refresh]').onclick = () => refresh(true);
     get('[data-retry]').onclick = () => { if (control.token()) refresh(true); };
 
-    function reset() {
+    function reset(covered = false) {
       terminalPlace = null;
       commandReady = false;
       finder.close();
@@ -923,7 +990,8 @@
       clearTimeout(timer);
       if (fetching) fetching.abort();
       if (loading) loading.abort();
-      fetching = loading = detail = selected = onscreen = visiblePrompt = null;
+      fetching = loading = detail = selected = onscreen = visiblePrompt = arrived = null;
+      unchecked = '';
       sidebar.answerFiles();
       turns = []; lines = [];
       revision = quote = '';
@@ -940,13 +1008,14 @@
       filter = 'all';
       historyTop = null;
       questions.reset();
-      setReader(false);
+      if (!covered) setReader(false);
       paintDock();
     }
     function lock() {
       returning = null;
       deliveries.clear();
       tracking.clear();
+      kept.clear();
       reset();
       questions.clear();
       message = '요청과 답변을 보려면 이 기기의 제어 토큰이 필요합니다.';
@@ -1083,10 +1152,20 @@
       const job = fetching = new AbortController();
       let delay = 5000;
       try {
-        const data = await request(revision && !force ? '?since=' + encodeURIComponent(revision) : '', null, job);
+        // Opening a session asks for its answer too, instead of waiting for
+        // the list before requesting it.
+        const query = [];
+        if (revision && !force) query.push('since=' + encodeURIComponent(revision));
+        if (!turns.length || unchecked) query.push('latest=1');
+        const data = await request(query.length ? '?' + query.join('&') : '', null, job);
         if (fetching !== job) return;
         message = '';
+        if (Array.isArray(data.turns)) keep(name, data);
+        if (data.latest) keepAnswer(arrived = data.latest);
+        const checking = !!unchecked;
         if (!data.unchanged) apply(data);
+        if (checking) settle(data);
+        arrived = null;
         const send = deliveries.get(name);
         if (send) {
           const age = Date.now()-send.at;
@@ -1099,11 +1178,19 @@
         } else if (last(turns)?.status === 'pending' && !reader.hidden) delay = 2500;
       } catch (e) {
         if (fetching !== job) return;
-        if (!turns.length || e.status === 404 || e.status === 409 || e.status === 503) reset();
-        message = e.message;
-        revision = '';
-        showHistory();
-        delay = 10000;
+        if (e.status === 429) {
+          // Nothing is wrong with the session. Keep whatever is on screen.
+          delay = 1500;
+        } else {
+          if (e.status === 404 || e.status === 409) kept.delete(name);
+          if (!turns.length || e.status === 404 || e.status === 409 || e.status === 503) reset();
+          message = e.message;
+          revision = '';
+          if (unchecked) unchecked = '최신 확인 실패';
+          paintPosition();
+          showHistory();
+          delay = 10000;
+        }
       } finally {
         if (fetching === job || !fetching) {
           fetching = null;
@@ -1135,8 +1222,18 @@
         ? {id:query.get('turn'), questions:query.get('view') === 'questions'} : null;
       if (hit && hit.session === name) landing = {id:hit.turn, questions:true, entry:hit.id};
       returning = place;
-      reset();
+      const saved = !place && !landing && control.token({silent:true}) && kept.get(name)?.data;
+      const ready = !!saved?.turns?.length;
       preferReader = !fullViews.has(name);
+      // The next answer replaces this one at once, so leave the reader up.
+      reset(ready && preferReader);
+      if (ready) {
+        message = '';
+        unchecked = '갱신 중';
+        apply(saved);
+        refresh();
+        return;
+      }
       message = '요청을 불러오는 중…';
       if (name && preferReader && control.token({silent:true})) {
         // Cover even a cached terminal immediately. Leave the toggle usable

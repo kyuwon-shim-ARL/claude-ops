@@ -2678,8 +2678,14 @@ def _workspace_error(exc: CreateError) -> HTTPException:
     return HTTPException(status_code=status, detail=exc.message)
 
 
+# Console reads carry the control token, and one session switch makes about
+# five of them. Sharing the budget above refused them after some twenty
+# switches a minute across every open tab.
+_private_read_limiter = _RateLimiter(max_events=900, window=60)
+
+
 async def _private_read(read):
-    if not _project_read_limiter.allow():
+    if not _private_read_limiter.allow():
         raise HTTPException(status_code=429, detail="잠시 후 다시 시도하세요")
     try:
         return await asyncio.to_thread(read)
@@ -2761,14 +2767,16 @@ async def handoff_questions(name: str, body: _question_handoff.Handoff, request:
 
 
 @app.get("/api/sessions/{name}/turns", dependencies=[Depends(require_control_token)])
-async def list_turns(name: str, since: str = "", copy: str | None = None):
+async def list_turns(name: str, since: str = "", copy: str | None = None, latest: bool = False):
     def read():
         if copy is not None:
             return _turns.selected_answers(name, copy)
-        listing = _turns.listing(name, since, live=True,
+        listing = _turns.listing(name, since, live=True, latest=latest,
                                  annotate=lambda turns: _question_store.annotate(_STATE_DIR, name, turns))
         if not listing.get("unchanged"):
             listing.update(_questions.model_options())
+        if last := listing.get("latest"):
+            listing["latest"] = _with_result_files(name, last, last["id"])
         return listing
 
     return await _private_read(read)

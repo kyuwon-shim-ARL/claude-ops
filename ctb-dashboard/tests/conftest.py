@@ -16,13 +16,14 @@ from ctb_dashboard.control_audit import limiter
 def _reset_control_rate_limiter():
     # The project-read limiter is a second global budget with the same problem:
     # one module's reads would otherwise throttle the next module's.
-    from ctb_dashboard.server import _project_read_limiter
+    from ctb_dashboard.server import _private_read_limiter, _project_read_limiter
 
-    limiter.reset()
-    _project_read_limiter.reset()
+    budgets = (limiter, _project_read_limiter, _private_read_limiter)
+    for budget in budgets:
+        budget.reset()
     yield
-    limiter.reset()
-    _project_read_limiter.reset()
+    for budget in budgets:
+        budget.reset()
 
 import os
 import shlex

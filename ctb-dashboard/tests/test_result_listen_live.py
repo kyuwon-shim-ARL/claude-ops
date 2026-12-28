@@ -234,7 +234,7 @@ def dictation():
         p.set_default_timeout(3500)
         p.turns = [turn('one', '이전 결과'), turn('two', '실험 요청'), turn('three', '결과 확인')]
         rows = {'turns': p.turns, 'revision': 'v'}
-        p.route('**/turns', lambda r: r.fulfill(json=rows))
+        p.route('**/turns*', lambda r: r.fulfill(json=rows))
         p.route('**/turns/one', lambda r: r.fulfill(json={
             **p.turns[0], 'answer': '이전 답', 'context': {'request': '이전 결과', 'answer': '이전 답'},
         }))

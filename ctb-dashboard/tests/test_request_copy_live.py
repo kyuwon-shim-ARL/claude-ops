@@ -80,7 +80,7 @@ def test_select_only_visible_rows_sort_refresh_and_clear(history):
     p.click('[data-turn=three]', modifiers=['Control'])
     p.click('[data-turn=one]', modifiers=['Shift'])
     p.click('[data-order]')
-    with p.expect_response('**/turns'):
+    with p.expect_response('**/turns*'):
         p.click('[data-history-refresh]')
     p.click(COPY)
     p.wait_for_function('writes.length === 1')

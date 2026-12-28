@@ -345,7 +345,7 @@ def test_selected_answers_in_one_private_read(log, monkeypatch):
     assert client.get(BASE, params={'copy': first['id'] + ',' + '0' * 24}).status_code == 409
     for invalid in ['', 'bad', first['id'] + ',' + first['id'], ','.join([first['id']] * 121)]:
         assert client.get(BASE, params={'copy': invalid}).status_code == 422
-    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: False)
+    monkeypatch.setattr(server._private_read_limiter, 'allow', lambda: False)
     assert client.get(BASE, params=query).status_code == 429
 
 
@@ -364,7 +364,7 @@ def test_private_read_routes(log, monkeypatch):
     assert client.get(BASE + '/' + uid).json()['answer'] == 'ok'
     assert client.get(BASE + '/missing').status_code == 404
     assert client.get(BASE, params={'since': listing.json()['revision']}).json() == {'unchanged': True}
-    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: False)
+    monkeypatch.setattr(server._private_read_limiter, 'allow', lambda: False)
     assert client.get(BASE).status_code == 429
 
 
@@ -518,3 +518,29 @@ def test_claude_progress_exposes_only_public_text_and_active_todo(tmp_path, monk
     detail = turns.detail("claude_alpha", ended["id"])
     assert detail["last_progress"] == live["progress"] and "hidden" not in str(detail)
     assert detail["answer"] == "" and not detail["context"]["answer"]
+
+
+def test_latest_answer_arrives_with_the_list_and_matches_its_own_read(log, monkeypatch):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app, headers={'X-CTB-Secret': 'test'})
+    assert 'latest' not in client.get(BASE, params={'latest': 1}).json()
+    write(log, item('UserMessage', 'a'), response('**첫 답변**'), event('task_complete'),
+          event('task_started'), item('UserMessage', 'b'), response('진행', 'commentary'))
+    plain = client.get(BASE).json()
+    data = client.get(BASE, params={'latest': 1}).json()
+    first = data['turns'][0]
+    # A running request does not displace the last finished answer.
+    assert data['latest'] == client.get(BASE + '/' + first['id']).json()
+    assert '<strong>첫 답변</strong>' in data['latest']['html']
+    # Asking for it does not change what counts as a changed list.
+    assert 'latest' not in plain and data['revision'] == plain['revision']
+    again = client.get(BASE, params={'latest': 1, 'since': data['revision']}).json()
+    assert again == {'unchanged': True, 'latest': data['latest']}
+
+
+def test_console_reads_do_not_spend_the_unauthenticated_project_budget(log, monkeypatch):
+    monkeypatch.setattr(server, '_CONTROL_SECRET', 'test')
+    client = TestClient(server.app, headers={'X-CTB-Secret': 'test'})
+    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: False)
+    # Two tabs, thirty switches a minute, five reads each.
+    assert {client.get(BASE).status_code for _ in range(300)} == {200}

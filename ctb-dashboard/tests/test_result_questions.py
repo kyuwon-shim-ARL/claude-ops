@@ -31,7 +31,7 @@ def chat(tmp_path, monkeypatch):
     (tmp_path / 'AGENTS.md').write_text('private instructions')
     (tmp_path / 'auth.json').write_text('dummy login')
     monkeypatch.setattr(server._question_limiter, 'allow', lambda: True)
-    monkeypatch.setattr(server._project_read_limiter, 'allow', lambda: True)
+    monkeypatch.setattr(server._private_read_limiter, 'allow', lambda: True)
     (tmp_path / 'models_cache.json').write_text(json.dumps({'models': [
         {'slug': 'gpt-test', 'visibility': 'list', 'supported_in_api': True,
          'supported_reasoning_levels': [{'effort': 'low'}, {'effort': 'high'}, {'effort': 'persistent'}]},

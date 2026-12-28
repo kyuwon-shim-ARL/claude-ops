@@ -253,7 +253,7 @@ def test_a_slow_return_never_steals_the_caret_from_a_new_main_edit(board):
     p.fill(BOX, '준비한 질문')
     other(p)
     held = []
-    p.route('**/codex_alpha/turns', lambda r: held.append(r))
+    p.route('**/codex_alpha/turns*', lambda r: held.append(r))
     p.keyboard.press('Control+Tab')
     p.wait_for_selector('.rd-empty')
     p.fill(MAIN, '직접 본문으로 돌아옴')
