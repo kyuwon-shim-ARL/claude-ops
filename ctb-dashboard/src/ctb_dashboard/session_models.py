@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import (claude_menu, claude_picker, cli_controls as cli, codex_approval, codex_menu,
+from . import (claude_menu, claude_permission, claude_picker, cli_controls as cli, codex_approval, codex_menu,
                codex_state, session_choices, terminal_prompt, turns, usage)
 from .answer_source import AnswerError
 from .state_detector import SessionState
@@ -136,7 +136,10 @@ def describe(name, waiting=lambda: False):
     approval = info.get("command_approval")
     shown = None
     if not known and not (listed and listed[1] == "select") and not (approval and approval["command"]):
+        reported = claude_permission.join(info, pane, screen)
         shown = terminal_prompt.describe(name, pane.agent, info, screen)
+        if reported and not shown:
+            shown = claude_permission.describe(name, reported)
         # Codex's edit and permission requests share the command dialog's
         # options. A command nobody could read, or a menu without a known
         # request heading (redeeming a usage reset), stays visit-only.
@@ -155,6 +158,13 @@ def describe(name, waiting=lambda: False):
     if not (info["choices"] or info.get("command_approval") or info.get("menu")
             or info.get("choice_notice") or shown or pending(name, info["target"], screen)) and waiting():
         info["waiting"] = _waiting_text(screen)
+    # Whatever is left can still be worked by hand, without the full terminal.
+    visit = (info.get("menu") == {"kind": "other"} or info.get("choice_notice") or "waiting" in info
+             or (shown and not shown.get("id"))
+             or (info.get("command_approval") and not info["command_approval"].get("id")))
+    if visit and not cli._composer(pane.agent, screen):
+        text = _waiting_text(screen)
+        info["keys"] = dict(id=terminal_prompt.screen_id(info["target"], text), text=text)
     info["usage"] = usage.current(pane, info, screen)
     models = catalog(pane.agent)
     current, effort, version = _current(screen, pane.agent, models)

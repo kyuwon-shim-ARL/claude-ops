@@ -148,3 +148,39 @@ def test_manual_choice_wins_over_slow_controls_and_bad_preferences(models):
     p.click("[data-ask-send]")
     p.wait_for_selector(ASK + " [data-chat] strong")
     assert len(p.questions) == 1 and p.questions[0]["effort"] == "low"
+
+
+RESUME = ASK + " [data-resume]"
+
+
+@pytest.mark.parametrize("name,other,width", [(CLAUDE, "codex", 390), (CLAUDE, "codex", 1380), (CODEX, "claude", 390)])
+def test_a_question_continues_the_conversation_unless_asked_lightly(models, name, other, width):
+    p = models
+    p.copy = 300
+    open_chat(p, name, width)
+    selected(p, *(("claude", "opus", "max") if name == CLAUDE else ("codex", "gpt-test", "high")), True)
+    assert p.is_checked(RESUME) and "읽기만" in p.inner_text(ASK + " [data-ask-hint]")
+    assert p.locator(ASK).evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+
+    def send(text):
+        n = len(p.questions)
+        p.fill(BOX, text)
+        p.keyboard.press("Enter")
+        p.wait_for_function("n => document.querySelectorAll('#ctb-questions .rd-chat-question').length > n", arg=n)
+        p.wait_for_selector(BOX + ":enabled")
+        return p.questions[-1]
+    assert send("왜?")["mode"] == "session"
+    p.uncheck(RESUME)
+    assert "mode" not in send("짧게?")
+    p.reload()
+    open_chat(p, name, width)
+    p.wait_for_selector(RESUME)
+    assert not p.is_checked(RESUME), "the choice belongs to the session"
+    p.click(ASK + f" [data-provider={other}]")
+    assert not p.is_visible(RESUME)
+
+
+def test_an_older_server_offers_no_copy(models):
+    p = models
+    open_chat(p, CLAUDE)
+    assert not p.is_visible(RESUME)

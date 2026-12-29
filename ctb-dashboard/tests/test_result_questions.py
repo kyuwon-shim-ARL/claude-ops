@@ -259,7 +259,7 @@ def test_durable_history_is_private_and_bound_to_the_exact_live_request(chat, mo
 
 def test_long_conversation_pages_archive_and_recover_without_deleting(chat, monkeypatch):
     client, url, body, recorder = chat
-    monkeypatch.setattr(questions, '_run', lambda req, data: req.question + ' 응답')
+    monkeypatch.setattr(questions, '_run', lambda req, data, origin=None: req.question + ' 응답')
     records = url + '/questions'
     for i in range(27):
         r = client.post(url + '/question', json={**body, 'question':f'질문 {i}'})
@@ -372,3 +372,147 @@ def test_server_keeps_completed_reply_if_the_client_disappears(chat, monkeypatch
     asyncio.run(cancel())  # joins the outstanding to_thread worker
     row, = client.get(url + '/questions').json()['items']
     assert row['answer'] == '탭이 사라진 뒤 도착한 답변'
+
+
+# --- a copy of the session's own conversation ---------------------------------
+
+@pytest.fixture
+def copied(chat, tmp_path, monkeypatch):
+    client, url, body, recorder = chat
+    project = tmp_path / 'project'
+    project.mkdir()
+    log = tmp_path / '0b1c2d3e-0000-4000-8000-000000000001.jsonl'
+    rows = [user('통계 결과'), {**reply('요약'), 'cwd': str(project)}]
+    rows[1]['message'].update(model='claude-opus-5-6', usage={'input_tokens': 5})
+    log.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    monkeypatch.setattr(answer_source, 'claude_transcript', lambda name, **kw: (str(log), False))
+    executable = tmp_path / 'dummy'
+    executable.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(__file__).with_name('call.json').write_text(json.dumps({'args': args, 'cwd': os.getcwd(), 'env': list(os.environ),
+    'text': sys.stdin.read(), 'settings': json.loads(Path(args[args.index('--settings')+1]).read_text())}))
+print(json.dumps({'result': '답', 'is_error': False}))
+""")
+    turn = client.get(BASE).json()['turns'][-1]
+    body = {**body, 'provider': 'claude', 'model': 'opus', 'version': turn['version'], 'mode': 'session'}
+    return client, BASE + '/' + turn['id'], body, recorder, log, project
+
+
+def test_a_question_continues_a_read_only_copy_where_the_session_works(copied):
+    client, url, body, recorder, log, project = copied
+    before = log.read_bytes()
+    assert client.post(url + '/question', json=body).json()['answer'] == '답'
+    call = json.loads(recorder.read_text())
+    args = call['args']
+    assert args[args.index('--resume') + 1] == log.stem and call['cwd'] == str(project)
+    assert {'--fork-session', '--no-session-persistence'} <= set(args)
+    assert args[args.index('--permission-mode') + 1] == 'dontAsk'
+    # A shorter tool list or another system prompt would throw the cache away.
+    assert not {'--tools', '--system-prompt', '--disallowedTools', '--safe-mode'} & set(args)
+    assert args[args.index('--model') + 1] == 'claude-opus-5-6'
+    hook, = call['settings']['hooks']['PreToolUse'][0]['hooks']
+    assert hook['command'].endswith('|| exit 2')   # any other failure would let the tool run
+    sent = json.loads(call['text'][call['text'].index('{'):])
+    assert sent['question'] == '이유가 뭐죠?' and sent['request'] == '통계 결과'
+    assert 'TELEGRAM_BOT_TOKEN' not in call['env'] and log.read_bytes() == before
+
+
+@pytest.mark.parametrize('tool,allowed', [('Read', True), ('Grep', True), ('Bash', False), ('Write', False),
+                                          ('mcp__x__send', False), ('Agent', False), ('WebFetch', False)])
+def test_the_copy_may_only_read(copied, tool, allowed):
+    import subprocess
+    client, url, body, recorder, *_ = copied
+    client.post(url + '/question', json=body)
+    hook = json.loads(recorder.read_text())['settings']['hooks']['PreToolUse'][0]['hooks'][0]['command']
+    out = subprocess.run(['/bin/sh', '-c', hook], input=json.dumps({'tool_name': tool}), capture_output=True, text=True)
+    assert out.returncode == 0
+    assert (out.stdout == '') if allowed else ('"deny"' in out.stdout)
+    assert subprocess.run(['/bin/sh', '-c', hook], input=b'broken', capture_output=True).returncode == 2
+
+
+def test_the_copy_keeps_a_long_window_and_another_chosen_model(copied):
+    client, url, body, recorder, log, _ = copied
+    log.write_text(log.read_text().replace('"input_tokens": 5', '"cache_read_input_tokens": 250000'))
+    for model, expected in (('opus', 'claude-opus-5-6[1m]'), ('sonnet', 'sonnet')):
+        client.post(url + '/question', json={**body, 'model': model})
+        args = json.loads(recorder.read_text())['args']
+        assert args[args.index('--model') + 1] == expected
+
+
+def test_only_the_sessions_own_ai_can_be_copied_and_a_lost_folder_is_reported(copied):
+    client, url, body, recorder, log, project = copied
+    assert client.post(url + '/question', json={**body, 'provider': 'codex', 'model': 'gpt-test'}).status_code == 422
+    project.rmdir()
+    res = client.post(url + '/question', json=body)
+    assert res.status_code == 409 and '작업 폴더' in res.json()['detail'] and not recorder.exists()
+
+
+def codex_row(kind, **payload):
+    return json.dumps({'timestamp': 't', 'type': kind, 'payload': payload}, separators=(',', ':')) + '\n'
+
+
+@pytest.fixture
+def rollout(tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    sid = '01a2c2ab-d33b-7e71-92ee-1ad37c0393d5'
+    log = tmp_path / f'rollout-2026-12-30T00-00-00-{sid}.jsonl'
+    log.write_text(''.join([
+        codex_row('session_meta', id=sid, cwd='/gone', source='cli'),
+        codex_row('response_item', type='message', text='before the first compaction'),
+        codex_row('compacted', replacement_history=['old']),
+        codex_row('response_item', type='message', text='between'),
+        codex_row('compacted', replacement_history=['kept']),
+        codex_row('turn_context', cwd=str(project), model='gpt-test'),
+        codex_row('response_item', type='message', text='quotes "type":"compacted" itself'),
+    ]) + '{"timestamp":"t","type":"response_item","payl')   # still being written
+    monkeypatch.setattr(questions.turns, '_source', lambda name: (str(log), True))
+    return log, project, sid
+
+
+def test_a_codex_question_continues_a_private_copy_from_the_last_compaction(chat, rollout, tmp_path):
+    *_, recorder = chat
+    log, project, sid = rollout
+    (tmp_path / 'config.toml').write_text(
+        'project_doc_max_bytes = 65536\nmodel = "x"\n[mcp_servers.paid]\ncommand = "launch"\n')
+    (tmp_path / 'dummy').write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+home, args = Path(os.environ['CODEX_HOME']), sys.argv[1:]
+record, = home.glob('sessions/*/*/*/*.jsonl')
+Path(__file__).with_name('call.json').write_text(json.dumps({'args': args, 'cwd': os.getcwd(), 'text': sys.stdin.read(),
+    'record': record.read_text(), 'name': record.name, 'home': str(home), 'files': sorted(p.name for p in home.iterdir())}))
+record.write_text('changed by the copy')
+Path(args[args.index('--output-last-message') + 1]).write_text('답')
+""")
+    before = log.read_bytes()
+    req = questions.Question(question='왜?', provider='codex', version='a'*24, mode='session')
+    assert questions.generate(req, {'question': '왜?'}, 'codex_x')['answer'] == '답'
+    call = json.loads(recorder.read_text())
+    rows = [json.loads(line) for line in call['record'].splitlines()]
+    assert [r['type'] for r in rows] == ['session_meta', 'compacted', 'turn_context', 'response_item']
+    assert rows[1]['payload']['replacement_history'] == ['kept'] and call['name'] == log.name
+    assert log.read_bytes() == before and call['cwd'] == str(project) and '왜?' in call['text']
+    args = call['args']
+    assert args[args.index('--sandbox') + 1] == 'read-only' and 'approval_policy="never"' in args
+    assert args[-3:] == ['resume', sid, '-'] and args[args.index('--model') + 1] == 'gpt-test'
+    assert 'project_doc_max_bytes=65536' in args and {'apps', 'hooks', 'plugins'} <= set(args)
+    # An MCP server would act outside the sandbox.
+    assert 'config.toml' not in call['files'] and 'paid' not in json.dumps(args)
+    assert not Path(call['home']).exists()
+
+
+def test_a_short_codex_conversation_is_copied_whole_and_a_broken_one_is_reported(rollout):
+    log, project, sid = rollout
+    log.write_text(codex_row('session_meta', id=sid, cwd=str(project)) + codex_row('response_item', text='a'))
+    found = questions.turns.origin('codex_x', 'codex')
+    assert found['record'] == log.read_bytes() and found['cwd'] == str(project) and found['model'] == ''
+    for text in ('', 'broken\n'):
+        log.write_text(text)
+        with pytest.raises(questions.AnswerError, match='대화 이어서') as error:
+            questions.turns.origin('codex_x', 'codex')
+        assert error.value.status == 409
+    with pytest.raises(questions.AnswerError):
+        questions.turns.origin('claude_x', 'codex')

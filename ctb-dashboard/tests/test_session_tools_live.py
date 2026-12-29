@@ -66,6 +66,9 @@ def tools(board):  # noqa: F811
         if suffix == "command-approval":
             data.pop("command_approval")
             return r.fulfill(json={"status": "approved" if req["decision"] == "approve_once" else "denied"})
+        if suffix == "terminal-key":
+            p.after_key(data)
+            return r.fulfill(json={"status": "pressed"})
         if suffix == "terminal-choice":
             data.pop("prompt")
             return r.fulfill(json={"status": "chosen"})
@@ -82,7 +85,7 @@ def tools(board):  # noqa: F811
         data.update(current=req["model"], effort=req.get("effort", ""))
         return r.fulfill(json={"status": "applied"})
 
-    for suffix in ("controls", "model", "model-menu", "answer-choice", "command-approval", "terminal-choice"):
+    for suffix in ("controls", "model", "model-menu", "answer-choice", "command-approval", "terminal-choice", "terminal-key"):
         p.route("**/api/sessions/*/" + suffix, route)
     yield p
     assert not p.ctb_keys and not p.questions
@@ -1141,3 +1144,29 @@ def test_a_permission_with_a_time_limit_says_so_and_keeps_its_buttons(tools, wid
     button.click()
     p.locator("[data-prompt-options]").wait_for(state="hidden")
     assert p.actions[-1][2]["pick"] == 3
+
+
+@pytest.mark.parametrize("width", [390, 1380])
+def test_an_unknown_dialog_is_worked_with_keys_without_the_full_terminal(tools, width):
+    p = tools
+    screen = "Pick a colour <img>\n  ◉ Red  ○ Blue\nspace to flip"
+    p.data[CLAUDE].update(choices=[], waiting=screen, keys=dict(id=Q1, text=screen))
+    show(p, width, name=CLAUDE)
+    p.wait_for_selector(ALERT)
+    if not p.is_visible(CHOICES):
+        p.click(ALERT)
+    keys = p.locator("[data-terminal-keys] button")
+    keys.first.wait_for()
+    assert p.inner_text("[data-choice-waiting]") == screen and "키로 답하세요" in p.inner_text("[data-choice-empty]")
+    assert not p.locator("[data-terminal-keys] button:focus").count()
+    assert p.locator(CHOICES).evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    assert all(b.bounding_box()["height"] >= 44 for b in keys.all())
+    p.after_key = lambda data: data.update(keys=dict(id=Q2, text=screen.replace("◉ Red  ○", "○ Red  ◉")))
+    keys.nth(1).click()
+    p.wait_for_selector("[data-choice-waiting]:has-text('◉ Blue')")
+    p.wait_for_selector("[data-terminal-keys] button:enabled")
+    p.after_key = lambda data: (data.pop("keys"), data.pop("waiting"))
+    keys.nth(2).click()
+    p.locator("[data-terminal-keys]").wait_for(state="hidden")
+    assert p.actions == [(CLAUDE, "terminal-key", dict(target="b"*24, screen=Q1, key="Down")),
+                         (CLAUDE, "terminal-key", dict(target="b"*24, screen=Q2, key="Enter"))]

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -58,6 +58,39 @@ class Pick(BaseModel):
     target: str = Field(pattern=r"^[a-f0-9]{24}$")
     prompt: str = Field(pattern=r"^[a-f0-9]{24}$")
     pick: Annotated[int, Field(strict=True, ge=1, le=9)]
+
+
+class Key(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str = Field(pattern=r"^[a-f0-9]{24}$")
+    screen: str = Field(pattern=r"^[a-f0-9]{24}$")
+    key: Literal["Up", "Down", "Enter", "Escape"]
+
+
+# Clocks and spinners run while the dialog itself stands still.
+_MOVING = re.compile(r"\b\d+(?::\d\d)+\b|\b\d+(?:\.\d+)?\s?(?:ms|s|m|h)\b|[✻✽✶✳✢⠀-⣿]")
+
+
+def screen_id(target, text):
+    from . import turns
+    return turns._hash(target, " ".join(_MOVING.sub("", text).split()))
+
+
+def press_key(name, req, state):
+    """One key for a dialog nothing here can read, on the screen the person saw."""
+    from . import cli_controls as cli, session_models
+    from .answer_source import AnswerError
+
+    pane = cli.locate(name)
+    if pane.snapshot()["target"] != req.target:
+        raise AnswerError(409, cli.STALE)
+    screen = cli.plain(pane.check())
+    # With the input box back, Enter would submit whatever is typed there.
+    if cli._composer(pane.agent, screen) or screen_id(req.target, session_models._waiting_text(screen)) != req.screen:
+        raise AnswerError(409, "터미널 화면이 바뀌었습니다. 새 화면을 확인하고 다시 누르세요.")
+    cli.press(pane.pane, req.key)
+    changed = pane.wait(lambda now: now != screen)
+    return {"status": "pressed" if changed else "unchanged"}
 
 
 def _options(rows):
@@ -160,14 +193,18 @@ def _stamp(info, prompt):
 
 
 def choose(name, req, state):
-    from . import cli_controls as cli, codex_approval
+    from . import claude_permission, cli_controls as cli, codex_approval
     from .answer_source import AnswerError
 
     pane = cli.locate(name)
     info = pane.snapshot()
     if info["target"] != req.target:
         raise AnswerError(409, cli.STALE)
-    prompt = parse(pane.agent, cli.plain(pane.check()))
+    screen = cli.plain(pane.check())
+    prompt = parse(pane.agent, screen)
+    reported = claude_permission.join(info, pane, screen)
+    if reported and not prompt:
+        return claude_permission.answer(name, req, reported)
     if not prompt or not any(n == req.pick and not _TYPED.match(label) for n, label in prompt.options):
         raise AnswerError(409, codex_approval.EXPIRED)
     used = codex_approval.consume(name, req.prompt, _stamp(info, prompt))

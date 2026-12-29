@@ -28,6 +28,7 @@ def board(monkeypatch):
     with open_board(theme='dark') as p:
         p.set_default_timeout(3000)
         p.hits, p.questions, p.held = [], [], []
+        p.copy = 0
         p.levels = {
             'codex': {'': ['low', 'high'], 'gpt-test': ['low', 'high', 'persistent']},
             'claude': {'': ['low', 'high'], 'sonnet': ['low', 'high'], 'opus': ['low', 'high', 'max']},
@@ -54,7 +55,7 @@ def board(monkeypatch):
             turns = p.turns if name == 'codex_alpha' else [turn('other', '다른 세션')]
             if target.path.endswith('/turns'):
                 return r.fulfill(json={'turns': turns, 'revision': 'r1', 'model_efforts':p.levels,
-                                       'question_session':p.question_session.get(name),
+                                       'question_session':p.question_session.get(name), 'session_question':p.copy, 'session_question_codex':bool(p.copy),
                                        'effort_timeouts': {'max':600, 'persistent':600},
                                        'models': {'codex': ['gpt-test'], 'claude': ['sonnet', 'opus']}})
             uid = target.path.split('/')[-1]

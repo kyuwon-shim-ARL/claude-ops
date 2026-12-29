@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import os
 import re
 import threading
@@ -507,6 +508,79 @@ def _load(name, uid=None, *, snapshot_only=False, live=False, selection=None, so
             return listing
     except OSError as exc:
         raise AnswerError(404, "세션 기록을 읽을 수 없습니다.") from exc
+
+
+def _row(data, kind, end=None):
+    """(start, row) of the last record of this kind. Quotes inside text are escaped,
+    so only a record's own type can match. Conversations reach hundreds of MB."""
+    end = len(data) if end is None else end
+    while (at := data.rfind(b'"type":"' + kind + b'"', 0, end)) >= 0:
+        start = data.rfind(b"\n", 0, at) + 1
+        stop = data.find(b"\n", at)
+        try:
+            row = json.loads(data[start:stop]) if stop > 0 else {}
+        except ValueError:
+            row = {}
+        if row.get("type") == kind.decode():
+            return start, row
+        end = at
+    return -1, {}
+
+
+def _codex_origin(path):
+    with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        first = data.find(b"\n") + 1
+        meta = json.loads(data[:first])["payload"]
+        now = _row(data, b"turn_context")[1].get("payload") or {}
+        # A compaction holds everything Codex still knows from before it.
+        start = max(_row(data, b"compacted")[0], first)
+        # A record still being written ends without a newline.
+        record = data[:first] + data[start:data.rfind(b"\n") + 1]
+    model = now.get("model") or ""
+    return {"session": meta["id"], "cwd": now.get("cwd") or meta.get("cwd") or "",
+            "model": model if re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,80}", model) else "",
+            "file": os.path.basename(path), "record": record}
+
+
+def origin(name, provider="claude"):
+    """What a copy of this conversation needs: its id, folder and exact model."""
+    if not name.startswith(provider + "_"):
+        raise AnswerError(422, "대화 이어받기는 세션과 같은 AI로 물을 때만 사용할 수 있습니다.")
+    path, _ = _source(name)
+    if provider == "codex":
+        try:
+            found = _codex_origin(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise AnswerError(409, "이 세션의 대화 기록을 읽지 못했습니다. ‘대화 이어서’를 끄고 물어보세요.") from exc
+        if not os.path.isdir(found["cwd"]):
+            raise AnswerError(409, "이 세션의 작업 폴더를 찾지 못했습니다. ‘대화 이어서’를 끄고 물어보세요.")
+        return found
+    found = {"session": os.path.splitext(os.path.basename(path))[0], "cwd": "", "model": ""}
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - 4 * 1024 * 1024))
+        for line in reversed(fh.read().splitlines()):
+            if found["cwd"] and found["model"]:
+                break
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("isSidechain"):
+                continue
+            message = row.get("message") if isinstance(row.get("message"), dict) else {}
+            model = message.get("model")
+            if not found["model"] and isinstance(model, str) and re.fullmatch(r"claude-[a-z0-9.-]+(?:\[1m\])?", model):
+                found["model"] = model
+                used = message.get("usage") or {}
+                size = sum(used.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                # The record drops this suffix. Without it a long conversation would not fit.
+                if size > 180_000 and not model.endswith("]"):
+                    found["model"] += "[1m]"
+            if not found["cwd"] and isinstance(row.get("cwd"), str):
+                found["cwd"] = row["cwd"]
+    if not os.path.isdir(found["cwd"]):
+        raise AnswerError(409, "이 세션의 작업 폴더를 찾지 못했습니다. ‘대화 이어서’를 끄고 물어보세요.")
+    return found
 
 
 def snapshot(name):

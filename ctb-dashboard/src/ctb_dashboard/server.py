@@ -51,6 +51,8 @@ from . import question_context as _question_context
 from . import question_handoff as _question_handoff
 from . import session_models as _session_models
 from . import claude_menu as _claude_menu, claude_picker as _claude_picker, terminal_prompt as _terminal_prompt
+from . import claude_permission as _claude_permission
+from . import cli_controls as _cli_controls
 from . import codex_approval as _codex_approval
 from . import codex_menu as _codex_menu
 from . import session_choices as _session_choices
@@ -1055,6 +1057,30 @@ def _push_questions(session_list: list) -> None:
         logger.warning("Question push failed: %s", e)
 
 
+def _permission_requests(names) -> dict:
+    """{session: request} for Claude sessions whose own hook says they wait."""
+    waiting = _claude_permission.records()
+    if not waiting:
+        return {}
+    panes, found = {r["pane"] for r in waiting}, {}
+    for name in names:
+        if agent_of(name) != "claude":
+            continue
+        try:
+            pane = _cli_controls.locate(name)
+            if pane.pane not in panes:
+                continue
+            # Only the visible pane. History would show settled requests too.
+            screen = _cli_controls.plain(_cli_controls.capture(pane.pane))
+        except _answer_source.AnswerError:
+            continue
+        record = _claude_permission.current(pane.pane, pane.pid, screen,
+                                            not _cli_controls._composer("claude", screen), waiting)
+        if record:
+            found[name] = record
+    return found
+
+
 def _waiting_request(name: str) -> tuple | None:
     """(id, summary) of what a waiting session asks, None if nobody was asked.
 
@@ -1222,9 +1248,12 @@ def _poll_sessions() -> Dict[str, Any]:
     results = [probed[name] if name in probed else _shell_placeholder(name)
                for name in sessions]
 
+    reported = _permission_requests(probeable)
     session_list = []
     for (name, state_val, path, context_percent, last_prompt, work_context,
          pending_count, working_since, progress, last_reply, recap, state_source) in results:
+        if name in reported and state_val != SessionState.WAITING_INPUT.value:
+            state_val, state_source = SessionState.WAITING_INPUT.value, "hook"
         ctx_from_file = by_tmux.get(name)
         context_percent = ctx_from_file if ctx_from_file is not None else context_percent
         # Only update timestamp when state actually changes
@@ -1299,6 +1328,10 @@ def _poll_sessions() -> Dict[str, Any]:
             entry["plan"] = plan
         if state_val == SessionState.WAITING_INPUT.value and name not in shell_names:
             request = _waiting_request(name)
+            if name in reported and request and request[0] == "other":
+                record = reported[name]
+                request = record["id"], _claude_permission.title(record) + "\n" + _one_line(
+                    _claude_permission.text(record), 200)
             if request:
                 entry["waiting_id"], entry["waiting_text"] = request
         session_list.append(entry)
@@ -2783,6 +2816,11 @@ async def pick_terminal_option(name: str, body: _terminal_prompt.Pick, request: 
     return await _session_action(name, request, "terminal_choice", _terminal_prompt.choose, body)
 
 
+@app.post("/api/sessions/{name}/terminal-key", dependencies=[Depends(require_control_token)])
+async def press_terminal_key(name: str, body: _terminal_prompt.Key, request: Request):
+    return await _session_action(name, request, "terminal_key", _terminal_prompt.press_key, body)
+
+
 @app.post("/api/sessions/{name}/handoff", dependencies=[Depends(require_control_token)])
 async def handoff_questions(name: str, body: _question_handoff.Handoff, request: Request):
     return await _session_action(name, request, "handoff", _question_handoff.send, body)
@@ -2903,7 +2941,8 @@ def _answer_question(name, uid, body):
         if body.purpose != "question" or body.history:
             raise _answer_source.AnswerError(422, "문답 본문 대신 선택한 원문 번호를 사용하세요.")
         _questions.validate(body)
-        result = _question_context.run(_STATE_DIR, name, uid, body, _questions.generate)
+        result = _question_context.run(_STATE_DIR, name, uid, body,
+                                       lambda req, data: _questions.generate(req, data, name))
         return _with_result_files(name, result)
     # Finish persisting in the same worker, even if the client navigates away.
     result = _questions.ask(name, uid, body)

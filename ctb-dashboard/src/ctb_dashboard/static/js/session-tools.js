@@ -364,6 +364,7 @@
       for (const button of promptOptions.children) {
         button.disabled = !!sending || submittedPrompt === data?.prompt?.id;
       }
+      for (const button of keys.children) button.disabled = !!sending || !data?.keys;
       if (data?.menu?.id) {
         const selected = menuOptions.querySelector(':checked');
         menuPick.textContent = data.menu.kind === 'model' && data.provider === 'codex' ? '추론 강도 선택'
@@ -427,11 +428,20 @@
     }
     // A prompt no other part of this panel can describe.
     const waitingText = () => typeof data?.waiting === 'string';
-    const promptOptions = get('[data-prompt-options]');
+    const promptOptions = get('[data-prompt-options]'), keys = get('[data-terminal-keys]');
+    // For a dialog nothing here can read. Each press counts only for the
+    // screen above it, so a dialog that changed meanwhile gets nothing.
+    for (const button of keys.children) {
+      button.onclick = () => {
+        if (button.disabled || sending || !data?.keys) return;
+        action('terminal-key', {screen:data.keys.id, key:button.dataset.key}, choiceMessage);
+      };
+    }
     function drawPrompt() {
       const prompt = data?.prompt, id = prompt?.id || '';
       const preview = get('[data-choice-waiting]');
-      const text = prompt?.text || data?.waiting || '';
+      const text = prompt?.text || data?.keys?.text || data?.waiting || '';
+      keys.hidden = !data?.keys || !!id;
       preview.hidden = !text;
       if (preview.textContent !== text) preview.textContent = text;
       get('[data-prompt-partial]').hidden = !prompt?.partial;
@@ -478,7 +488,8 @@
         : !data ? '질문을 확인하고 있습니다.' : count ? '표시 중인 질문이 없습니다.'
         : data.choice_notice ? data.choice_notice
         : data.provider === 'codex' && (data.terminal_questions ?? queued) ? 'Codex에 대기 중인 질문이 있습니다. 전체 보기에서 확인하세요.'
-        : data.prompt ? (data.prompt.id ? '진행할 항목을 선택하세요.' : '이미 선택을 보냈습니다. 반영되지 않으면 전체 보기에서 확인하세요.')
+        : data.prompt ? (data.prompt.id ? '진행할 항목을 선택하세요.' : '이미 선택을 보냈습니다. 반영되지 않으면 아래 화면에서 확인하세요.')
+        : data.keys ? '아래 화면을 보고 키로 답하세요. 누를 때마다 화면이 갱신됩니다.'
         : waitingText() || status === 'waiting' ? '터미널에서 입력을 기다립니다. 전체 보기에서 내용을 확인하세요.'
         : '지금 답할 질문이 없습니다.';
       const key = JSON.stringify([dialogTitle, ...available.map(q => q.id)]);
@@ -758,7 +769,7 @@
       loading = null;
       clearTimeout(timer);
       modelState();
-      message(where, body.approval ? '승인 요청 처리 중…' : body.prompt ? '선택 보내는 중…' : body.answers ? '답변 보내는 중…'
+      message(where, body.approval ? '승인 요청 처리 중…' : body.prompt ? '선택 보내는 중…' : body.key ? '키 보내는 중…' : body.answers ? '답변 보내는 중…'
         : body.menu ? '선택 확인 중…' : '모델 변경 확인 중…');
       drawButtons();
       try {
@@ -773,6 +784,8 @@
         } else if (result.status === 'chosen') {
           text = '선택을 보냈습니다.';
           data.prompt = null;
+        } else if (body.key) {
+          text = result.status === 'pressed' ? '' : '키를 보냈지만 화면이 바뀌지 않았습니다.';
         } else if (result.status === 'sent') {
           body.answers.forEach(q => sent.add(q.id));
           text = '답변 '+body.answers.length+'개를 '+session+'에 보냈습니다.';

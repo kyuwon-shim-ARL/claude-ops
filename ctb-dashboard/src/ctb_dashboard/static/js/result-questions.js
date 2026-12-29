@@ -15,7 +15,7 @@
     const review = get('[data-review-change]');
     const archive = get('[data-clear-chat]'), recover = get('[data-restore-chat]');
     const count = get('[data-chat-count]'), download = get('[data-export-chat]');
-    const transfer = get('[data-handoff]');
+    const transfer = get('[data-handoff]'), resume = get('[data-resume]');
     transfer.hidden = !handoff;
     const status = get('[data-ask-status]'), scope = get('[data-scope]'), material = get('[data-material]');
     const title = agent => agent === 'codex' ? 'Codex' : 'Claude';
@@ -41,6 +41,7 @@
       const value = saved(c);
       value.provider = c.follow ? '' : c.provider;
       if (!c.follow) value[c.provider] = {model:c.model, effort:c.effort};
+      value.light = c.light;
       memory.set(c.preference, value);
       try { localStorage.setItem(c.preference, JSON.stringify(value)); } catch (_) {}
     }
@@ -60,7 +61,10 @@
     function waiting() {
       return active.follow && main.name === active.name && main.loading;
     }
+    // Ask in a read-only copy of the session's own conversation, or only about this result.
+    const copies = c => !!available.copy && c.provider === providerOf(c) && (c.provider === 'claude' || available.copyCodex);
     function restoreModel(c) {
+      c.light = saved(c).light === true;
       if (c.draft || c.interrupted || c.pending) return;
       const value = saved(c);
       c.follow = !['codex','claude'].includes(value.provider);
@@ -189,7 +193,7 @@
       send.textContent = active.pending ? '답변 대기 중' : '질문 보내기';
       providers.forEach(b => { b.disabled = !!active.pending; });
       followModel.disabled = model.disabled = effort.disabled = !!active.pending;
-      archive.disabled = recover.disabled = download.disabled = include.disabled = transfer.disabled =
+      archive.disabled = recover.disabled = download.disabled = include.disabled = transfer.disabled = resume.disabled =
         !!active.pending || !!active.loading || !detail;
       const unsaved = active.items.some(pair => pair.saved === false);
       if (unsaved) archive.disabled = true;
@@ -234,13 +238,20 @@
       if (!levels.includes(active.effort)) active.effort = '';
       effort.value = active.effort;
       const n = Math.min(3, active.items.length);
-      get('.rd-send-tools').hidden = !n && !available.context;
+      const copy = copies(active);
+      get('.rd-send-tools').hidden = !n && !available.context && !copy;
+      resume.parentNode.hidden = !copy;
+      resume.checked = !active.light;
+      include.parentNode.hidden = !n && !available.context;
       transfer.hidden = !n || !handoff;
       include.checked = active.include;
       get('.rd-send-tools label span').textContent = available.context ? '문답 포함' : '최근 문답 ' + n + '개 포함';
       context.activate(active, turn.version, available.context, available.stopped?.includes(active.provider) || false);
       const timeout = available.timeouts[active.effort];
-      get('[data-ask-hint]').textContent = active.follow && !active.model
+      get('[data-ask-hint]').textContent = copy && !active.light && !waiting()
+        ? '세션의 대화를 복사해 이어서 묻습니다. 파일은 읽기만 하며 본 작업에는 전송되지 않습니다. 최대 ' +
+          Math.max(timeout || 0, available.copy) / 60 + '분'
+        : active.follow && !active.model
         ? (waiting() ? '메인 세션의 모델을 확인하고 있습니다.' : '메인 모델을 확인할 수 없어 기본 모델을 사용합니다.')
         : timeout
         ? title(active.provider) + ' · 본 작업과 별개로 답변 한 건을 받습니다. 최대 ' + timeout / 60 + '분'
@@ -562,6 +573,10 @@
     }; });
     model.onchange = () => { active.model = model.value; changedSettings(); };
     effort.onchange = () => { active.effort = effort.value; changedSettings(); };
+    resume.onchange = () => {
+      active.light = !resume.checked;
+      changedSettings(active.follow);
+    };
     include.onchange = () => {
       if (available.context) context.toggle(active, include.checked);
       else { active.include = include.checked; preview(); }
@@ -605,6 +620,7 @@
                        excerpt:active.excerpt, history:dispatch ? [] : history(), question};
       if (dispatch) payload.context = dispatch;
       if (active.effort) payload.effort = active.effort;
+      if (copies(active) && !active.light) payload.mode = 'session';
       active.pending = question;
       active.interrupted = {last:active.summary?.last || 0, id:dispatch?.send_id};
       saveDraft(active);

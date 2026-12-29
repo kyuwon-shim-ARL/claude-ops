@@ -197,7 +197,7 @@ def test_t14_generation_blocks_old_previews_and_late_answers(thread, monkeypatch
     thread.seed(2, excerpt="")
     waiting, finish = Event(), Event()
 
-    def slow(req, data):
+    def slow(req, data, origin=None):
         waiting.set()
         assert finish.wait(8)
         return "늦은 답"
@@ -226,7 +226,7 @@ def test_t15_double_send_claims_once_and_status_by_id(thread, monkeypatch):
     calls = []
     entered, finish = Event(), Event()
 
-    def slow(req, data):
+    def slow(req, data, origin=None):
         calls.append(data)
         entered.set()
         assert finish.wait(6)
@@ -297,7 +297,7 @@ def test_t08_t09_t10_only_current_result_appears_even_if_pane_is_reused(thread):
 
 def test_t11_t12_sent_spans_resolve_after_reindex_but_never_retarget(thread, monkeypatch):
     first = thread.seed()[0]
-    monkeypatch.setattr(questions, "_run", lambda req, data: "출처 확인 [S1] [S5] [S999]")
+    monkeypatch.setattr(questions, "_run", lambda req, data, origin=None: "출처 확인 [S1] [S5] [S999]")
     opts = {"pins": [{"id": first, "start": 0, "end": 1}]}
     out = thread.send(**opts).json()
     assert out["sources"][-1]["id"] == "S5"
@@ -394,7 +394,7 @@ def test_t24_stopping_one_provider_blocks_even_a_prepared_send_but_preserves_sou
     prepared = thread.message(extend=True)
     monkeypatch.setenv("CTB_QUESTION_CONTEXT_DISABLED", "claude")
     attempts = []
-    monkeypatch.setattr(questions, "_run", lambda req, data: attempts.append(data) or "ok")
+    monkeypatch.setattr(questions, "_run", lambda req, data, origin=None: attempts.append(data) or "ok")
     assert thread.client.get(BASE).json()["context_stopped"] == ["claude"]
     assert thread.send(prepared).status_code == 409 and not attempts
     uri = thread.url + "/context/source/" + str(answer["id"]) + "/S1"

@@ -37,6 +37,7 @@ def test_browser_and_private_api_round_trip_after_reloading_and_reindexing(board
     show(p, name=name)
     p.wait_for_selector(READER + ' .rd-prose')
     p.keyboard.press('Control+/')
+    p.uncheck('[data-resume]')   # this record has no real conversation to copy
     p.select_option('[data-model]', 'opus')
     p.select_option('[data-effort]', 'max')
     p.fill(box, '검토한 수치에 대해 더 설명해 줘')

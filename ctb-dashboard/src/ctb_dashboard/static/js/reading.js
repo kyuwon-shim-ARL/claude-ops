@@ -1058,7 +1058,8 @@
         options.body = JSON.stringify(body);
       }
       // Allow the server's question deadline plus time to deliver the response.
-      const wait = body && path.endsWith('/question') ? (models.timeouts?.[body.effort] || 120) : 0;
+      const wait = body && path.endsWith('/question') ? Math.max(models.timeouts?.[body.effort] || 120,
+                                                                body.mode === 'session' ? models.copy : 0) : 0;
       const timeout = setTimeout(() => job.abort(), (wait + 15) * 1000);
       try {
         const response = await fetch(url, options);
@@ -1080,7 +1081,8 @@
     function apply(data) {
       if (!Array.isArray(data.turns)) throw new Error('요청 기록을 읽을 수 없습니다.');
       models = {session:data.question_session, context:data.question_context, stopped:data.context_stopped || [],
-                names:data.models || {}, efforts:data.model_efforts || {}, timeouts:data.effort_timeouts || {}};
+                names:data.models || {}, efforts:data.model_efforts || {}, timeouts:data.effort_timeouts || {},
+                copy:data.session_question || 0, copyCodex:!!data.session_question_codex};
       revision = data.revision;
       limited = data.truncated;
       if (!data.turns.length) {

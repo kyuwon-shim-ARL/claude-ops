@@ -178,6 +178,8 @@
 #ctb-choices [data-approval-actions] { display:contents; }
 #ctb-choices [data-prompt-options]:not([hidden]) { display:grid; gap:8px; margin:10px 0; }
 #ctb-choices [data-prompt-options] button { min-height:44px; padding:9px 12px; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+#ctb-choices [data-terminal-keys]:not([hidden]) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:10px 0; }
+#ctb-choices [data-terminal-keys] button { min-height:44px; padding-inline:4px; }
 /* The answer buttons sit under this and must stay on screen. */
 #ctb-choices [data-choice-waiting]:not([hidden]) { max-height:min(38vh,340px); overflow:auto; overscroll-behavior:contain; }
 #ctb-choices :is([data-prompt-partial],[data-prompt-deadline]) { color:var(--con-warn); font-size:13px; }

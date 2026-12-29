@@ -43,7 +43,7 @@ def side(board, chat, monkeypatch):  # noqa: F811
         )
         return store.record(server._STATE_DIR, SESSION, turn["id"], req, answer or f"{i}번 답변")["id"]
 
-    def model(req, data):
+    def model(req, data, origin=None):
         p.models_called.append(data)
         return f"검토 {len(p.models_called)} [S1] [S2] [S999]"
 
@@ -70,6 +70,7 @@ def side(board, chat, monkeypatch):  # noqa: F811
         route.fulfill(status=response.status_code, json=response.json())
 
     monkeypatch.setattr(questions, "_run", model)
+    monkeypatch.setattr(questions.turns, "origin", lambda name, provider: {"session": "s", "cwd": "/", "model": ""})
     p.route("**/api/sessions/*/turns**", api)
     p.seed = seed
     yield p
