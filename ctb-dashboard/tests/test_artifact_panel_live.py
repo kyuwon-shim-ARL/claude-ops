@@ -1297,7 +1297,6 @@ def test_stale_answer_link_reloads_metadata_then_waits_for_new_click(board, down
     p.route("**/artifacts/replacement**", file)
     show(p, width=390)
     p.fill(".con-input", "초안")
-    p.click("[data-jump-answer]")
     attr = "download" if download else "open"
     p.click(f'[data-{attr}-artifact="first"]')
     p.click("[data-reload-answer-files]")

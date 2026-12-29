@@ -64,6 +64,8 @@
     };
     return [info, note];
   }
+  // Claude Code wraps a paste in these lines. They are not the person's words.
+  const PASTE_MARK = /^<\/?pasted_content(?: id="[\w-]*")?>(?:\n|$)/gm;
   function renderProse(data, sidebar) {
     // The server sanitizes Markdown. Keep external navigation explicit and
     // never let a relative link target this dashboard.
@@ -149,6 +151,11 @@
     jumpAnswer.setAttribute('aria-controls', 'ctb-final');
     jumpAnswer.hidden = true;
     const jumpQuestion = get('[data-jump-question]');
+    const fold = el('button', '', 'rd-jump');
+    fold.type = 'button';
+    fold.dataset.foldRequest = '';
+    fold.hidden = true;
+    const unfolded = new Set();  // requests opened in this tab
     const navigation = get('.rd-bar');
     const prev = get('[data-read-prev]'), next = get('[data-read-next]'), latest = get('[data-read-latest]');
     const openRequests = get('[data-open-requests]'), openQuestions = get('[data-open-questions]');
@@ -670,8 +677,17 @@
       jumpFrame = 0;
       // Exclude the header so showing a button cannot change the threshold.
       const height = scroll.clientHeight;
-      const long = visibleAnswer() && !original.hidden && height && original.firstElementChild &&
+      // Only the full text says whether it needs folding. Nothing is painted in between.
+      original.classList.remove('rd-folded');
+      const tall = selected?.status === 'answered' && !original.hidden && height && original.firstElementChild &&
         original.clientHeight - original.firstElementChild.offsetHeight > Math.max(136, Math.min(268, height * .48));
+      const folded = !!tall && !unfolded.has(selected.id);
+      const long = tall && !folded && visibleAnswer();
+      original.classList.toggle('rd-folded', folded);
+      fold.hidden = !tall;
+      fold.textContent = folded ? '펼치기 ▾' : '접기 ▴';
+      fold.title = folded ? '요청 전체 보기' : '요청을 몇 줄만 보기';
+      fold.setAttribute('aria-expanded', String(!folded));
       jumpAnswer.hidden = jumpQuestion.hidden = !long;
       // Even a one-line answer should reach the top of the reader.
       answerHeading.parentElement.style.minHeight = long ? Math.max(0, height - 24) + 'px' : '';
@@ -679,6 +695,11 @@
     const jumpSize = new ResizeObserver(updateJumps);
     jumpSize.observe(original);
     jumpSize.observe(scroll);
+    fold.onclick = () => {
+      if (!unfolded.delete(selected.id)) unfolded.add(selected.id);
+      scroll.scrollTop = 0;
+      updateJumps();
+    };
     jumpAnswer.onclick = () => {
       scroll.scrollTop += answerHeading.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
       jumpQuestion.focus({preventScroll:true});
@@ -775,6 +796,8 @@
       if (loading) loading.abort();
       answerHeading.hidden = true;
       original.replaceChildren();
+      original.classList.remove('rd-folded');
+      original.style.setProperty('--rd-lines', {1:3, 2:2}[turn.requests.length] || 1);
       const previous = el('details');
       if (turn.status === 'pending' && turn.requests.length > 1) {
         previous.append(el('summary', '앞선 요청 '+(turn.requests.length-1)+'개'));
@@ -782,10 +805,10 @@
       turn.requests.forEach((r,i) => {
         if (r.kind === 'followup') return;
         const older = turn.status === 'pending' && r !== last(turn.requests);
-        (older ? previous : original).append(label(i ? '추가 요청' : '내 요청 ' + turn.number, r.time), el('p', r.text));
+        (older ? previous : original).append(label(i ? '추가 요청' : '내 요청 ' + turn.number, r.time), el('p', r.text.replace(PASTE_MARK, '')));
       });
       if (previous.childElementCount) original.append(previous);
-      if (turn.status === 'answered' && !original.hidden) original.firstElementChild?.append(jumpAnswer);
+      if (turn.status === 'answered' && !original.hidden) original.firstElementChild?.append(jumpAnswer, fold);
       const note = {pending:'답변을 기다리고 있습니다. 도착하면 여기에 표시됩니다.',
         stopped:'작업이 중단되었습니다.', incomplete:'이 요청의 최종 답변을 확인하지 못했습니다.'};
       answers.replaceChildren(el('div', note[turn.status] || '답변을 불러오는 중…', 'rd-note'));

@@ -1109,6 +1109,7 @@ def test_long_request_jumps_between_question_and_answer_without_changing_turn(bo
     p.fill(".con-input", "보내지 않은 초안")
     down = p.locator(READER + " [data-jump-answer]")
     up = p.locator(READER + " [data-jump-question]")
+    p.click("[data-fold-request]")
     down.wait_for()
     assert "답변" in down.inner_text() and down.get_attribute("aria-controls") == "ctb-final"
     assert down.evaluate("""b => b.getBoundingClientRect().bottom < b.closest('.rd-scroll').getBoundingClientRect().bottom""")
@@ -1149,6 +1150,7 @@ def test_question_jump_updates_with_wrapping_and_when_a_pending_answer_arrives(b
     assert not down.is_visible()
     p.turns = [turn("wrap", text)]
     p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.click("[data-fold-request]")
     down.wait_for()
     p.set_viewport_size({"width": 1440, "height": 920})
     if p.is_visible(PANEL):
@@ -1159,6 +1161,58 @@ def test_question_jump_updates_with_wrapping_and_when_a_pending_answer_arrives(b
     down.click()
     assert p.locator("[data-jump-question]").is_visible()
     assert not p.ctb_keys
+
+
+def test_paste_markers_are_not_shown_as_part_of_the_request(board):
+    p = board
+    p.turns = [turn("paste", '<pasted_content id="fde2">\n첫 줄\n코드 <pasted_content> 설명\n</pasted_content id="fde2">')]
+    show(p)
+    assert p.locator("[data-original] p").inner_text().strip() == "첫 줄\n코드 <pasted_content> 설명"
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_a_long_request_is_folded_until_it_is_opened(board, width):
+    p = board
+    text = "\n".join(f"질문 {i} / 확인할 내용입니다." for i in range(60))
+    two = turn("two", "첫 요청", "answered", text)
+    p.turns = [turn("short", "짧은 질문"), turn("wait", text, "pending"), two, turn("long", text)]
+    show(p, width)
+    button, body = p.locator("[data-fold-request]"), p.locator("[data-original]")
+    button.wait_for()
+
+    def answer_top():
+        return p.locator("[data-final-heading]").evaluate(
+            "h => h.getBoundingClientRect().top - h.closest('.rd-scroll').getBoundingClientRect().top")
+
+    p.wait_for_selector("[data-final-heading]")
+    assert button.inner_text() == "펼치기 ▾" and button.get_attribute("aria-expanded") == "false"
+    assert answer_top() < 220 and "질문 0" in body.inner_text()
+    assert not p.is_visible("[data-jump-answer]")
+    button.press("Enter")
+    assert button.inner_text() == "접기 ▴" and answer_top() > 900
+    assert button.evaluate("b => b === document.activeElement")
+    p.locator(".rd-scroll").evaluate("e => e.scrollTop = 500")
+    p.wait_for_timeout(60)
+    assert button.evaluate("b => b.getBoundingClientRect().top >= b.closest('.rd-scroll').getBoundingClientRect().top")
+    p.click("[data-read-prev]")
+    p.wait_for_selector(READER + ':has-text("최종 결과 two")')
+    assert button.inner_text() == "펼치기 ▾" and answer_top() < 260
+    assert body.locator("p").count() == 2
+    p.click("[data-read-prev]")
+    p.wait_for_selector('[data-final]:has-text("답변을 기다리고")')
+    p.wait_for_timeout(60)
+    assert not button.is_visible() and body.evaluate("e => e.clientHeight") > 900
+    p.click("[data-read-prev]")
+    p.wait_for_selector(READER + ':has-text("최종 결과 short")')
+    p.wait_for_timeout(60)
+    assert not button.is_visible()
+    for _ in range(3):
+        p.click("[data-read-next]")
+    p.wait_for_selector(READER + ':has-text("최종 결과 long")')
+    p.wait_for_timeout(60)
+    assert button.inner_text() == "접기 ▴"
+    button.click()
+    assert answer_top() < 220 and not p.ctb_keys
 
 
 ANSWER = READER + ' .rd-prose'
