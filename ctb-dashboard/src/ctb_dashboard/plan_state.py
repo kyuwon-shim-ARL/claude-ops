@@ -96,12 +96,14 @@ def _judge(system: str, request: str, answer: str) -> bool | None:
     return words[-1] == "YES" if words else None
 
 
-def after(request: str, answer: str, before: str | None) -> str | None:
+def after(request: str, answer: str, before: str | None, decided: bool = False) -> str | None:
     """Where the plan stands once this turn has finished.
 
     READY: it waits for the go-ahead. PLANNING: asked for and not delivered
     yet, so the next answer may bring it. `before` is the same for the turn
-    before. Most turns are settled here without the model.
+    before. `decided`: the person answered a question or approved the plan
+    inside the turn, so an answer that is no plan reports the work itself.
+    Most turns are settled here without the model.
     """
     wanted = wants_plan(request)
     if (wanted or before) and _UNDER_REVIEW.search(answer[-260:]):
@@ -114,7 +116,7 @@ def after(request: str, answer: str, before: str | None) -> str | None:
         # Told to go ahead, or still talking about it. Only the second is unclear.
         return None if orders_work(request) or _judge(_IS_DONE, request, answer) else READY
     if wanted:
-        return PLANNING
+        return None if decided else PLANNING
     if orders_work(request):
         return None
     criteria = {"".join(m.split()) for m in _CRITERIA.findall(answer)}
@@ -260,7 +262,7 @@ class Watcher:
             for unit in units:
                 state, state_since = before, since
                 if unit["status"] == "answered":
-                    state = after(unit["request"], unit["answer"], before)
+                    state = after(unit["request"], unit["answer"], before, bool(unit["decided"]))
                     if state != READY:
                         state_since = None
                     elif before != READY or wants_plan(unit["request"]):

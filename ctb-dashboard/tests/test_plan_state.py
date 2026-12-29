@@ -203,6 +203,27 @@ def test_a_plan_approved_inside_its_own_turn_may_be_at_work(tmp_path, monkeypatc
     assert s.look() is None
 
 
+def test_a_plan_approved_and_carried_out_in_one_turn_leaves_no_tag(tmp_path, monkeypatch):
+    s = Session(tmp_path, monkeypatch)
+    s.ask(PLAN)
+    s.add({"timestamp": stamp(), "type": "assistant", "message": {"id": "q", "stop_reason": "tool_use", "content": [
+              {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {}}]}},
+          {"timestamp": stamp(), "type": "user", "message": {"content": [
+              {"type": "tool_result", "tool_use_id": "t1", "content": "A와 B 모두 진행"}]}})
+    model(monkeypatch, "NO")
+    s.answer("모두 만들어 반영했습니다. " * 30)
+    assert s.look() is None
+    s.ask("방금 답변은 왜 결과 보기에 안 나와?")
+    assert s.look() is None
+
+
+def test_a_question_settled_while_the_plan_is_under_review_keeps_the_tag(monkeypatch):
+    model(monkeypatch, "NO")
+    assert plans.after(PLAN, "범위를 정했습니다. 검토 결과가 오면 가져오겠습니다.", None, decided=True) == PLANNING
+    model(monkeypatch, "YES")
+    assert plans.after(PLAN, LONG, None, decided=True) == READY
+
+
 def test_a_restart_neither_judges_nor_reminds_again(tmp_path, monkeypatch):
     asked = model(monkeypatch, "YES")
     s = Session(tmp_path, monkeypatch)
