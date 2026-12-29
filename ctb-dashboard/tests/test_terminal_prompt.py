@@ -11,9 +11,9 @@ from test_session_models import A, API, C, CLAUDE, EMPTY, LIVE_MENU, _steps, con
 
 FIX = Path(__file__).parent / "fixtures/prompts"
 # Captured from Claude Code 2.1.354 and codex-cli 0.180.0.
-BASH, EDIT, FETCH, NARROW, X_COMMAND, X_EDIT = (
+BASH, EDIT, FETCH, NARROW, AGENT, X_COMMAND, X_EDIT = (
     (FIX / f"{n}.txt").read_text() for n in
-    ("claude_bash", "claude_edit", "claude_fetch", "claude_narrow", "codex_command", "codex_edit"))
+    ("claude_bash", "claude_edit", "claude_fetch", "claude_narrow", "claude_agent", "codex_command", "codex_edit"))
 GOAL = EMPTY.rstrip() + "\n" + "".join(" "*90 + row + "\n" for row in (
     "Resume paused goal?", "› 1. Resume goal   Mark it active", "  2. Leave paused  Keep it", "enter select · esc back"))
 TRUST = ("  Folder access\n  /home/demo\n  Trust this folder?\n› 1. Trust and continue\n"
@@ -48,6 +48,9 @@ def post(fake, body, name=A):
     (A, EDIT, "Do you want to make this edit to a.txt?", "1 +bye", ["Yes", "Yes, and switch", "No"]),
     (A, FETCH, "Do you want to allow Claude to fetch", "url: https://example.com/", ["Yes", "Yes, and don't", "No, and tell"]),
     (A, NARROW, "Do you want to proceed?", "touch zz.txt", ["Yes", "Yes, and don't", "Yes, and switch", "No"]),
+    (A, AGENT, "Do you want to proceed?", "rm -f screens/*", ["Yes", "No"]),
+    (A, AGENT.replace("twice to stop background agents · esc", "twice to stop\n background agents · esc"),
+     "Do you want to proceed?", "from the general-purpose agent", ["Yes", "No"]),
     (C, X_EDIT, "Would you like to make the following edits?", "px/a.txt", ["Yes, proceed", "Yes, and don't", "No, and tell"]),
     (C, GOAL, "", "Resume paused goal?", ["Resume goal", "Leave paused"]),
     (C, TRUST, "Folder access", "/home/demo", ["Trust and continue", "Back to"]),
@@ -78,6 +81,14 @@ def test_choose_moves_row_by_row_then_presses_enter_once(prompt, monkeypatch, na
     assert prompt.log == ["Down", "Down", "Enter"]
     assert post(prompt, body, name).status_code == 409 and prompt.log == ["Down", "Down", "Enter"]
     assert prompt.audit[-2][:2] == ("terminal_choice", name) and "touch" not in str(prompt.audit)
+
+
+@pytest.mark.parametrize("pick,keys", [(1, ["Enter"]), (2, ["Down", "Enter"])])
+def test_a_background_agents_request_is_answered(prompt, monkeypatch, pick, keys):
+    prompt.screen = AGENT
+    body = packet(prompt, pick)
+    _steps(prompt, monkeypatch, *[("Down", at(AGENT, 2))][:pick-1], ("Enter", CLAUDE))
+    assert post(prompt, body).json() == {"status": "chosen"} and prompt.log == keys
 
 
 def test_choose_first_row_and_move_up(prompt, monkeypatch):

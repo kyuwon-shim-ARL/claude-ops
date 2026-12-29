@@ -14,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 # Only hints where Enter picks the highlighted row once. A picker whose Enter
 # saves a default, toggles or submits a form has a different vocabulary.
+# Claude adds Ctrl shortcuts of its own beside them, in any wording ("ctrl+x
+# ctrl+k twice to stop background agents"). They say nothing about Enter.
 _HINTS = {
-    "claude": re.compile(r"(?:(?:tab to amend|enter to confirm|ctrl\+\S+(?: \S)? to [a-z ]+) · )+esc to cancel", re.I),
+    "claude": re.compile(r"(?:(?:tab to amend|enter to confirm|ctrl\+[^·]+) · )+esc to cancel", re.I),
     "codex": re.compile(r"Press enter to confirm or esc to cancel|enter (?:select|continue|confirm) · esc back(?: · \^c quit)?"),
 }
 _OPTION = re.compile(r"(\s*)([❯›]\s*)?([1-9])\.\s+(\S.*)")
