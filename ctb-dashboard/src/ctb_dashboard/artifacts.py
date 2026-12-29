@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
 from . import artifact_history as history
 from . import document_preview, turns, visualize
@@ -363,6 +364,7 @@ class Library:
         self.lock = threading.Lock()
         self.link_lock = threading.Lock()
         self.linked = {}
+        self.followed = {}
         self.logs = {}
         self.documents = {}
         self.items = {}
@@ -480,18 +482,81 @@ class Library:
                 self.linked.pop(next(iter(self.linked)))
         return files
 
+    def follow(self, uid: str, href: str, turn="", html="", *, scope=None):
+        """Open a link written inside an HTML or PDF preview.
+
+        A document can lead where an answer's link could, with one exception:
+        the home directory opens only below a home document's own folder.
+        """
+        base, item, _ = self._resolve(uid, "", turn, html, scope)
+        try:
+            url = urlsplit(href.removeprefix("run:"))
+            path = unquote(url.path, errors="strict")
+        except ValueError as exc:
+            raise AnswerError(404, "파일 주소나 인코딩을 확인하세요.") from exc
+        if item.format not in ("html", "pdf") or url.scheme not in ("", "file") or url.netloc or not path:
+            raise AnswerError(404, "이 링크는 대시보드에서 열 수 없습니다.")
+        if os.path.splitext(path)[1][1:].lower() not in _ANSWER_TYPES:
+            raise AnswerError(404, "이 파일 형식은 지원하지 않습니다.")
+        here = (base / item.path).parent
+        target = os.path.normpath(path if path.startswith("/") else here / path)
+        address = quote(target) + ("#" + url.fragment if url.fragment else "")
+        with self.link_lock:
+            earlier = None if turn else self.followed.get(uid)
+        # Keep the first document's folder, so a chapter can lead back to its index.
+        source = (address, earlier[1] if earlier else here if base == Path.home() else None)
+        issues = {}
+        linked = self._followed(source, issues)
+        if linked:
+            _, found, fragment, save = linked
+            with self.link_lock:
+                self.followed.pop(found.id, None)
+                self.followed[found.id] = source
+                while len(self.followed) > MAX_ITEMS:
+                    self.followed.pop(next(iter(self.followed)))
+            shown = {**found.public(), "fragment": fragment, "followed": True}
+            if base == Path.home():
+                shown.update(home=True, path="~/" + found.path)
+            return {**shown, "download": True} if save else shown
+        files = {} if issues else self.answer_links(f'<a href="{address}"></a>', issues=issues)
+        if address not in files:
+            raise AnswerError(404, issues.get(address, _NOT_FOUND))
+        return files[address]
+
+    def _followed(self, source, issues=None):
+        """Apply the answer-link rules again on every read of that file."""
+        address, folder = source
+        for _, base, item, fragment, save, _ in self._attachments({address: False}, "document", "document", issues):
+            if base == Path.home() and not (folder and (base / item.path).is_relative_to(folder)):
+                if issues is not None:
+                    issues[address] = "홈 자료는 저장된 최종 답변의 링크에서만 열 수 있습니다."
+                return None
+            item.id = _key(repr((self.root, "document", folder, base, item.path)))
+            return base, item, fragment, save
+        return None
+
     def _resolve(self, uid, revision, turn, html, scope, *, preview=False):
-        """Recheck the source answer and version on every page, sheet and download."""
+        """Recheck the source link and version on every page, sheet and download.
+
+        The last value says whether the attachment rules apply to the read.
+        """
         if not turn:
-            return self.root, self._item(uid)
+            with self.link_lock:
+                source = self.followed.get(uid)
+            if not source:
+                return self.root, self._item(uid), False
+            linked = self._followed(source)
+            if revision or not linked or (preview and linked[3]):
+                raise AnswerError(404, "파일을 이동하거나 삭제했을 수 있습니다. 링크를 다시 선택하세요.")
+            return linked[0], linked[1], True
         if not revision:
             for _, base, item, _, save, _ in self._attachments(_AnswerLinks(html).links, turn, scope):
                 if item.id == uid and not (preview and save):
-                    return base, item
+                    return base, item, True
         raise AnswerError(404, "파일이나 답변이 바뀌었을 수 있습니다. 답변을 새로 불러와 다시 선택하세요.")
 
     def download(self, uid: str, revision: str, turn="", html="", *, scope=None):
-        base, item = self._resolve(uid, revision, turn, html, scope)
+        base, item, attached = self._resolve(uid, revision, turn, html, scope)
         if not item.path:
             raise AnswerError(404, _NOT_FOUND)
         rel = Path(item.path)
@@ -499,7 +564,7 @@ class Library:
             data = history.read_revision(self.root, self.state_dir, _key(str(self.root / rel)),
                                          item.path, revision)
         else:
-            data = _read(base, rel, item.version, _download_limit(rel), attachment=bool(turn), download=True)
+            data = _read(base, rel, item.version, _download_limit(rel), attachment=attached, download=True)
         return rel.name, data
 
     def _tree_unchanged(self):
@@ -654,6 +719,8 @@ class Library:
             return item
 
     def versions(self, uid):
+        if uid in self.followed:
+            return {"versions": []}
         item = self._item(uid)
         if not item.path:
             return {"versions": []}
@@ -665,8 +732,8 @@ class Library:
         return {"versions": history.versions(self.root, self.state_dir, file_id, item.path, data)}
 
     def preview(self, uid: str, revision: str, page=1, sheet="", turn="", html="", *, scope=None):
-        """Return media type, content, snapshot status and PDF page count."""
-        base, item = self._resolve(uid, revision, turn, html, scope, preview=True)
+        """Return media type, content, snapshot status and a PDF's (page count, links)."""
+        base, item, attached = self._resolve(uid, revision, turn, html, scope, preview=True)
         if not item.path:
             if revision:
                 raise AnswerError(404, _NOT_FOUND)
@@ -675,11 +742,11 @@ class Library:
         if revision:
             data = history.read_revision(self.root, self.state_dir, file_id, item.path, revision)
         elif item.format == "pdf" and item.size > history.MAX_FILE:
-            with _checked_file(base, Path(item.path), item.version, history.MAX_PDF, attachment=bool(turn)) as fh:
+            with _checked_file(base, Path(item.path), item.version, history.MAX_PDF, attachment=attached) as fh:
                 media, content, pages = document_preview.render(fh, "pdf", page, "")
             return media, content, None, pages
         else:
-            data = _read(base, Path(item.path), item.version, attachment=bool(turn))
+            data = _read(base, Path(item.path), item.version, attachment=attached)
 
         fmt = item.format
         pages = 0
@@ -713,7 +780,7 @@ class Library:
                     content = table_preview(csv.reader(stream, delimiter="\t" if fmt == "tsv" else ","))
             except (UnicodeError, csv.Error) as exc:
                 raise AnswerError(422, "표를 읽을 수 없습니다. UTF-8 형식을 확인하세요.") from exc
-        saved = bool(turn or revision) or history.remember(self.state_dir, file_id, item.modified, data)
+        saved = bool(attached or revision) or history.remember(self.state_dir, file_id, item.modified, data)
         return media, content, saved, pages
 
 

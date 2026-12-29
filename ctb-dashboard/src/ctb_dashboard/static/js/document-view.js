@@ -138,7 +138,32 @@
     box.before(bar);
   }
 
-  function image(box, img, {pin, signal, position, total, navigate}) {
+  // The page is one picture. Its links are areas on top, as fractions of it.
+  function hotspots(img, links, open) {
+    const layer = document.createElement('div');
+    layer.className = 'ar-links';
+    for (const [x, y, width, height, target] of links) {
+      const label = typeof target === 'number' ? target + '쪽으로 이동' : target;
+      const spot = button('', label, 'pdf-link', () => open(target));
+      Object.assign(spot.style, {left:x*100+'%', top:y*100+'%', width:width*100+'%', height:height*100+'%'});
+      layer.append(spot);
+    }
+    img.after(layer);
+    return {
+      place() {
+        for (const [side, value] of [['left', img.offsetLeft], ['top', img.offsetTop],
+          ['width', img.offsetWidth], ['height', img.offsetHeight]]) layer.style[side] = value + 'px';
+      },
+      at(x, y) {
+        return [...layer.children].find(spot => {
+          const r = spot.getBoundingClientRect();
+          return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+        });
+      },
+    };
+  }
+
+  function image(box, img, {pin, signal, position, total, navigate, links = [], openLink}) {
     const page = position.page || 1;
     const bar = document.createElement('div');
     bar.className = 'ar-document-tools';
@@ -153,6 +178,7 @@
     box.append(stage);
     box.classList.add('ar-image');
     box.before(bar);
+    const spots = links.length ? hotspots(img, links, openLink) : null;
     let scale = 1, fit = 1, width = 1, fitted = true, expanded = false;
     const pointers = new Map();
     const value = document.createElement('span');
@@ -178,6 +204,7 @@
       img.classList.toggle('ar-zoom', !fitted);
       img.style.width = img.naturalWidth * scale + 'px';
       img.style.height = img.naturalHeight * scale + 'px';
+      spots?.place();
       value.textContent = Math.round(scale*100) + '%';
       disable(minus, scale <= low, box);
       disable(plus, scale >= high, box);
@@ -274,6 +301,8 @@
       endSwipe();
       if (step) navigate({page:page+step}, 'viewport');
       if (moved) return;
+      const spot = spots?.at(e.clientX, e.clientY);
+      if (spot) return spot.click();
       zoom(fitted ? fit*2 : 'fit', e.clientX, e.clientY);
     };
     box.onpointercancel = box.onlostpointercapture = e => { if (pointers.delete(e.pointerId)) endSwipe(); };

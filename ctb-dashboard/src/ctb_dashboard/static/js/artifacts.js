@@ -143,6 +143,8 @@
     // Pages around the open one, only for the PDF on screen. In memory only.
     let warming, pdfPages = new Map();
     let location = {}, otherLocation = {}, linked, attachments = [], viewer;
+    // Documents left through a link inside them, with the place to return to.
+    let trail = [];
     // The library keeps its own selection underneath either conversation.
     // Back returns to that selection. Closing the panel returns to the console.
     let library = 'artifacts', mode = library, activeView, opener, autoChoices = false;
@@ -392,6 +394,7 @@
       for (const job of downloads) job.abort();
       downloads.clear();
       linked = null;
+      trail = [];
       attachments = [];
       if (versions) versions.abort();
       clearPreview();
@@ -493,7 +496,8 @@
     function answerFiles(files) {
       const current = Object.values(files || {});
       const docs = current.filter(x => x.checkout && x.turn && !x.download);
-      const stale = item => item?.turn && !current.some(x => x.id === item.id);
+      // A document reached through an answer's file leaves with that file.
+      const stale = item => (item?.turn || item?.owner) && !current.some(x => x.id === (item.owner || item.id));
       for (const job of downloads) if (stale(job.item)) job.abort();
       if (!attachments.length && !docs.length && !stale(linked) && !stale(selected) && !stale(partner)) return;
       attachments = [...new Map(docs.map(x => [x.id, x])).values()];
@@ -501,6 +505,7 @@
       if (stale(selected) || stale(partner)) {
         clearPreview();
         selected = partner = null;
+        trail = [];
         comparing = false;
         revision = '';
         list.replaceChildren();
@@ -516,18 +521,72 @@
       if (open && mode === 'artifacts') focusPanel();
       else start('artifacts');
       if (!panel.contains(source)) opener = source;
+      visit(item);
+    }
+    function visit(item, position = place(item), from = []) {
       search.value = '';
       kind = 'all';
       count = BATCH;
       linked = item;
+      choose(items.find(x => x.id === item.id) || item, false, false, position, from);
+      applyFilters();
+      const row = list.querySelector('[aria-current=true]');
+      if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    }
+    function place(item) {
       const fragment = item.fragment || '';
       const position = {fragment};
       const page = /^page=(\d{1,6})\b/i.exec(fragment);
       if (item.format === 'pdf' && page) position.page = Number(page[1]) || 1;
-      choose(items.find(x => x.id === item.id) || item, false, false, position);
-      applyFilters();
-      const row = list.querySelector('[aria-current=true]');
-      if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      return position;
+    }
+
+    // A link inside a document. Its script can change the address, so an
+    // outside address is only shown until the person chooses to open it.
+    async function followLink(job, box, item, {href, name:filename, top}) {
+      if (painting !== job) return;
+      const area = box.parentNode;
+      area.querySelector('[data-link-note]')?.remove();
+      const status = node('div', '', 'ar-note');
+      status.dataset.linkNote = '';
+      status.setAttribute('role', 'status');
+      const show = (...content) => { status.replaceChildren(...content); area.append(status); };
+      if (/^(?:https?:)?\/\//i.test(href)) {
+        const outside = node('a', '새 탭에서 열기');
+        outside.href = href.startsWith('//') ? 'https:' + href : href;
+        outside.target = '_blank';
+        outside.rel = 'noopener noreferrer';
+        return show(node('bdi', outside.href), ' ', outside);
+      }
+      if (/^data:/i.test(href)) {
+        try {
+          const blob = await (await fetch(href)).blob();
+          return saveBlob(blob, filename || '첨부.' + (blob.type.split('/')[1] || 'bin').replace(/\W.*/, ''));
+        } catch (_) { return show('문서에 포함된 파일을 읽지 못했습니다.'); }
+      }
+      if (/^(?!file:|run:)[a-z][a-z\d+.-]*:/i.test(href)) return show('이 링크는 열 수 없습니다 · ' + href.slice(0, 200));
+      const query = new URLSearchParams({href});
+      if (item.turn) query.set('turn', item.turn);
+      show('링크를 여는 중…');
+      let file;
+      try {
+        file = await (await request('/' + item.id + '/link?' + query, job)).json();
+      } catch (err) {
+        if (painting === job) show(node('bdi', href), ' · ' + err.message);
+        return;
+      }
+      if (painting !== job) return;
+      file.owner = item.turn ? item.id : item.owner;
+      if (file.download) {
+        const save = node('button', file.title + ' 다운로드');
+        save.type = 'button';
+        save.onclick = () => download(file, save);
+        show(save);
+        return save.click();
+      }
+      location.top = top;
+      visit(file, place(file), [...trail, {item, position:location}]);
+      if (inViewer()) focusDocument();
     }
     back.onclick = goBack;
     inbox.onclick = () => start('choices');
@@ -668,6 +727,16 @@
       box.append(' ', retry);
     }
 
+    function saveBlob(blob, filename) {
+      const save = node('a');
+      save.href = URL.createObjectURL(blob);
+      save.download = filename;
+      document.body.appendChild(save);
+      save.click();
+      save.remove();
+      setTimeout(() => URL.revokeObjectURL(save.href), 30000);
+    }
+
     async function download(item, source, version = '') {
       if (!name || !source.isConnected || source.hasAttribute('aria-busy')) return;
       const job = new AbortController();
@@ -683,13 +752,7 @@
         const blob = await res.blob();
         if (job.signal.aborted) return;
         // Keep the control token out of URLs, browser history and saved filenames.
-        const save = node('a');
-        save.href = URL.createObjectURL(blob);
-        save.download = item.path ? item.path.split('/').pop() : item.title;
-        document.body.appendChild(save);
-        save.click();
-        save.remove();
-        setTimeout(() => URL.revokeObjectURL(save.href), 30000);
+        saveBlob(blob, item.path ? item.path.split('/').pop() : item.title);
       } catch (err) {
         if (job.signal.aborted) return;
         if (source === saveOriginal) {
@@ -889,11 +952,11 @@
       rows();
     };
 
-    function choose(item, auto, keep, position = {}) {
+    function choose(item, auto, keep, position = {}, from = []) {
       track(auto);
       selected = item;
       if (linked && linked.id !== item.id) linked = null;
-      if (!keep) { revision = ''; comparing = false; partner = null; location = position; otherLocation = {}; }
+      if (!keep) { trail = from; revision = ''; comparing = false; partner = null; location = position; otherLocation = {}; }
       empty.hidden = true;
       detail.hidden = false;
       expand.disabled = false;
@@ -916,7 +979,7 @@
     // Git is still reading older revisions of that same file.
     async function loadHistory(item) {
       if (versions) versions.abort();
-      if (!item.path || item.turn) return;
+      if (!item.path || item.turn || item.followed) return;
       const job = versions = new AbortController();
       const deadline = setTimeout(() => job.abort(), 16000);
       let data;
@@ -960,9 +1023,9 @@
 
     // The frame's load event only says the empty shell finished loading.
     // Wait for that specific frame to acknowledge parsing the document.
-    function loadFrame(job, box, title, html) {
+    function loadFrame(job, box, item, html, position) {
       return new Promise(resolve => {
-        const frame = documentFrame(title, 'allow-scripts');
+        const frame = documentFrame(item.title, 'allow-scripts');
         const {port1, port2} = new MessageChannel();
         const deadline = setTimeout(dispose, 5000);
         function dispose() {
@@ -977,6 +1040,10 @@
           if (painting !== job || !frame.isConnected) return;
           if (event.data === 'rendered') {
             clearTimeout(deadline);
+            if (position.fragment || position.top) {
+              // Returning restores where the link was, not the first anchor.
+              port1.postMessage({type:'place', top:position.top, fragment:position.top ? '' : position.fragment});
+            }
             if (!comparing) {
               viewer = window.ctbDocumentView.html(box, frame, port1);
               syncViewer();
@@ -990,6 +1057,7 @@
           if (document.activeElement !== frame) return;
           if (inViewer() && event.data === 'exit-viewer') return toggleExpanded();
           if (inViewer() && event.data?.type === 'zoom') return viewer.zoom(event.data.key);
+          if (event.data?.type === 'link') return followLink(job, box, item, event.data);
           if (event.data?.type === 'navigate') consoleView.sessionKey(event.data);
         };
         frame.addEventListener('load', () => {
@@ -997,19 +1065,19 @@
           frame.contentWindow.postMessage(html, '*', [port2]);
         }, {once:true});
         // Older cached shells cannot acknowledge the document.
-        frame.src = control.api('/static/artifact-frame.html?v=3');
+        frame.src = control.api('/static/artifact-frame.html?v=4');
         box.appendChild(frame);
       });
     }
 
-    async function htmlView(job, box, item, html) {
+    async function htmlView(job, box, item, html, position) {
       const status = node('div', '미리보기를 여는 중…', 'ar-note');
       status.setAttribute('role', 'status');
       box.classList.add('ar-html');
       box.appendChild(status);
       for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt) status.textContent = '미리보기를 다시 여는 중…';
-        if (await loadFrame(job, box, item.title, html)) {
+        if (await loadFrame(job, box, item, html, position)) {
           status.remove();
           return;
         }
@@ -1080,6 +1148,18 @@
       const box = node('div', undefined, 'ar-scroll');
       box.tabIndex = 0;
       area.appendChild(box);
+      if (trail.length && !comparing) {
+        const previous = trail[trail.length-1];
+        const crumb = node('button', '‹ ' + previous.item.title, 'ar-return');
+        crumb.type = 'button';
+        crumb.title = previous.item.title + '(으)로 돌아가기';
+        crumb.setAttribute('aria-label', crumb.title);
+        crumb.onclick = () => {
+          visit(previous.item, previous.position, trail.slice(0, -1));
+          focusDocument();
+        };
+        area.prepend(crumb);
+      }
       if (!turning) preview.appendChild(area);
       const query = new URLSearchParams();
       if (item.turn) query.set('turn', item.turn);
@@ -1131,7 +1211,7 @@
       } else if (item.format === 'visualize' || item.format === 'html') {
         const html = await response.text();
         if (painting !== job) return;
-        await htmlView(job, box, item, html);
+        await htmlView(job, box, item, html, position);
       } else {
         const blob = await response.blob();
         if (painting !== job) return;
@@ -1171,7 +1251,11 @@
           }
           urls.push(image.src);
         }
+        let links = [];
+        try { links = JSON.parse(response.headers.get('X-CTB-Links') || '[]'); } catch (_) { /* The page is still readable. */ }
         const controls = window.ctbDocumentView.image(box, image, {
+          links, openLink:target => typeof target === 'number' ? navigate({page:target}, 'viewport')
+            : followLink(job, box, item, {href:target}),
           signal:job.signal, pin:() => track(false), navigate,
           total, position,
         });

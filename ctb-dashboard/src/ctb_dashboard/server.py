@@ -1559,7 +1559,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
-    expose_headers=["X-CTB-Pages", "X-CTB-Snapshot"],
+    expose_headers=["X-CTB-Pages", "X-CTB-Links", "X-CTB-Snapshot"],
 )
 _SESSION_SECRET_KEY = os.environ.get("SESSION_SECRET_KEY") or secrets.token_hex(32)
 app.add_middleware(SessionMiddleware, secret_key=_SESSION_SECRET_KEY, max_age=72 * 3600)
@@ -2963,6 +2963,11 @@ async def artifact_versions(name: str, uid: str):
     return await _artifact_read(name, lambda lib: lib.versions(uid))
 
 
+@app.get("/api/sessions/{name}/artifacts/{uid}/link", dependencies=[Depends(require_control_token)])
+async def follow_artifact_link(name: str, uid: str, href: str = Query(max_length=4096), turn: str = ""):
+    return await _artifact_read(name, lambda lib: lib.follow(uid, href, **_artifact_answer(name, turn)))
+
+
 @app.get("/api/sessions/{name}/artifacts/{uid}/download", dependencies=[Depends(require_control_token)])
 async def download_artifact(name: str, uid: str, revision: str = "", turn: str = ""):
     def read(lib):
@@ -2986,7 +2991,9 @@ async def artifact_preview(name: str, uid: str, revision: str = "", page: int = 
     snapshot = "none" if turn or saved is None else "ok" if saved else "failed"
     headers = {"X-Content-Type-Options": "nosniff", "X-CTB-Snapshot": snapshot}
     if pages:
-        headers["X-CTB-Pages"] = str(pages)
+        headers["X-CTB-Pages"] = str(pages[0])
+        if pages[1] != "[]":
+            headers["X-CTB-Links"] = pages[1]
     if media == "application/json":
         return JSONResponse(content, headers=headers)
     headers["Content-Security-Policy"] = (

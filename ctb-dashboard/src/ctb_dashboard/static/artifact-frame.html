@@ -19,6 +19,7 @@
         document.open();
         bindNavigation(post);
         bindViewer(port, post);
+        bindLinks(post);
         document.addEventListener('DOMContentLoaded', () => post('rendered'), {once:true});
         document.write(html);
         document.close();
@@ -61,7 +62,10 @@
     }
     // Touch the report's DOM only after the private port event has ended.
     port.onmessage = ({data}) => defer(() => {
-      if (typeof data === 'boolean') {
+      if (data?.type === 'place') {
+        if (data.fragment) location.hash = data.fragment;
+        else if (data.top) scrollTo({top:data.top, behavior:'instant'});
+      } else if (typeof data === 'boolean') {
         active = data;
         report();
       } else if (active) move(data);
@@ -89,6 +93,20 @@
         } else if (move(key)) e.preventDefault();
       });
     }, {once:true});
+  }
+
+  // Left alone, a relative link resolves against this shell's own address and
+  // replaces the document with an error page. The dashboard opens it instead.
+  function bindLinks(post) {
+    addEventListener('click', e => {
+      if (e.defaultPrevented) return;
+      const link = e.composedPath().find(n => n.localName === 'a' || n.localName === 'area');
+      const href = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href'))?.trim();
+      if (!href || href.startsWith('#') || /^(?:javascript|blob|about):/i.test(href)) return;
+      e.preventDefault();
+      // A script's synthetic click must not open files or offer addresses.
+      if (e.isTrusted) post({type:'link', href, name:link.getAttribute('download') || '', top:scrollY});
+    });
   }
 
   function bindNavigation(post) {
