@@ -66,6 +66,13 @@
   }
   // Claude Code wraps a paste in these lines. They are not the person's words.
   const PASTE_MARK = /^<\/?pasted_content(?: id="[\w-]*")?>(?:\n|$)/gm;
+  // The recorded request in a form to compare. The CLI adds marks and changes
+  // blank space, and text already in the input box goes along with a new one.
+  const recorded = text => compact(text.replace(PASTE_MARK, ''));
+  const sameRequest = (text, sent) => {
+    const a = recorded(text), b = compact(sent);
+    return a === b || (b.length >= 6 && a.includes(b));
+  };
   function renderProse(data, sidebar) {
     // The server sanitizes Markdown. Keep external navigation explicit and
     // never let a relative link target this dashboard.
@@ -230,7 +237,6 @@
       saved.set(answerKey(data), data);
       if (saved.size > KEPT_ANSWERS) saved.delete(saved.keys().next().value);
     }
-    const normalize = text => text.trim().replace(/\r\n?/g, '\n').normalize('NFC');
     function foreground() {
       const send = deliveries.get(name);
       return !!send?.front && !send.showAnswer && mode !== 'questions';
@@ -298,8 +304,7 @@
     function reconcile() {
       const send = deliveries.get(name);
       if (!send) return;
-      const text = normalize(send.text);
-      const match = turns.find(t => t.requests.some(r => !send.prior.has(r.id) && normalize(r.text) === text));
+      const match = turns.find(t => t.requests.some(r => !send.prior.has(r.id) && sameRequest(r.text, send.text)));
       if (!match) {
         // A background reply can beat the queued user input into Claude's
         // transcript. Keep the receipt open without covering that answer.
@@ -608,7 +613,7 @@
       // Rendered math and visualizations are siblings, so a child index
       // is not a terminal line number. Keep the actual line nodes.
       const nodes = tail.querySelectorAll('[data-line]');
-      const prompts = turns.flatMap(t => t.requests.map(r => ({turn:t, raw:r.text, text:compact(r.text)})));
+      const prompts = turns.flatMap(t => t.requests.map(r => ({turn:t, raw:r.text, text:recorded(r.text)})));
       let before = prompts.length;
       for (let i = source.length - 1; i >= 0 && before; i--) {
         const {line, text} = source[i], key = compact(text);

@@ -475,3 +475,34 @@ def test_main_claude_free_text_is_a_choice_and_does_not_replace_the_result(tools
     assert not p.is_visible(BANNER)
     assert '최종 결과 other' in p.inner_text(READER)
     assert not p.actions
+
+
+@pytest.mark.parametrize("before,after", [
+    ("\n\n", "\n"),                       # several lines are recorded as a paste
+    ("남아 있던 초안\n\n", "\n"),           # behind text already in the input box
+])
+def test_a_request_recorded_with_paste_marks_is_still_recognized(claude_reader, before, after):
+    p, path = claude_reader
+    text = "첫 줄입니다.  \n\n\t- 둘째 줄\n셋째 줄"
+    request = submit(p, text)
+    request.fulfill(json={"submitted": True, "confirmed": False})
+    p.wait_for_selector(BANNER + ':has-text("접수 미확인")')
+    write(path, user(f'{before}<pasted_content id="a1b2">\n{text}\n</pasted_content id="a1b2">{after}'))
+    changed(p)
+    p.wait_for_selector(PROGRESS + ':has-text("접수됨")')
+    assert not p.is_visible(BANNER)
+    write(path, assistant("여러 줄 요청의 답변", mid="last"))
+    changed(p)
+    p.wait_for_selector(READER + ' [data-final]:has-text("여러 줄 요청의 답변")')
+    assert not p.is_visible(BANNER) and not p.ctb_keys
+
+
+def test_a_short_request_is_not_found_inside_another_one(claude_reader):
+    p, path = claude_reader
+    request = submit(p, "진행")
+    request.fulfill(json={"submitted": True, "confirmed": False})
+    p.wait_for_selector(BANNER + ':has-text("접수 미확인")')
+    write(path, user("다른 창에서 진행 상황을 물음"))
+    changed(p)
+    p.wait_for_timeout(600)
+    assert "접수 미확인" in p.inner_text(BANNER)
