@@ -140,7 +140,7 @@ def test_request_plan_question_and_go(session, monkeypatch):
     since = session.watcher.view(session.name)["since"]
     model(monkeypatch, "NO")
     session.ask("완료 기준이 왜 95%야?")
-    assert session.look() == READY
+    assert session.look() is None   # the answer is being written: nobody waits for the person
     session.answer("그 이유는 이렇습니다.")
     assert session.look() == READY
     assert session.watcher.view(session.name)["since"] == since  # still the same wait
@@ -153,6 +153,17 @@ def test_request_plan_question_and_go(session, monkeypatch):
     assert session.look() is None
     session.answer("모두 끝냈습니다.")
     assert session.look() is None
+
+
+def test_a_working_session_is_never_shown_as_waiting(tmp_path, monkeypatch):
+    # Also without a new request, when a background job woke it up.
+    s = Session(tmp_path, monkeypatch)
+    model(monkeypatch, "YES")
+    s.ask(PLAN)
+    assert s.look() == PLANNING and s.watcher.view(NAME, "working")["state"] == PLANNING
+    s.answer(LONG)
+    assert s.look() == READY
+    assert s.watcher.view(NAME, "working") is None and s.watcher.view(NAME, "idle")["state"] == READY
 
 
 def test_the_tag_holds_until_the_verdict_is_in(tmp_path, monkeypatch):

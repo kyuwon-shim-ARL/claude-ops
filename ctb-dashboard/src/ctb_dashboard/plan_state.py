@@ -190,8 +190,10 @@ class Watcher:
                 time.sleep(3)
         threading.Thread(target=run, name="plan-watcher", daemon=True).start()
 
-    def view(self, name: str) -> dict | None:
-        return self.shown.get(name)
+    def view(self, name: str, state: str = "") -> dict | None:
+        """The tag for a session in this `state`. A working one does not wait for the person."""
+        shown = self.shown.get(name)
+        return None if shown and shown["state"] == READY and state == "working" else shown
 
     def tick(self, entries: list[dict]) -> None:
         if not entries:
@@ -291,7 +293,9 @@ class Watcher:
                 state = None  # answered or approved inside the turn: it may be at work already
             elif wants_plan(pending["request"]):
                 state = PLANNING
-            elif orders_work(pending["request"]):
+            elif state == READY or orders_work(pending["request"]):
+                # At work, or answering a question about the plan. If the plan
+                # still waits afterwards, the verdict on that answer says so.
                 state = None
         elif state == PLANNING:
             state = None  # finished without one

@@ -1324,7 +1324,7 @@ def _poll_sessions() -> Dict[str, Any]:
             entry["questions"] = _codex_questions(name)
             if name in cxa:
                 entry["cxa"] = cxa[name]
-        if plan := _plans.view(name):
+        if plan := _plans.view(name, state_val):
             entry["plan"] = plan
         if state_val == SessionState.WAITING_INPUT.value and name not in shell_names:
             request = _waiting_request(name)
