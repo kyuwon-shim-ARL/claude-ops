@@ -130,6 +130,8 @@ def _no_live_system(monkeypatch, tmp_path):
     # Read for a Claude session with a completion; "no hook-managed Claude" is the
     # harmless default, and the monitor's published decisions go to a temp file.
     monkeypatch.setattr(server, "claude_hook_lookup", lambda name: None)
+    # Read for every Claude session each poll; "says nothing" leaves the screen to decide.
+    monkeypatch.setattr(server, "_claude_status", lambda name: None)
     monkeypatch.setenv("CTB_CLAUDE_PERMISSION_DIR", str(tmp_path / "claude-permission"))
     monkeypatch.setenv("CTB_CLAUDE_COMPLETIONS_FILE", str(tmp_path / "claude-completions.json"))
     # _poll_sessions calls this once per poll to find bash-only sessions; the

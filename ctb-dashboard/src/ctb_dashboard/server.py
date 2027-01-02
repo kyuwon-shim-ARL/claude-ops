@@ -59,7 +59,7 @@ from . import session_choices as _session_choices
 from . import visualize as _visualize
 from . import ten_seconds as _ten_seconds
 from .math_source import read_blocks as _read_math_blocks
-from . import claude_hook
+from . import claude_hook, claude_status
 from .claude_hook import published as published_completions
 from .cxa_status import dashboard as _cxa_warnings
 from .codex_state import (HookState, answering_questions, combine, command_approval, hook_state_path, menu_footer,
@@ -522,6 +522,10 @@ _claude_hook_decided: Dict[str, float] = {}   # session -> decided_at of the app
 _hook_stale_warned = False
 
 
+def _claude_status(name: str):
+    return claude_status.of(name)
+
+
 def claude_hook_lookup(name: str):
     return claude_hook.lookup(name)
 
@@ -587,6 +591,11 @@ def _probe_session(name: str) -> tuple:
         raw_state = SessionState.IDLE
     state_source = "screen"
     now = time.time()
+
+    if agent_of(name) == "claude":
+        reported = claude_status.combine(raw_state, _claude_status(name), now)
+        if reported != raw_state:
+            raw_state, state_source = reported, "status"
 
     if agent_of(name) == "codex" and raw_state != SessionState.WAITING_INPUT:
         # The pane title is a second witness for the stretch where the screen
@@ -755,7 +764,7 @@ def _probe_session(name: str) -> tuple:
     recap = _state_analyzer.extract_recap(screen_content)
 
     return (name, state.value, path, context_percent, last_prompt, work_context,
-            pending_count, working_since, progress, last_reply, recap, "screen")
+            pending_count, working_since, progress, last_reply, recap, state_source)
 
 
 # A completion notification arrives on a lock screen, where the reader has a
@@ -1310,7 +1319,7 @@ def _poll_sessions() -> Dict[str, Any]:
             "last_activity": activity_map.get(name, 0),  # tmux session_activity epoch (staleness filter)
             "shell": name in shell_names,  # bash-only session -- never screen-scraped
             "agent": "bash" if name in shell_names else agent_of(name),
-            "state_source": state_source,  # "screen" | "hook" | "title" -- how the state was read
+            "state_source": state_source,  # "screen" | "hook" | "title" | "status" -- how the state was read
             # How completed_at came about. A Codex completion is pushed (here and by
             # the Telegram monitor) only from a "hook" or a "title"-observed stretch:
             # a screen-only one can fire mid-turn while the final answer streams.
